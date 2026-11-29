@@ -25,3 +25,7 @@ Deferred work inventory organized by topic. New items do not use numeric `B-NNN`
 - **TUI live run elapsed timing**: `crates/tui/src/app/app_state/methods.rs` tracks duration and `crates/tui/src/app/handlers/runtime_response/apply.rs` / `status.rs` display it on completion. Remaining: show live elapsed time while a run is active and assess terminal error/cancellation display.
 
 - **Fuzzy picker filtering (`nucleo-matcher`)**: Evaluate fast fuzzy filtering for large model/session/tool pickers at scale.
+
+## Architecture & Refactoring (Optional)
+
+- **Optional architecture refactoring candidates (2026-11-28 review)**: Non-mandatory triage of cross-package design improvements (Tier A/B/C with decision criteria, GPUI-only desktop stance, and thin CLI launcher boundary). [`../audits/2026-11-28-architecture-refactor-candidates.md`](../audits/2026-11-28-architecture-refactor-candidates.md)
