@@ -11,20 +11,20 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { ProjectsPolicyStore, resolveStoragePaths } from "@codelia/storage";
+import { resolveWorktreeConfig } from "../src/config";
 import { resolveRuntimeEnvironment } from "../src/environment";
 import { LinuxMxcBackend } from "../src/permissions/linux-mxc-backend";
 import { LinuxRunscBackend } from "../src/permissions/linux-shell-backend";
-import { createToolContext } from "../src/rpc/tool";
-import { createEditTool } from "../src/tools/edit";
-import { createWriteTool } from "../src/tools/write";
 import { runRuntimeWorktreeSetup } from "../src/permissions/runtime-approval";
-import { resolveWorktreeConfig } from "../src/config";
 import {
 	runtimeReadOnlyPaths,
 	type ShellProtection,
 	UserShellBackend,
 } from "../src/permissions/shell-backend";
+import { createToolContext } from "../src/rpc/tool";
 import { createSandboxKey, SandboxContext } from "../src/sandbox/context";
+import { createEditTool } from "../src/tools/edit";
+import { createWriteTool } from "../src/tools/write";
 import { WorktreeService } from "../src/worktree/service";
 import {
 	copyWorktreeIncludes,
@@ -388,6 +388,12 @@ test.skipIf(liveBackends.length === 0).each(liveLayouts)(
 					const { worktreePath: root, baseSha } = await service.create({
 						workingDir: parent,
 					});
+					// Rootless Linux MXC and gVisor require an existing `.codelia`
+					// read-only mountpoint inside a writable workspace root, matching
+					// sandbox-git-writes.test.ts and command-approval-platform.test.ts.
+					if (backend !== "Seatbelt") {
+						await mkdir(path.join(root, ".codelia"));
+					}
 					const sibling = (await service.create({ workingDir: parent }))
 						.worktreePath;
 					const blocked = [
