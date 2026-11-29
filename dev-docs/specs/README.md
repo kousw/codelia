@@ -97,6 +97,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`startup-execution-environment-meta.md`](./startup-execution-environment-meta.md) | Implemented | Startup environment metadata |
 | [`shell-background-execution.md`](./shell-background-execution.md) | Implemented | Background shell task behavior |
 | [`agentic-web.md`](./agentic-web.md) | Proposed | Durable-lite multi-instance web execution |
+| [`managed-agent-architecture.md`](./managed-agent-architecture.md) | Proposed | Durable-lite Loop Worker / Sandbox Worker split runtime for hosted managed agents |
 | [`terminal-bench.md`](./terminal-bench.md) | Partial | Core benchmark support plus deferred hardening |
 
 ## TUI
