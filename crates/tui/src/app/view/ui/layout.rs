@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::app::log_wrap::cached_wrap_log_lines;
 use crate::app::AppState;
 
@@ -82,6 +83,7 @@ pub(super) fn composer_panel_layout(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn desired_height(app: &mut AppState, width: u16, height: u16) -> u16 {
     if width == 0 || height == 0 {
         return 0;

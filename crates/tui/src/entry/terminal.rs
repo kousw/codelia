@@ -4,8 +4,8 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, BeginSynchronizedUpdate, EndSynchronizedUpdate,
-    EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, BeginSynchronizedUpdate, Clear, ClearType as CrosstermClear,
+    EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use crossterm::{ExecutableCommand, QueueableCommand};
 use ratatui::backend::CrosstermBackend;
@@ -102,6 +102,43 @@ pub(crate) fn resize_inline_viewport<B: Backend>(
             viewport: Viewport::Inline(inline_height),
         },
     )?;
+    Ok(())
+}
+
+/// Clear the visible screen in-place (`\x1b[H\x1b[0J`, never `\x1b[2J` which
+/// terminals like Ghostty and iTerm2 archive into scrollback), purge native
+/// scrollback (`\x1b[3J`), and recreate the inline viewport anchored at `(0, 0)`
+/// so the caller can cleanly replay the transcript at the new terminal size.
+pub(crate) fn rebuild_inline_terminal_for_resize<B: Backend>(
+    terminal: &mut Terminal<B>,
+    inline_height: u16,
+    purge_scrollback: impl FnOnce(&mut B) -> Result<(), B::Error>,
+    replacement_backend: impl FnOnce(&B) -> B,
+) -> Result<(), B::Error> {
+    terminal
+        .backend_mut()
+        .set_cursor_position(Position::ORIGIN)?;
+    terminal
+        .backend_mut()
+        .clear_region(ClearType::AfterCursor)?;
+    purge_scrollback(terminal.backend_mut())?;
+    terminal
+        .backend_mut()
+        .set_cursor_position(Position::ORIGIN)?;
+    Backend::flush(terminal.backend_mut())?;
+    *terminal = Terminal::with_options(
+        replacement_backend(terminal.backend()),
+        TerminalOptions {
+            viewport: Viewport::Inline(inline_height.max(1)),
+        },
+    )?;
+    Ok(())
+}
+
+pub(crate) fn purge_crossterm_scrollback<W: Write>(
+    backend: &mut CrosstermBackend<W>,
+) -> std::io::Result<()> {
+    backend.execute(Clear(CrosstermClear::Purge))?;
     Ok(())
 }
 
@@ -319,5 +356,114 @@ mod tests {
             .unwrap();
         assert_eq!(output, b"\x1b_Ga=d,d=I,i=41,q=2\x1b\\");
         assert_eq!(guard.preview_image_id, Some(73));
+    }
+
+    #[test]
+    fn rebuild_inline_terminal_for_resize_uses_ed0_and_ed3_without_ed2() {
+        use super::{purge_crossterm_scrollback, rebuild_inline_terminal_for_resize};
+        use ratatui::backend::CrosstermBackend;
+
+        #[derive(Clone)]
+        struct CaptureBackend {
+            inner: CrosstermBackend<MockSyncBackend>,
+            buf: Rc<RefCell<Vec<u8>>>,
+            size: Size,
+        }
+
+        impl Write for CaptureBackend {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.buf.borrow_mut().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Backend for CaptureBackend {
+            type Error = std::io::Error;
+            fn draw<'a, I>(&mut self, content: I) -> std::io::Result<()>
+            where
+                I: Iterator<Item = (u16, u16, &'a Cell)>,
+            {
+                self.inner.draw(content)
+            }
+            fn hide_cursor(&mut self) -> std::io::Result<()> {
+                self.inner.hide_cursor()
+            }
+            fn show_cursor(&mut self) -> std::io::Result<()> {
+                self.inner.show_cursor()
+            }
+            fn get_cursor_position(&mut self) -> std::io::Result<Position> {
+                Ok(Position::ORIGIN)
+            }
+            fn set_cursor_position<P: Into<Position>>(&mut self, pos: P) -> std::io::Result<()> {
+                self.inner.set_cursor_position(pos)
+            }
+            fn clear(&mut self) -> std::io::Result<()> {
+                self.inner.clear()
+            }
+            fn clear_region(&mut self, clear_type: ClearType) -> std::io::Result<()> {
+                self.inner.clear_region(clear_type)
+            }
+            fn size(&self) -> std::io::Result<Size> {
+                Ok(self.size)
+            }
+            fn window_size(&mut self) -> std::io::Result<WindowSize> {
+                Ok(WindowSize {
+                    columns_rows: self.size,
+                    pixels: Size::new(0, 0),
+                })
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Backend::flush(&mut self.inner)
+            }
+        }
+
+        let writer = MockSyncBackend::default();
+        let buffer = writer.0.clone();
+        let backend = CaptureBackend {
+            inner: CrosstermBackend::new(writer.clone()),
+            buf: buffer.clone(),
+            size: Size::new(60, 30),
+        };
+        let mut terminal = Terminal::with_options(
+            backend,
+            TerminalOptions {
+                viewport: Viewport::Inline(12),
+            },
+        )
+        .unwrap();
+        buffer.borrow_mut().clear();
+
+        with_synchronized_update(&mut terminal, |terminal| {
+            rebuild_inline_terminal_for_resize(
+                terminal,
+                16,
+                |backend| purge_crossterm_scrollback(&mut backend.inner),
+                |backend| CaptureBackend {
+                    inner: CrosstermBackend::new(writer.clone()),
+                    buf: buffer.clone(),
+                    size: backend.size,
+                },
+            )
+        })
+        .unwrap();
+
+        let output = String::from_utf8_lossy(&buffer.borrow()).into_owned();
+        assert!(output.starts_with("\x1b[?2026h"));
+        assert!(output.ends_with("\x1b[?2026l"));
+        let home = output.find("\x1b[1;1H").expect("cursor home");
+        let ed0 = output
+            .find("\x1b[J")
+            .or_else(|| output.find("\x1b[0J"))
+            .expect("ED 0 clear");
+        let ed3 = output.find("\x1b[3J").expect("ED 3 scrollback purge");
+        assert!(home < ed0 && ed0 < ed3);
+        assert!(
+            !output.contains("\x1b[2J"),
+            "must never emit ED 2 (\\x1b[2J), which archives viewport to scrollback: {output:?}"
+        );
+        assert_eq!(terminal.get_frame().area().height, 16);
     }
 }

@@ -19,6 +19,7 @@ use self::panels::render_input_panel;
 use self::status::{build_debug_perf_lines, build_run_line, build_status_line};
 
 pub(crate) use crate::app::log_wrap::wrapped_log_range_to_lines;
+#[cfg(test)]
 pub(crate) use layout::desired_height;
 
 fn update_render_visible_range(

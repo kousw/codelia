@@ -156,6 +156,36 @@ impl LoopIo<TestBackend> for TestIo {
         );
         Ok(outcome)
     }
+
+    fn synchronized_inline_rebuild_and_draw(
+        &mut self,
+        terminal: &mut TestTerminal,
+        app: &mut AppState,
+        inline_height: u16,
+    ) -> Result<DrawOutcome, Infallible> {
+        self.steps.push(Step::Draw);
+        rebuild_inline_terminal_for_resize(
+            terminal,
+            inline_height,
+            |_| Ok(()),
+            |backend| {
+                let size = backend.size().unwrap();
+                TestBackend::new(size.width, size.height)
+            },
+        )?;
+        app.reset_inline_scrollback_for_replay();
+        let outcome = draw_frame(terminal, app, true)?;
+        self.frames.push(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect(),
+        );
+        Ok(outcome)
+    }
 }
 
 fn key(code: KeyCode) -> Event {
@@ -540,4 +570,302 @@ fn clipboard_worker_serializes_writes_in_fifo_order() {
         })
         .collect();
     assert_eq!(counts, vec![5, 6, 5]);
+}
+
+struct InlineResizeTestIo {
+    events: VecDeque<(Duration, Option<Event>)>,
+    now: Instant,
+    draws: usize,
+    rebuilds: usize,
+}
+
+impl InlineResizeTestIo {
+    fn new(events: impl IntoIterator<Item = (Duration, Option<Event>)>) -> Self {
+        Self {
+            events: events.into_iter().collect(),
+            now: Instant::now(),
+            draws: 0,
+            rebuilds: 0,
+        }
+    }
+}
+
+impl LoopIo<TestBackend> for InlineResizeTestIo {
+    fn poll_event(
+        &mut self,
+        terminal: &mut TestTerminal,
+        timeout: Duration,
+    ) -> io::Result<Option<Event>> {
+        assert!(timeout <= EVENT_POLL_TIMEOUT);
+        let Some((advance, event)) = self.events.pop_front() else {
+            return Ok(None);
+        };
+        self.now += advance;
+        if let Some(Event::Resize(w, h)) = event {
+            terminal.backend_mut().resize(w, h);
+        }
+        Ok(event)
+    }
+
+    fn child_exit(&mut self) -> Option<String> {
+        self.events.is_empty().then(|| "exit status: 0".into())
+    }
+
+    fn now(&self) -> Instant {
+        self.now
+    }
+
+    fn execute(&mut self, _: &mut TestTerminal, _: &mut AppState, _: Effect) -> Option<LocalMsg> {
+        None
+    }
+
+    fn synchronized_draw(
+        &mut self,
+        terminal: &mut TestTerminal,
+        draw: impl FnOnce(&mut TestTerminal) -> Result<DrawOutcome, Infallible>,
+    ) -> Result<DrawOutcome, Infallible> {
+        self.draws += 1;
+        draw(terminal)
+    }
+
+    fn synchronized_inline_rebuild_and_draw(
+        &mut self,
+        terminal: &mut TestTerminal,
+        app: &mut AppState,
+        inline_height: u16,
+    ) -> Result<DrawOutcome, Infallible> {
+        self.rebuilds += 1;
+        rebuild_inline_terminal_for_resize(
+            terminal,
+            inline_height,
+            |_| Ok(()),
+            |backend| {
+                let size = backend.size().unwrap();
+                TestBackend::new(size.width, size.height)
+            },
+        )?;
+        app.reset_inline_scrollback_for_replay();
+        draw_frame(terminal, app, true)
+    }
+}
+
+fn buffer_lines_as_strings(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn inline_resize_burst_debounces_and_replays_cleanly_without_duplicates() {
+    use ratatui::{TerminalOptions, Viewport};
+
+    let mut app = AppState::default();
+    for i in 0..24 {
+        app.push_line(
+            LogKind::Assistant,
+            format!("ITEM-{i:02}: alpha beta gamma delta epsilon zeta"),
+        );
+    }
+    let initial_height = inline_viewport_height(&mut app, 60, 24);
+    let mut terminal = Terminal::with_options(
+        TestBackend::new(60, 24),
+        TerminalOptions {
+            viewport: Viewport::Inline(initial_height),
+        },
+    )
+    .unwrap();
+    let (_sender, receiver) = mpsc::channel::<String>();
+    let mut tx = MockRuntimeTx::default();
+
+    // Drag narrower across 5 rapid resize events (10ms apart), then settle (90ms).
+    let mut io = InlineResizeTestIo::new([
+        (Duration::from_millis(10), Some(Event::Resize(55, 24))),
+        (Duration::from_millis(10), Some(Event::Resize(50, 24))),
+        (Duration::from_millis(10), Some(Event::Resize(44, 24))),
+        (Duration::from_millis(10), Some(Event::Resize(38, 24))),
+        (Duration::from_millis(10), Some(Event::Resize(32, 36))),
+        (Duration::from_millis(90), None),
+        (Duration::from_millis(10), None),
+    ]);
+
+    run_loop(
+        &mut app,
+        &mut terminal,
+        ResolvedTerminalMode::Inline,
+        &mut LoopRuntime::Test(&receiver, &mut tx),
+        &mut None,
+        &mut io,
+    )
+    .unwrap();
+
+    // Initial draw + one final rebuild after the 5-event drag settles (plus exit draw).
+    assert_eq!(io.rebuilds, 1);
+    assert_eq!(terminal.get_frame().area().height, 18);
+
+    let mut all_lines = buffer_lines_as_strings(terminal.backend().scrollback());
+    all_lines.extend(buffer_lines_as_strings(terminal.backend().buffer()));
+    let joined = all_lines.join("\n");
+    for i in 0..24 {
+        let marker = format!("ITEM-{i:02}:");
+        assert_eq!(
+            joined.matches(&marker).count(),
+            1,
+            "expected {marker} exactly once after inline resize replay:\n{joined}"
+        );
+    }
+}
+
+#[test]
+fn inline_resize_debounce_flushes_immediately_on_key_input() {
+    use ratatui::{TerminalOptions, Viewport};
+
+    let mut app = AppState::default();
+    app.push_line(LogKind::Assistant, "LINE-00: hello world");
+    let mut terminal = Terminal::with_options(
+        TestBackend::new(60, 24),
+        TerminalOptions {
+            viewport: Viewport::Inline(12),
+        },
+    )
+    .unwrap();
+    let (_sender, receiver) = mpsc::channel::<String>();
+    let mut tx = MockRuntimeTx::default();
+
+    // Key arrives only 10ms after Resize (before 80ms debounce), flushing rebuild immediately.
+    let mut io = InlineResizeTestIo::new([
+        (Duration::from_millis(10), Some(Event::Resize(48, 30))),
+        (
+            Duration::from_millis(10),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE,
+            ))),
+        ),
+        (Duration::from_millis(10), None),
+    ]);
+
+    run_loop(
+        &mut app,
+        &mut terminal,
+        ResolvedTerminalMode::Inline,
+        &mut LoopRuntime::Test(&receiver, &mut tx),
+        &mut None,
+        &mut io,
+    )
+    .unwrap();
+
+    assert_eq!(io.rebuilds, 1);
+    assert_eq!(app.input.current(), "a");
+    assert_eq!(terminal.get_frame().area().height, 15);
+}
+
+#[test]
+fn silent_inline_size_change_rebuilds_cleanly_without_resize_event() {
+    use ratatui::{TerminalOptions, Viewport};
+
+    let mut app = AppState::default();
+    for i in 0..20 {
+        app.push_line(LogKind::Assistant, format!("ROW-{i:02}: content line"));
+    }
+    let mut terminal = Terminal::with_options(
+        TestBackend::new(60, 24),
+        TerminalOptions {
+            viewport: Viewport::Inline(12),
+        },
+    )
+    .unwrap();
+    let (_sender, receiver) = mpsc::channel::<String>();
+    let mut tx = MockRuntimeTx::default();
+
+    struct SilentResizeIo {
+        done: bool,
+        now: Instant,
+        rebuilds: usize,
+    }
+
+    impl LoopIo<TestBackend> for SilentResizeIo {
+        fn poll_event(
+            &mut self,
+            terminal: &mut TestTerminal,
+            _: Duration,
+        ) -> io::Result<Option<Event>> {
+            self.now += Duration::from_millis(50);
+            if !self.done {
+                self.done = true;
+                // Simulate terminal shrinking without emitting Event::Resize,
+                // followed by a keypress that triggers redraw.
+                terminal.backend_mut().resize(36, 36);
+                return Ok(Some(Event::Key(KeyEvent::new(
+                    KeyCode::Char('x'),
+                    KeyModifiers::NONE,
+                ))));
+            }
+            Ok(None)
+        }
+        fn child_exit(&mut self) -> Option<String> {
+            self.done.then(|| "exit status: 0".into())
+        }
+        fn now(&self) -> Instant {
+            self.now
+        }
+        fn execute(
+            &mut self,
+            _: &mut TestTerminal,
+            _: &mut AppState,
+            _: Effect,
+        ) -> Option<LocalMsg> {
+            None
+        }
+        fn synchronized_draw(
+            &mut self,
+            terminal: &mut TestTerminal,
+            draw: impl FnOnce(&mut TestTerminal) -> Result<DrawOutcome, Infallible>,
+        ) -> Result<DrawOutcome, Infallible> {
+            draw(terminal)
+        }
+        fn synchronized_inline_rebuild_and_draw(
+            &mut self,
+            terminal: &mut TestTerminal,
+            app: &mut AppState,
+            inline_height: u16,
+        ) -> Result<DrawOutcome, Infallible> {
+            self.rebuilds += 1;
+            rebuild_inline_terminal_for_resize(
+                terminal,
+                inline_height,
+                |_| Ok(()),
+                |backend| {
+                    let size = backend.size().unwrap();
+                    TestBackend::new(size.width, size.height)
+                },
+            )?;
+            app.reset_inline_scrollback_for_replay();
+            draw_frame(terminal, app, true)
+        }
+    }
+
+    let mut io = SilentResizeIo {
+        done: false,
+        now: Instant::now(),
+        rebuilds: 0,
+    };
+    run_loop(
+        &mut app,
+        &mut terminal,
+        ResolvedTerminalMode::Inline,
+        &mut LoopRuntime::Test(&receiver, &mut tx),
+        &mut None,
+        &mut io,
+    )
+    .unwrap();
+
+    assert_eq!(io.rebuilds, 1);
+    assert_eq!(terminal.get_frame().area().height, 18);
+    assert_eq!(app.input.current(), "x");
 }
