@@ -9,7 +9,7 @@ import {
 	rmSync,
 	statSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import os from "node:os";
 import path from "node:path";
 import { hasHomeDotHardLinkAliases, isHomeDotTarget } from "./home-dot-paths";
 import type { ExactLaunchCandidate, LaunchRuleCandidate } from "./launch-rules";
@@ -445,7 +445,7 @@ export const buildLinuxMxcFilesystemPolicy = (
 	const extraReadableCandidates: string[] = [
 		policy.root,
 		policy.cwd,
-		options.homeDir ?? homedir(),
+		options.homeDir ?? os.homedir(),
 		...Object.values(policy.toolchainHomes ?? {}).filter(
 			(value): value is string => typeof value === "string" && value.length > 0,
 		),
@@ -578,7 +578,7 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 					bwrap_path: bwrap.file,
 					scratch,
 					path: shellPathForLaunch(policy.binPaths),
-					home: homedir(),
+					home: os.homedir(),
 					cargo_home: policy.toolchainHomes?.CARGO_HOME,
 					rustup_home: policy.toolchainHomes?.RUSTUP_HOME,
 				},

@@ -12,7 +12,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import os from "node:os";
 import path from "node:path";
 import { hasHomeDotHardLinkAliases, isHomeDotTarget } from "./home-dot-paths";
 import type { ExactLaunchCandidate, LaunchRuleCandidate } from "./launch-rules";
@@ -287,7 +287,7 @@ const prepare = (
 		// temporary files use the private state directory.
 		"--setenv",
 		"HOME",
-		homedir(),
+		os.homedir(),
 		"--setenv",
 		"TMPDIR",
 		state,

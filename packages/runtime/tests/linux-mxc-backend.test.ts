@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { once } from "node:events";
 import {
 	existsSync,
@@ -15,7 +15,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import os, { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { hasHomeDotHardLinkAliases } from "../src/permissions/home-dot-paths";
 import {
@@ -353,6 +353,42 @@ describe.skipIf(process.platform === "win32")(
 			expect(backend.supportsCommandBinding).toBe(true);
 			expect("supportsAbsentPathDenial" in backend).toBe(false);
 			expect(backend.exactLaunchBindingId).toBe("codelia.linux.mxc/v1");
+		});
+
+		test("resolves os.homedir dynamically so scoped test homes under /tmp stay read-only", () => {
+			const scopedHome = path.join(fixture, "scoped-home");
+			const worktreeRoot = path.join(
+				scopedHome,
+				".codelia-worktrees",
+				"repo",
+				"wt1",
+			);
+			const projectConfig = path.join(worktreeRoot, ".codelia");
+			const credentials = path.join(scopedHome, ".codelia", "credentials");
+			mkdirSync(projectConfig, { recursive: true });
+			mkdirSync(credentials, { recursive: true });
+			const homeSpy = spyOn(os, "homedir").mockReturnValue(scopedHome);
+			try {
+				const spec = buildLinuxMxcFilesystemPolicy(
+					{
+						profile: "development",
+						root: worktreeRoot,
+						cwd: worktreeRoot,
+						writeRoots: [worktreeRoot],
+						protectedPaths: [credentials],
+						readOnlyPaths: [projectConfig],
+						stdin: "closed",
+					},
+					scratch,
+					{ readableRoots: [] },
+				);
+				expect(spec.readonly_paths).toContain(scopedHome);
+				expect(spec.readonly_paths).toContain(projectConfig);
+				expect(spec.readwrite_paths).toContain(worktreeRoot);
+				expect(spec.denied_paths).toContain(credentials);
+			} finally {
+				homeSpy.mockRestore();
+			}
 		});
 	},
 );
