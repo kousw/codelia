@@ -1,21 +1,25 @@
 use crate::app::effect::Effect;
-use crate::app::frame::{draw_frame, DrawOutcome};
+use crate::app::frame::{draw_frame, inline_viewport_height, DrawOutcome};
 use crate::app::handlers::confirm::activate_pending_confirm_dialog;
-use crate::app::runtime::RuntimeTx;
+use crate::app::runtime::{
+    host::{RuntimeHost, RuntimePromotion},
+    RuntimeMsg, RuntimeTx,
+};
 use crate::app::self_update;
 use crate::app::util::{sample_memory, write_clipboard_text, PerfMemorySample};
 use crate::app::{AppState, LocalPanel};
 use crate::entry::terminal::{
-    set_mouse_capture, with_synchronized_update, TerminalBackend, TuiTerminal,
+    resize_inline_viewport, set_mouse_capture, with_synchronized_update, TerminalBackend,
+    TerminalRestoreGuard, TuiTerminal,
 };
 use crate::entry::terminal_mode::ResolvedTerminalMode;
+use crate::entry::worktree_switch;
 use crate::event_loop::runtime::{drain_runtime_messages, RuntimeReceiver};
 use crate::event_loop::update::{update, ExitAction, LocalMsg, Msg, TerminalInput, UpdateResult};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{backend::Backend, Terminal};
 use std::collections::VecDeque;
 use std::io;
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -107,22 +111,44 @@ impl<'a> RunLoopTerminal<'a> {
 pub(crate) fn run_tui_loop(
     app: &mut AppState,
     terminal_session: RunLoopTerminal<'_>,
-    rx: &RuntimeReceiver,
-    child: &mut Child,
-    tx: &mut dyn RuntimeTx,
+    runtime: &mut RuntimeHost,
     pending_initial_message: &mut Option<String>,
     wake_hub: WakeHub,
+    restore_guard: &mut TerminalRestoreGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut io = ProductionIo::new(child, wake_hub)?;
+    let mut io = ProductionIo::new(restore_guard, wake_hub)?;
     run_loop(
         app,
         terminal_session.terminal,
         terminal_session.mode,
-        rx,
-        tx,
+        &mut LoopRuntime::Host(runtime),
         pending_initial_message,
         &mut io,
     )
+}
+
+enum LoopRuntime<'a> {
+    Host(&'a mut RuntimeHost),
+    #[cfg(test)]
+    Test(&'a RuntimeReceiver, &'a mut dyn RuntimeTx),
+}
+
+impl LoopRuntime<'_> {
+    fn active_parts(&mut self) -> (&RuntimeReceiver, &mut dyn RuntimeTx) {
+        match self {
+            Self::Host(host) => host.active_parts(),
+            #[cfg(test)]
+            Self::Test(rx, tx) => (rx, *tx),
+        }
+    }
+
+    fn host(&mut self) -> Option<&mut RuntimeHost> {
+        match self {
+            Self::Host(host) => Some(host),
+            #[cfg(test)]
+            Self::Test(..) => None,
+        }
+    }
 }
 
 trait LoopIo<B: Backend> {
@@ -135,11 +161,21 @@ trait LoopIo<B: Backend> {
     fn poll_local_completions(&mut self) -> Vec<LocalMsg> {
         Vec::new()
     }
-    fn child_exit(&mut self) -> Option<String>;
-    fn child_pid(&self) -> u32;
+    #[cfg(test)]
+    fn child_exit(&mut self) -> Option<String> {
+        None
+    }
     fn now(&self) -> Instant;
-    fn memory_sample(&mut self) -> PerfMemorySample {
-        sample_memory(Some(self.child_pid()))
+    fn memory_sample(&mut self, runtime_pid: Option<u32>) -> PerfMemorySample {
+        sample_memory(runtime_pid)
+    }
+    fn refresh_for_worktree(
+        &mut self,
+        _: &mut Terminal<B>,
+        _: &AppState,
+        _: &mut AppState,
+    ) -> Result<(), B::Error> {
+        Ok(())
     }
     fn execute(
         &mut self,
@@ -155,7 +191,7 @@ trait LoopIo<B: Backend> {
 }
 
 struct ProductionIo<'a> {
-    child: &'a mut Child,
+    restore_guard: &'a mut TerminalRestoreGuard,
     wake_tx: mpsc::Sender<WakeEvent>,
     wake_rx: mpsc::Receiver<WakeEvent>,
     runtime_pending: Arc<AtomicBool>,
@@ -168,7 +204,7 @@ struct ProductionIo<'a> {
 }
 
 impl<'a> ProductionIo<'a> {
-    fn new(child: &'a mut Child, wake_hub: WakeHub) -> io::Result<Self> {
+    fn new(restore_guard: &'a mut TerminalRestoreGuard, wake_hub: WakeHub) -> io::Result<Self> {
         let input_stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&input_stop);
         let input_tx = wake_hub.tx.clone();
@@ -191,7 +227,7 @@ impl<'a> ProductionIo<'a> {
                 }
             })?;
         Ok(Self {
-            child,
+            restore_guard,
             wake_tx: wake_hub.tx,
             wake_rx: wake_hub.rx,
             runtime_pending: wake_hub.runtime_pending,
@@ -311,16 +347,26 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
         self.pending_local.drain(..).collect()
     }
 
-    fn child_exit(&mut self) -> Option<String> {
-        self.child
-            .try_wait()
-            .ok()
-            .flatten()
-            .map(|status| status.to_string())
-    }
-
-    fn child_pid(&self) -> u32 {
-        self.child.id()
+    fn refresh_for_worktree(
+        &mut self,
+        terminal: &mut TuiTerminal,
+        previous: &AppState,
+        next: &mut AppState,
+    ) -> io::Result<()> {
+        self.restore_guard.replace_preview_image(
+            terminal.backend_mut(),
+            previous.image_preview.policy.kitty_id,
+            next.image_preview.policy.kitty_id,
+        )?;
+        if !next.terminal_uses_alternate_screen {
+            let size = terminal.size()?;
+            resize_inline_viewport(
+                terminal,
+                inline_viewport_height(next, size.width, size.height),
+                |_| TerminalBackend::new(io::stdout()),
+            )?;
+        }
+        Ok(())
     }
 
     fn now(&self) -> Instant {
@@ -391,6 +437,29 @@ impl LoopState {
         }
     }
 
+    fn promote<B: Backend, I: LoopIo<B>>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        app: &mut AppState,
+        mode: ResolvedTerminalMode,
+        io: &mut I,
+        host: &mut RuntimeHost,
+        promotion: RuntimePromotion,
+    ) -> Result<(), B::Error> {
+        let mut next = worktree_switch::build_promoted_app(app, host, &promotion);
+        io.refresh_for_worktree(terminal, app, &mut next)?;
+        if mode.uses_inline_scrollback() {
+            next.retain_inline_transcript(app);
+        }
+        *app = next;
+        *self = Self::new(io.now(), app.debug_perf_enabled);
+        let (_, tx) = host.active_parts();
+        for message in promotion.startup_messages {
+            let _ = self.dispatch(terminal, app, tx, io, Msg::Runtime(message));
+        }
+        Ok(())
+    }
+
     fn apply<B: Backend, I: LoopIo<B>>(
         &mut self,
         terminal: &mut Terminal<B>,
@@ -456,8 +525,7 @@ fn run_loop<B: Backend, I: LoopIo<B>>(
     app: &mut AppState,
     terminal: &mut Terminal<B>,
     mode: ResolvedTerminalMode,
-    rx: &RuntimeReceiver,
-    tx: &mut dyn RuntimeTx,
+    runtime: &mut LoopRuntime<'_>,
     pending_initial_message: &mut Option<String>,
     io: &mut I,
 ) -> Result<(), Box<dyn std::error::Error>>
@@ -466,12 +534,26 @@ where
 {
     app.last_ctrl_c_at = None;
     let mut state = LoopState::new(io.now(), app.debug_perf_enabled);
+    let mut preflight = None;
 
     while !shutdown_requested() {
         let active_started = io.now();
         let mut active_work = false;
         io.before_runtime_drain();
+        let preflight_id = runtime
+            .host()
+            .and_then(|host| host.preflight_id().map(str::to_owned));
+        let (rx, tx) = runtime.active_parts();
         let drain = drain_runtime_messages(app, rx, tx, |app, msg, tx| {
+            let msg = match msg {
+                RuntimeMsg::RpcResponse(response)
+                    if preflight_id.as_deref() == Some(response.id.as_str()) =>
+                {
+                    preflight = Some(response);
+                    return false;
+                }
+                msg => msg,
+            };
             let result = update(app, Msg::Runtime(msg), tx);
             let redraw = result.needs_redraw;
             let _ = state.apply(terminal, app, tx, io, result);
@@ -479,6 +561,36 @@ where
         });
         state.needs_redraw |= drain.needs_redraw;
         active_work |= drain.needs_redraw;
+
+        if shutdown_requested() {
+            break;
+        }
+        let child_exit = match runtime.host() {
+            Some(host) => host.child_exit(),
+            #[cfg(test)]
+            None => io.child_exit(),
+            #[cfg(not(test))]
+            None => None,
+        };
+        if let Some(host) = runtime
+            .host()
+            .filter(|_| child_exit.is_none() && !drain.hit_cap)
+        {
+            let was_opening = app.worktree_open.input_locked();
+            let log_version = app.log_version;
+            if let Some(promotion) = worktree_switch::poll(
+                app,
+                host,
+                preflight.take(),
+                pending_initial_message.is_some(),
+            ) {
+                state.promote(terminal, app, mode, io, host, promotion)?;
+            }
+            state.needs_redraw |=
+                was_opening != app.worktree_open.input_locked() || log_version != app.log_version;
+        }
+        let runtime_pid = runtime.host().map(|host| host.child_pid());
+        let (_, tx) = runtime.active_parts();
         let _ = state.dispatch(
             terminal,
             app,
@@ -531,7 +643,7 @@ where
             break;
         }
         if state.exit == ExitAction::None {
-            if let Some(status) = io.child_exit() {
+            if let Some(status) = child_exit {
                 let _ = state.dispatch(
                     terminal,
                     app,
@@ -614,12 +726,19 @@ where
                 frame_dirty: state.needs_redraw,
                 update_choice_size_matches,
             };
+            let was_opening = app.worktree_open.input_locked();
             let result = update(app, Msg::Terminal(input), tx);
             let skip_post_input_tick = result.skip_post_input_tick;
             if state.apply(terminal, app, tx, io, result) {
                 break;
             }
             if skip_post_input_tick {
+                if was_opening && !app.worktree_open.input_locked() {
+                    if let Some(host) = runtime.host() {
+                        host.cancel_switch();
+                    }
+                    preflight = None;
+                }
                 app.perf
                     .record_tick(io.now().duration_since(post_poll_started));
                 continue;
@@ -645,7 +764,7 @@ where
             && now.duration_since(state.last_memory_sample_at) >= DEBUG_PERF_MEMORY_SAMPLE_INTERVAL
         {
             state.last_memory_sample_at = now;
-            let sample = io.memory_sample();
+            let sample = io.memory_sample(runtime_pid);
             let _ = state.dispatch(
                 terminal,
                 app,

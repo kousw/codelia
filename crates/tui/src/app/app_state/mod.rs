@@ -1,3 +1,4 @@
+use crate::app::state::worktree::{CheckoutStatus, WorktreeOpenAvailability, WorktreeOpenState};
 use crate::app::state::InputState;
 use crate::app::state::LogLine;
 use crate::app::state::{
@@ -289,6 +290,10 @@ pub struct AppState {
     pub(crate) update_control_launcher: Option<crate::app::self_update::LauncherPaths>,
     pub(crate) pending_update_control: Option<crate::app::self_update::PendingUpdateControl>,
     pub(crate) rpc_pending: PendingRpcs,
+    pub(crate) worktree_open_availability: WorktreeOpenAvailability,
+    pub(crate) worktree_open: WorktreeOpenState,
+    pub(crate) active_checkout_root: std::path::PathBuf,
+    pub(crate) current_checkout: Option<CheckoutStatus>,
     pub(crate) auto_review_confined_launch_inherited: bool,
     pub runtime_info: RuntimeInfoState,
     pub(crate) goal: crate::app::goal::GoalUi,
@@ -376,6 +381,10 @@ impl Default for AppState {
             update_control_launcher: None,
             pending_update_control: None,
             rpc_pending: PendingRpcs::default(),
+            worktree_open_availability: WorktreeOpenAvailability::default(),
+            worktree_open: WorktreeOpenState::default(),
+            active_checkout_root: std::path::PathBuf::new(),
+            current_checkout: None,
             auto_review_confined_launch_inherited: false,
             runtime_info: RuntimeInfoState::default(),
             goal: crate::app::goal::GoalUi::default(),
@@ -419,6 +428,7 @@ mod clipboard_import;
 mod methods;
 mod pending_rpcs;
 mod streaming;
+mod worktree;
 
 #[cfg(test)]
 mod tests;

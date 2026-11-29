@@ -582,12 +582,14 @@ mod tests {
                     error: None,
                 },
             ] {
-                let mut app = AppState::default();
-                app.dispatching_prompt = Some(queued_prompt(
-                    "q1",
-                    0,
-                    json!({"type": "text", "text": "keep this"}),
-                ));
+                let mut app = AppState {
+                    dispatching_prompt: Some(queued_prompt(
+                        "q1",
+                        0,
+                        json!({"type": "text", "text": "keep this"}),
+                    )),
+                    ..AppState::default()
+                };
                 handle_run_start_response(&mut app, response);
                 assert_eq!(app.pending_prompt_queue.len(), 1);
                 assert!(!can_dispatch_prompt_now(&app));
@@ -615,12 +617,14 @@ mod tests {
 
     #[test]
     fn run_start_response_keeps_shell_results_created_after_submission() {
-        let mut app = AppState::default();
-        app.dispatching_prompt = Some(queued_prompt(
-            "q1",
-            0,
-            json!({"type": "text", "text": "queued"}),
-        ));
+        let mut app = AppState {
+            dispatching_prompt: Some(queued_prompt(
+                "q1",
+                0,
+                json!({"type": "text", "text": "queued"}),
+            )),
+            ..AppState::default()
+        };
         app.pending_shell_results.push(PendingShellResult {
             id: "later-shell".to_string(),
             command_preview: "echo later".to_string(),

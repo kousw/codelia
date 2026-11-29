@@ -8,8 +8,8 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen,
 };
 use crossterm::{ExecutableCommand, QueueableCommand};
-use ratatui::backend::Backend;
 use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, ClearType};
 use ratatui::layout::Position;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use std::io::Write;
@@ -37,6 +37,20 @@ impl TerminalRestoreGuard {
         self
     }
 
+    pub(crate) fn replace_preview_image(
+        &mut self,
+        writer: &mut impl Write,
+        current: Option<u32>,
+        replacement: Option<u32>,
+    ) -> std::io::Result<()> {
+        if let Some(id) = current {
+            self.preview_image_id = Some(id);
+            delete_preview_image(writer, id)?;
+        }
+        self.preview_image_id = replacement;
+        Ok(())
+    }
+
     pub(crate) fn set_preview_image(&mut self, image_id: Option<u32>) {
         self.preview_image_id = image_id;
     }
@@ -52,8 +66,7 @@ impl Drop for TerminalRestoreGuard {
         if let Some(id) = self.preview_image_id {
             // Delete only our reusable Kitty cache entry at the terminal
             // lifecycle boundary. Preview close itself clears its text cells.
-            let _ = write!(stdout, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
-            let _ = stdout.flush();
+            let _ = delete_preview_image(&mut stdout, id);
         }
         if self.mode.uses_alternate_screen() {
             let _ = stdout.execute(LeaveAlternateScreen);
@@ -61,6 +74,35 @@ impl Drop for TerminalRestoreGuard {
         let _ = stdout.execute(EndSynchronizedUpdate);
         let _ = stdout.execute(Show);
     }
+}
+
+fn delete_preview_image(writer: &mut impl Write, id: u32) -> std::io::Result<()> {
+    write!(writer, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+    writer.flush()
+}
+
+pub(crate) fn resize_inline_viewport<B: Backend>(
+    terminal: &mut Terminal<B>,
+    inline_height: u16,
+    replacement_backend: impl FnOnce(&B) -> B,
+) -> Result<(), B::Error> {
+    let area = terminal.get_frame().area();
+    if area.height == inline_height {
+        return Ok(());
+    }
+    terminal
+        .backend_mut()
+        .set_cursor_position(area.as_position())?;
+    terminal
+        .backend_mut()
+        .clear_region(ClearType::AfterCursor)?;
+    *terminal = Terminal::with_options(
+        replacement_backend(terminal.backend()),
+        TerminalOptions {
+            viewport: Viewport::Inline(inline_height),
+        },
+    )?;
+    Ok(())
 }
 
 pub(crate) fn image_preview_policy(
@@ -156,7 +198,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::with_synchronized_update;
+    use super::{with_synchronized_update, ResolvedTerminalMode, TerminalRestoreGuard};
     use ratatui::backend::{Backend, ClearType, WindowSize};
     use ratatui::buffer::Cell;
     use ratatui::layout::{Position, Size};
@@ -264,5 +306,18 @@ mod tests {
         assert!(err.is_err());
         let after_err = String::from_utf8_lossy(&buffer.borrow()).into_owned();
         assert!(after_err.ends_with("\x1b[?2026l"));
+    }
+    #[test]
+    fn promotion_deletes_the_previous_kitty_cache_and_tracks_the_new_id() {
+        // The sink captures the write without restoring a real terminal on Drop.
+        let mut guard = std::mem::ManuallyDrop::new(
+            TerminalRestoreGuard::new(ResolvedTerminalMode::Alternate).with_preview_image(Some(41)),
+        );
+        let mut output = Vec::new();
+        guard
+            .replace_preview_image(&mut output, Some(41), Some(73))
+            .unwrap();
+        assert_eq!(output, b"\x1b_Ga=d,d=I,i=41,q=2\x1b\\");
+        assert_eq!(guard.preview_image_id, Some(73));
     }
 }

@@ -171,7 +171,16 @@ export const TaskListParamsSchema = z
 export type TaskListParams = z.infer<typeof TaskListParamsSchema>;
 
 export const TaskListResultSchema = z
-	.object({ tasks: z.array(TaskSummarySchema) })
+	.object({
+		tasks: z.array(TaskSummarySchema),
+		/**
+		 * Total count of live (queued/running) runtime-owned tasks across all
+		 * sessions in this runtime process that would be cancelled on runtime
+		 * shutdown. Lets UI hosts guard runtime teardown without exposing task
+		 * details from other sessions.
+		 */
+		runtime_active_count: wireInt().optional(),
+	})
 	.meta({ id: "TaskListResult" });
 export type TaskListResult = z.infer<typeof TaskListResultSchema>;
 

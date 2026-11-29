@@ -1,3 +1,4 @@
+use crate::app::state::worktree::WorktreeOpenAvailability;
 use crate::app::state::{worktree_branch_label, WorktreeActionPickerState, WorktreeListPanelState};
 use crate::protocol::WorktreeEntry;
 
@@ -42,7 +43,10 @@ fn row(worktree: &WorktreeEntry) -> String {
     row
 }
 
-pub(super) fn action_view(picker: &WorktreeActionPickerState) -> PanelView {
+pub(super) fn action_view(
+    picker: &WorktreeActionPickerState,
+    availability: WorktreeOpenAvailability,
+) -> PanelView {
     if picker.confirm_force_remove {
         let worktree = &picker.worktree;
         let active = match (worktree.active, worktree.pid) {
@@ -71,22 +75,27 @@ pub(super) fn action_view(picker: &WorktreeActionPickerState) -> PanelView {
             tail_pinned_from: None,
         };
     }
-    let (lines, header_index, selected) = match picker.removal_block() {
-        Some(reason) => (
-            vec![format!("Removal unavailable. {reason}"), "Inspect".into()],
-            Some(0),
-            1,
-        ),
-        None => (
-            vec![
-                "Inspect".into(),
-                "Remove".into(),
-                "Force remove (discard local changes)".into(),
-            ],
-            None,
-            picker.selected,
-        ),
+    let removal_block = picker.removal_block();
+    let mut lines = Vec::with_capacity(4);
+    if let Some(reason) = removal_block {
+        lines.push(format!("Removal unavailable. {reason}"));
+    }
+    let open = if let Some(reason) = availability.target_block(&picker.worktree) {
+        format!("Open (unavailable) · {reason}")
+    } else if picker.worktree.active {
+        "Open · another process is active here".into()
+    } else {
+        "Open".into()
     };
+    lines.extend([open, "Inspect".into()]);
+    if removal_block.is_none() {
+        lines.extend([
+            "Remove".into(),
+            "Force remove (discard local changes)".into(),
+        ]);
+    }
+    let header_index = removal_block.map(|_| 0);
+    let selected = picker.selected + usize::from(header_index.is_some());
     PanelView {
         title: Some(format!("Worktree {}", picker.worktree.path)),
         lines,
@@ -136,6 +145,7 @@ mod tests {
     #[test]
     fn list_draws_remote_dir_status_badges_and_action_rows() {
         let panel = WorktreeListPanelState {
+            primary_root: None,
             worktrees: vec![worktree()],
             selected: 0,
         };
@@ -153,22 +163,52 @@ mod tests {
             selected: 0,
             confirm_force_remove: false,
         };
-        let text = render(action_view(&picker));
+        let text = render(action_view(&picker, WorktreeOpenAvailability::Available));
         assert!(text.contains("Removal unavailable. This is the main worktree."));
-        assert!(text.contains("> Inspect"));
+        assert!(text.contains("> Open (unavailable) · This is the current checkout."));
         assert!(!text.contains("Force remove"));
         picker.worktree.is_main = false;
         picker.worktree.is_current = false;
         picker.worktree.locked = false;
-        picker.selected = 2;
-        let text = render(action_view(&picker));
+        picker.selected = 3;
+        let text = render(action_view(&picker, WorktreeOpenAvailability::Available));
         assert!(text.contains("  Remove\n"));
         assert!(text.contains("> Force remove (discard local changes)"));
         picker.confirm_force_remove = true;
-        let text = render(action_view(&picker));
+        let text = render(action_view(&picker, WorktreeOpenAvailability::Available));
         assert!(text.contains("D:\\managed\\feature"));
         assert!(text.contains("Active: yes (PID 123) · Dirty: yes"));
         assert!(text.contains("Y remove · Esc cancel"));
         assert!(render(name_prompt_view()).contains("Name (optional)"));
+    }
+    #[test]
+    fn open_label_explains_activity_and_switchability_for_each_checkout() {
+        let mut picker = WorktreeActionPickerState {
+            worktree: worktree(),
+            list: Default::default(),
+            selected: 0,
+            confirm_force_remove: false,
+        };
+        picker.worktree.managed = false;
+        picker.worktree.is_current = false;
+        picker.worktree.prunable = false;
+        let view = |picker: &WorktreeActionPickerState| {
+            render(action_view(picker, WorktreeOpenAvailability::Available))
+        };
+        assert!(view(&picker).contains("> Open · another process is active here"));
+        picker.worktree.active = false;
+        assert!(view(&picker).contains("> Open\n"));
+        picker.worktree.is_main = false;
+        assert!(view(&picker).contains("> Open (unavailable) · This checkout is unmanaged."));
+        picker.worktree.managed = true;
+        picker.worktree.prunable = true;
+        assert!(view(&picker).contains("> Open (unavailable) · This checkout is stale"));
+        picker.worktree.prunable = false;
+        assert!(view(&picker).contains("> Open\n"));
+        let disabled = render(action_view(
+            &picker,
+            WorktreeOpenAvailability::Disabled("Fixed workspace."),
+        ));
+        assert!(disabled.contains("> Open (unavailable) · Fixed workspace."));
     }
 }

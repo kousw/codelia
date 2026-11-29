@@ -907,17 +907,25 @@ export class TaskManager {
 		return { recovered, errors };
 	}
 
+	private async listActiveOwnedTasks(): Promise<TaskRecord[]> {
+		return (await this.registry.list()).filter(
+			(task) =>
+				task.owner_runtime_id === this.runtimeId &&
+				!isTerminalTaskState(task.state),
+		);
+	}
+
+	async activeOwnedTaskCount(): Promise<number> {
+		return (await this.listActiveOwnedTasks()).length;
+	}
+
 	async shutdown(): Promise<{
 		cancelled: number;
 		errors: Array<{ task_id: string; error: string }>;
 	}> {
 		this.shuttingDown = true;
 		await this.enqueueMutation(async () => undefined);
-		const tasks = (await this.registry.list()).filter(
-			(task) =>
-				task.owner_runtime_id === this.runtimeId &&
-				!isTerminalTaskState(task.state),
-		);
+		const tasks = await this.listActiveOwnedTasks();
 		let cancelled = 0;
 		const errors: Array<{ task_id: string; error: string }> = [];
 		for (const task of tasks) {

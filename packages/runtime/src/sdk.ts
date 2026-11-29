@@ -59,6 +59,7 @@ export type {
 export type { PreparedTaskExecution } from "./tasks/prepared";
 export type { CreateInput as WorktreeCreateInput } from "./worktree/create";
 export {
+	findVerifiedManagedCheckoutRoot,
 	inspectWorktreeLinkage,
 	isManagedWorktreePath,
 	type WorktreeLinkage,

@@ -882,7 +882,8 @@ mod tests {
         use crate::app::state::render::LogPosition;
         for kind in [LogKind::User, LogKind::AssistantCode, LogKind::DiffAdded] {
             let line = LogLine::new(kind, "  12 + abcdefghijklmnopqrstuvwxyz");
-            let rows = super::wrap_log_lines_at(&[line.clone()], 12, LogPosition::default());
+            let rows =
+                super::wrap_log_lines_at(std::slice::from_ref(&line), 12, LogPosition::default());
             let committed = rows[0].source_end;
             assert_eq!(
                 committed,
@@ -957,8 +958,10 @@ mod tests {
     }
 
     fn app_with_wrapped_rows(lines: Vec<LogLine>, width: usize) -> AppState {
-        let mut app = AppState::default();
-        app.log_version = 7;
+        let mut app = AppState {
+            log_version: 7,
+            ..AppState::default()
+        };
         let wrapped = wrap_log_lines(&lines, width);
         let wrapped_len = wrapped.len();
         app.wrapped_log_cache = Some(WrappedLogCache {

@@ -1231,30 +1231,33 @@ worktreeTest(
 	},
 );
 
-worktreeTest(
-	"plain launcher inside an ignored nested repo claims the enclosing managed checkout",
-	async ({ cwd, service, storage }) => {
-		const { launchWithWorktreeOwnership } = await import(
-			"../src/tui/worktree-launch"
-		);
-		await writeFile(path.join(cwd, ".gitignore"), "nested-repo/\n");
-		git(cwd, "add", ".gitignore");
-		git(cwd, "commit", "-m", "ignore nested repo");
-		const { worktreePath } = await service.create({ workingDir: cwd });
-		const nestedRepo = path.join(worktreePath, "nested-repo");
-		await initRepo(nestedRepo);
-		await launchWithWorktreeOwnership(
-			[],
-			async () => {
-				await expect(
-					service.remove({ workingDir: cwd, target: worktreePath }),
-				).rejects.toMatchObject({ code: "active_worktree" });
-				return 0;
-			},
-			nestedRepo,
-			storage,
-		);
-		await service.remove({ workingDir: cwd, target: worktreePath });
-		expect(existsSync(worktreePath)).toBe(false);
-	},
-);
+for (const kind of ["repository", "linked worktree"]) {
+	worktreeTest(
+		`plain launcher inside an ignored nested ${kind} claims the enclosing managed checkout`,
+		async ({ cwd, service, storage }) => {
+			const { launchWithWorktreeOwnership } = await import(
+				"../src/tui/worktree-launch"
+			);
+			await writeFile(path.join(cwd, ".gitignore"), "nested-repo/\n");
+			git(cwd, "add", ".gitignore");
+			git(cwd, "commit", "-m", "ignore nested repo");
+			const { worktreePath } = await service.create({ workingDir: cwd });
+			const nestedRepo = path.join(worktreePath, "nested-repo");
+			if (kind === "repository") await initRepo(nestedRepo);
+			else git(cwd, "worktree", "add", "--detach", nestedRepo);
+			await launchWithWorktreeOwnership(
+				[],
+				async () => {
+					await expect(
+						service.remove({ workingDir: cwd, target: worktreePath }),
+					).rejects.toMatchObject({ code: "active_worktree" });
+					return 0;
+				},
+				nestedRepo,
+				storage,
+			);
+			await service.remove({ workingDir: cwd, target: worktreePath });
+			expect(existsSync(worktreePath)).toBe(false);
+		},
+	);
+}

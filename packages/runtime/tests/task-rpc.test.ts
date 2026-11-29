@@ -15,7 +15,12 @@ import {
 import { TaskRegistryStore } from "@codelia/storage";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { RuntimeState } from "../src/runtime-state";
-import { TaskManager, type TaskProcessController } from "../src/tasks";
+import {
+	type TaskExecutionResult,
+	TaskManager,
+	type TaskProcessController,
+} from "../src/tasks";
+import { VolatileSessionStateStore } from "../src/volatile-stores";
 import {
 	approveFixture,
 	fixtureShellAuthority,
@@ -121,16 +126,20 @@ const createTaskTestHandlers = async (options?: { logMessages?: string[] }) => {
 	await fs.mkdir(workspace);
 	state.runtimeWorkingDir = workspace;
 	state.runtimeSandboxRoot = workspace;
+	const sessionStateStore = new VolatileSessionStateStore();
 	const handlers = createRuntimeHandlers({
 		state,
 		getAgent: async () => ({}) as Agent,
 		log: (message) => {
 			options?.logMessages?.push(message);
 		},
+		sessionStateStore,
 		taskManager,
 	});
 	return {
 		handlers,
+		sessionStateStore,
+		taskManager,
 		async cleanup() {
 			// Finished tasks can still be writing to the registry; stop the
 			// manager before restoring the environment and removing storage.
@@ -321,6 +330,7 @@ describe("task rpc", () => {
 			}, "task-list-1");
 			expect(listResponse.error).toBeUndefined();
 			const listed = listResponse.result as TaskListResult;
+			expect(listed.runtime_active_count).toBe(0);
 			expect(
 				listed.tasks.some((task) => task.task_id === started.task_id),
 			).toBe(true);
@@ -330,6 +340,65 @@ describe("task rpc", () => {
 			expect(
 				listed.tasks.find((task) => task.task_id === started.task_id)?.key,
 			).toMatch(/^shell-[a-z0-9]+$/);
+		} finally {
+			await env.cleanup();
+		}
+	});
+
+	test("task.list counts earlier sessions' active tasks without exposing their details", async () => {
+		const env = await createTaskTestHandlers();
+		try {
+			const { handlers, sessionStateStore, taskManager } = env;
+			const request = (method: string, params: object) =>
+				captureResponse(() => {
+					handlers.processMessage({
+						jsonrpc: "2.0",
+						id: method,
+						method,
+						params,
+					});
+				}, method);
+			for (const sessionId of ["session-a", "session-b"]) {
+				await sessionStateStore.save({
+					schema_version: 1,
+					session_id: sessionId,
+					updated_at: new Date().toISOString(),
+					messages: [],
+				});
+			}
+			expect(
+				(await request("session.open", { session_id: "session-a" })).result,
+			).toEqual({ session_id: "session-a" });
+			const execution = Promise.withResolvers<TaskExecutionResult>();
+			const task = await taskManager.spawn(
+				{ kind: "shell", parent_session_id: "session-a" },
+				() => ({
+					wait: execution.promise,
+					cancel: () => execution.resolve({ state: "cancelled" }),
+				}),
+			);
+			const before = await request("task.list", {});
+			expect(before.result).toMatchObject({
+				tasks: [{ task_id: task.task_id, state: "running" }],
+				runtime_active_count: 1,
+			});
+			expect((await request("task.list", { kind: "subagent" })).result).toEqual(
+				{
+					tasks: [],
+					runtime_active_count: 1,
+				},
+			);
+
+			expect(
+				(await request("session.open", { session_id: "session-b" })).result,
+			).toEqual({ session_id: "session-b" });
+			const after = await request("task.list", {});
+			expect(after.result).toEqual({ tasks: [], runtime_active_count: 1 });
+			expect(await taskManager.shutdown()).toEqual({
+				cancelled: 1,
+				errors: [],
+			});
+			expect((await taskManager.status(task.task_id))?.state).toBe("cancelled");
 		} finally {
 			await env.cleanup();
 		}

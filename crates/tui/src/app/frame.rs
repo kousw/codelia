@@ -1,5 +1,5 @@
 use super::render::inline::apply_terminal_effects;
-use crate::app::view::draw_ui;
+use crate::app::view::{desired_height, draw_ui};
 use crate::app::{AppState, SyncPhase};
 use ratatui::backend::Backend;
 use ratatui::Terminal;
@@ -9,6 +9,13 @@ use std::time::{Duration, Instant};
 pub(crate) struct DrawOutcome {
     pub request_redraw: bool,
     pub draw_elapsed: Duration,
+}
+
+pub(crate) fn inline_viewport_height(app: &mut AppState, width: u16, height: u16) -> u16 {
+    desired_height(app, width, height)
+        .max(12)
+        .min(height)
+        .max(1)
 }
 
 /// One bounded render cycle: at most one insertion pass and two draws.

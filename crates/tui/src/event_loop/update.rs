@@ -75,6 +75,9 @@ pub(crate) fn update(app: &mut AppState, msg: Msg<'_>, tx: &mut dyn RuntimeTx) -
             startup_pending,
             pending_initial_message,
         } => {
+            if app.worktree_open.input_locked() {
+                return result;
+            }
             input::maybe_request_skills_catalog(app, tx);
             if startup_pending {
                 return result;
@@ -97,7 +100,9 @@ pub(crate) fn update(app: &mut AppState, msg: Msg<'_>, tx: &mut dyn RuntimeTx) -
             now,
             startup_pending,
         } => {
-            let mut redraw = !startup_pending && crate::app::goal::tick(app, tx, now);
+            let mut redraw = !startup_pending
+                && !app.worktree_open.input_locked()
+                && crate::app::goal::tick(app, tx, now);
             redraw |= app.update_spinner(now);
             redraw |= app.expire_selection_notice(now);
             redraw
@@ -153,6 +158,20 @@ fn apply_terminal(
     tx: &mut dyn RuntimeTx,
     result: &mut UpdateResult,
 ) -> bool {
+    if app.worktree_open.input_locked() && !matches!(input.event, Event::Resize(_, _)) {
+        result.skip_post_input_tick = true;
+        if let Event::Key(key) = input.event {
+            let ctrl_c =
+                key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+            if key.kind == KeyEventKind::Press && (key.code == KeyCode::Esc || ctrl_c) {
+                app.worktree_open = Default::default();
+                app.last_ctrl_c_at = ctrl_c.then_some(input.now);
+                app.push_line(LogKind::Status, "Opening checkout cancelled.");
+                return true;
+            }
+        }
+        return false;
+    }
     match input.event {
         Event::Key(key) => {
             if key.kind != KeyEventKind::Press {
@@ -222,5 +241,118 @@ fn apply_terminal(
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+    use crate::app::runtime::{parse_runtime_output, MockRuntimeTx};
+    use crate::app::state::worktree::WorktreeOpenState;
+
+    fn send_event(app: &mut AppState, tx: &mut MockRuntimeTx, event: Event) -> UpdateResult {
+        update(
+            app,
+            Msg::Terminal(TerminalInput {
+                event,
+                now: Instant::now(),
+                startup_pending: false,
+                owned_selection_enabled: false,
+                frame_dirty: false,
+                update_choice_size_matches: true,
+            }),
+            tx,
+        )
+    }
+
+    #[test]
+    fn opening_locks_submit_paste_approval_and_automatic_start() {
+        use crossterm::event::KeyEvent;
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.insert_str("draft");
+        app.worktree_open = WorktreeOpenState::Opening;
+        let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(send_event(&mut app, &mut tx, enter.clone()).skip_post_input_tick);
+        send_event(&mut app, &mut tx, Event::Paste("text".into()));
+        assert_eq!(app.input.current(), "draft");
+
+        let prompt = parse_runtime_output(
+            r#"{"jsonrpc":"2.0","id":"prompt","method":"ui.prompt.request","params":{"title":"Input","message":"Answer"}}"#,
+        );
+        update(&mut app, Msg::Runtime(prompt), &mut tx);
+        assert!(app.overlays.runtime_dialogs.prompt.is_some());
+        send_event(&mut app, &mut tx, enter);
+        assert!(app.overlays.runtime_dialogs.prompt.is_some());
+
+        let mut initial = Some("initial".into());
+        update(
+            &mut app,
+            Msg::PreDrawTick {
+                startup_pending: false,
+                pending_initial_message: &mut initial,
+            },
+            &mut tx,
+        );
+        update(
+            &mut app,
+            Msg::PostInputTick {
+                now: Instant::now(),
+                startup_pending: false,
+            },
+            &mut tx,
+        );
+        assert_eq!(initial.as_deref(), Some("initial"));
+        assert!(tx.sent.is_empty());
+        assert!(send_event(&mut app, &mut tx, Event::Resize(55, 15)).needs_redraw);
+        assert!(tx.sent.is_empty());
+    }
+    #[test]
+    fn esc_and_first_ctrl_c_cancel_requested_or_opening_checkout() {
+        use crossterm::event::KeyEvent;
+        let entry = || {
+            serde_json::from_value(serde_json::json!({
+                "path": "/fixture/feature", "branch": "feature", "head_sha": null,
+                "detached": false, "is_main": false, "is_current": false, "managed": true,
+                "active": false, "pid": null, "locked": false, "prunable": false,
+                "dirty": false, "base_sha": null, "created_branch": null,
+            }))
+            .unwrap()
+        };
+        let escape = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let ctrl_c = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+
+        for key in [escape, ctrl_c.clone()] {
+            for state in [
+                WorktreeOpenState::Requested {
+                    entry: entry(),
+                    primary_root: Some("/fixture".into()),
+                },
+                WorktreeOpenState::Opening,
+            ] {
+                let mut app = AppState {
+                    worktree_open: state,
+                    ..AppState::default()
+                };
+                let mut tx = MockRuntimeTx::default();
+                app.input.insert_str("draft");
+                let result = send_event(&mut app, &mut tx, key.clone());
+                assert_eq!(result.exit, ExitAction::None);
+                assert!(result.needs_redraw && result.skip_post_input_tick);
+                assert!(!app.worktree_open.input_locked());
+                assert_eq!(app.input.current(), "draft");
+                assert_eq!(
+                    app.log.last().unwrap().plain_text(),
+                    "Opening checkout cancelled."
+                );
+                assert!(tx.sent.is_empty());
+                if key == ctrl_c {
+                    let result = send_event(&mut app, &mut tx, ctrl_c.clone());
+                    assert_eq!(result.exit, ExitAction::ExitNow);
+                } else {
+                    assert!(app.last_ctrl_c_at.is_none());
+                }
+            }
+        }
     }
 }

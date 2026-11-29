@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { constants } from "node:os";
 import {
-	inspectWorktreeLinkage,
+	findVerifiedManagedCheckoutRoot,
 	readWorktreeHead,
 	resolveRuntimeEnvironment,
 	resolveWorktreeConfig,
@@ -102,15 +102,7 @@ export async function launchWithWorktreeOwnership(
 	cwd = process.cwd(),
 	storage = resolveStoragePaths(),
 ): Promise<number> {
-	const linkage = inspectWorktreeLinkage(cwd, storage);
-	const managedCheckoutRoot = [
-		linkage.checkoutRoot,
-		...(linkage.restrictiveCandidateRoots ?? []),
-	].find(
-		(candidate): candidate is string =>
-			typeof candidate === "string" &&
-			Boolean(inspectWorktreeLinkage(candidate, storage).verifiedParentRoot),
-	);
+	const managedCheckoutRoot = findVerifiedManagedCheckoutRoot(cwd, storage);
 	if (!managedCheckoutRoot) return runTui(args);
 	return withLaunchSignals(async (signal) => {
 		const service = new WorktreeService(storage);

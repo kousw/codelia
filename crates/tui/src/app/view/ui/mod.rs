@@ -363,8 +363,10 @@ mod tests {
 
     #[test]
     fn scrollback_mode_does_not_request_scrollback_sync() {
-        let mut app = AppState::default();
-        app.scroll_from_bottom = 2;
+        let mut app = AppState {
+            scroll_from_bottom: 2,
+            ..AppState::default()
+        };
         app.render_state.inserted_until = 4;
         app.render_state.sync_phase = SyncPhase::Idle;
 

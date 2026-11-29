@@ -576,8 +576,10 @@ mod tests {
 
     #[test]
     fn shell_wait_response_for_detach_clears_active_task_and_logs_background_status() {
-        let mut app = AppState::default();
-        app.active_shell_wait_task_id = Some("task-123".to_string());
+        let mut app = AppState {
+            active_shell_wait_task_id: Some("task-123".to_string()),
+            ..AppState::default()
+        };
 
         handle_shell_wait_response(
             &mut app,
@@ -601,8 +603,10 @@ mod tests {
 
     #[test]
     fn shell_wait_response_for_still_running_clears_active_task_without_queueing_result() {
-        let mut app = AppState::default();
-        app.active_shell_wait_task_id = Some("task-456".to_string());
+        let mut app = AppState {
+            active_shell_wait_task_id: Some("task-456".to_string()),
+            ..AppState::default()
+        };
 
         handle_shell_wait_response(
             &mut app,

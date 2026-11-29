@@ -634,8 +634,10 @@ mod tests {
         assert!(quiet_app.log.is_empty());
         assert_eq!(quiet_app.telemetry.session_totals().calls, 1);
 
-        let mut diag_app = AppState::default();
-        diag_app.diagnostics_transcript_enabled = true;
+        let mut diag_app = AppState {
+            diagnostics_transcript_enabled: true,
+            ..AppState::default()
+        };
         diag_app.runtime_info.active_run_id = Some("run-1".into());
         apply_runtime_msg(&mut diag_app, parse_runtime_output(&payload), &mut tx);
         assert_eq!(diag_app.log.len(), 1);

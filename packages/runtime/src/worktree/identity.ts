@@ -161,6 +161,17 @@ export function isManagedWorktreeLocation(
 	}
 }
 
+/** Find the nearest physically enclosing checkout with verified managed Git linkage. */
+export function findVerifiedManagedCheckoutRoot(
+	cwd: string,
+	storage = resolveStoragePaths(),
+): string | undefined {
+	for (let root = realpathSync(cwd); ; root = path.dirname(root)) {
+		if (inspectWorktreeLinkage(root, storage).verifiedParentRoot) return root;
+		if (path.dirname(root) === root) return;
+	}
+}
+
 export type WorktreeLinkage = Readonly<{
 	candidateParentRoot?: string;
 	restrictiveCandidateRoots?: readonly string[];

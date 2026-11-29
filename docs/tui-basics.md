@@ -56,7 +56,7 @@ Common commands:
 - `/steer <text>` — inject a mid-run steer message at the next safe step (falls back to queue if the run ends first)
 - `/queue [mode [queue|steer|toggle]|steer [id|index]|...]` — inspect queued prompts, switch active-run `Enter` mode, or promote a queued item to a steer
 - `/goal [objective]` — set a session goal or inspect its state
-- `/worktree` — list, inspect, create, remove, or prune Git worktrees through the connected runtime
+- `/worktree` — list, open, inspect, create, remove, or prune Git worktrees
 - `/model [provider/]name` — switch model or open the picker
 - `/auto-approve [status|off]` — follow the chat provider, pin a reviewer, inspect the current route or turn review off
 - `/fast [on|off|toggle|ultrafast]` — select model speed. Ultrafast uses the
@@ -145,11 +145,18 @@ Start with `codelia -w` or `codelia --worktree [name]`. The base defaults to
 `HEAD` and the launcher creates a unique branch. Add `--base <ref>` to start
 elsewhere or `--detach` for detached HEAD.
 
-In `/worktree`, select a checkout to inspect it or remove a managed checkout.
-Use **+ New worktree** to create one and **Prune stale worktrees** to clean up
-stale records. This panel manages checkouts while the TUI stays in its current
-checkout. To reopen a saved session in its preserved managed checkout, run
-`codelia -w --resume <session_id>` from the repository.
+In `/worktree`, select **Open** on a local managed checkout or on `[main]` to
+start a fresh session there. Finish any active run or background task before
+switching, including tasks from a session you switched away from with
+`/resume`. **Open** is unavailable when `CODELIA_RUNTIME_CMD` overrides the
+runtime or `CODELIA_SANDBOX_ROOT` fixes the workspace. When you exit
+`codelia -w`, its clean-checkout auto-removal rule applies to the checkout
+it launched in, even if you opened another checkout in the TUI.
+
+You can also inspect a checkout, remove a managed checkout, use
+**+ New worktree** to create one, or select **Prune stale worktrees** to clean up
+stale records. To reopen a saved session in its preserved managed checkout,
+run `codelia -w --resume <session_id>` from the repository.
 [CLI worktree reference](./reference/cli.md#worktree-commands)
 
 ## Startup flags worth remembering

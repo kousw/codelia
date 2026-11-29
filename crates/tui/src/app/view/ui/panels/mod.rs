@@ -71,7 +71,9 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
     match &app.overlays.local_panel {
         Some(LocalPanel::SessionList(panel)) => Some(build_session_list_panel_view(panel)),
         Some(LocalPanel::WorktreeList(panel)) => Some(worktree::list_view(panel)),
-        Some(LocalPanel::WorktreeActionPicker(panel)) => Some(worktree::action_view(panel)),
+        Some(LocalPanel::WorktreeActionPicker(panel)) => {
+            Some(worktree::action_view(panel, app.worktree_open_availability))
+        }
         Some(LocalPanel::WorktreeNamePrompt(_)) => Some(worktree::name_prompt_view()),
         Some(LocalPanel::Context(panel)) => Some(build_context_panel_view(panel)),
         Some(LocalPanel::SkillsList(panel)) => Some(build_skills_list_panel_view(panel)),

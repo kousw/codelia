@@ -6937,6 +6937,8 @@ impl_object_serde!(TaskListParams);
 #[serde(remote = "Self")]
 pub struct TaskListResult {
     pub tasks: Vec<TaskSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub runtime_active_count: Option<i64>,
 }
 impl_object_serde!(TaskListResult);
 

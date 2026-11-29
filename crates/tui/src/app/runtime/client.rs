@@ -35,32 +35,6 @@ pub(crate) trait RuntimeTx {
     fn send_line(&mut self, line: &str) -> io::Result<()>;
 }
 
-/// Stdio JSON-RPC transport backed by a single runtime child's stdin.
-/// Create one instance per runtime connection so monotonically increasing IDs
-/// stay unique for the connection lifetime.
-pub(crate) struct StdioRuntimeTx<'a> {
-    stdin: &'a mut BufWriter<ChildStdin>,
-    rpc_id: u64,
-}
-
-impl<'a> StdioRuntimeTx<'a> {
-    pub(crate) fn new(stdin: &'a mut BufWriter<ChildStdin>) -> Self {
-        Self { stdin, rpc_id: 0 }
-    }
-}
-
-impl RuntimeTx for StdioRuntimeTx<'_> {
-    fn next_id(&mut self) -> String {
-        self.rpc_id += 1;
-        self.rpc_id.to_string()
-    }
-
-    fn send_line(&mut self, line: &str) -> io::Result<()> {
-        self.stdin.write_all(line.as_bytes())?;
-        self.stdin.flush()
-    }
-}
-
 fn split_args(value: &str) -> Vec<String> {
     match shell_words::split(value) {
         Ok(parts) => parts.into_iter().filter(|part| !part.is_empty()).collect(),
@@ -80,8 +54,9 @@ fn split_args(value: &str) -> Vec<String> {
     }
 }
 
-type RuntimeSpawn = (Child, BufWriter<std::process::ChildStdin>, Receiver<String>);
-type RuntimeSpawnResult = Result<RuntimeSpawn, Box<dyn std::error::Error>>;
+type RuntimeSpawn = (Child, BufWriter<ChildStdin>, Receiver<String>);
+type RuntimeSpawnResult = io::Result<RuntimeSpawn>;
+pub(super) const RUNTIME_STDERR_PREFIX: &str = "[runtime]";
 const ASK_USER_CHOICE_TIMEOUT_MS: u64 = 15 * 60 * 1_000;
 
 fn tui_client_tools() -> Value {
@@ -332,6 +307,8 @@ fn spawn_reader<T: std::io::Read + Send + 'static>(
                     } else {
                         trimmed.to_string()
                     };
+                    // Drain the old pipes after a switch so the runtime can finish
+                    // writing shutdown diagnostics while it handles stdin EOF.
                     if tx.send(output).is_ok() {
                         if let Some(notify) = &on_line {
                             notify();
@@ -374,24 +351,10 @@ pub(crate) fn resolve_runtime_command(
 }
 
 pub(crate) fn spawn_runtime(
-    launch: Option<&RuntimeLaunchConfig<'_>>,
-    sandbox_mode: Option<(&str, &str)>,
+    mut command: Command,
     on_line: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> RuntimeSpawnResult {
-    let (runtime_cmd, mut runtime_args) = resolve_runtime_command(
-        launch,
-        env::var("CODELIA_RUNTIME_CMD").ok(),
-        env::var("CODELIA_RUNTIME_ARGS").ok(),
-    );
-
-    if let Some((flag, mode)) = sandbox_mode {
-        runtime_args.push(flag.to_string());
-        runtime_args.push(mode.to_string());
-    }
-
-    let mut command = Command::new(runtime_cmd);
     command
-        .args(runtime_args)
         .env(
             "CODELIA_NATIVE_TUI_PARENT_PID",
             std::process::id().to_string(),
@@ -406,11 +369,12 @@ pub(crate) fn spawn_runtime(
     let child_stderr = child.stderr.take().expect("stderr missing");
     let (tx, rx) = mpsc::channel::<String>();
     spawn_reader(child_stdout, None, tx.clone(), on_line.clone());
-    spawn_reader(child_stderr, Some("[runtime]"), tx, on_line);
+    spawn_reader(child_stderr, Some(RUNTIME_STDERR_PREFIX), tx, on_line);
 
     Ok((child, child_stdin, rx))
 }
 
+#[cfg(test)]
 pub fn shutdown_runtime(
     child: &mut Child,
     child_stdin: BufWriter<std::process::ChildStdin>,
@@ -418,6 +382,10 @@ pub fn shutdown_runtime(
 ) -> io::Result<()> {
     // EOF lets runtime cancel owned tasks and close MCP before its process exits.
     drop(child_stdin);
+    wait_for_runtime_exit(child, grace)
+}
+
+pub(super) fn wait_for_runtime_exit(child: &mut Child, grace: Duration) -> io::Result<()> {
     let deadline = Instant::now() + grace;
     loop {
         if child.try_wait()?.is_some() {
