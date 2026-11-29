@@ -74,7 +74,7 @@ export class WorktreeRemoval {
 		excludePaths = [],
 	}: RemoveInput): Promise<RemoveResult> {
 		const { worktreesDir } = this.storage;
-		const { repoKey, parentRoot } = await resolveWorktreeRepo(
+		const { repoKey, parentRoot, commonDir } = await resolveWorktreeRepo(
 			workingDir,
 			worktreesDir,
 		);
@@ -104,7 +104,7 @@ export class WorktreeRemoval {
 		)
 			throw new WorktreeError("unmanaged_worktree");
 		return this.state.withCheckoutLock(worktreePath, () =>
-			this.removeCheckout(parentRoot, worktreePath, base, force),
+			this.removeCheckout(parentRoot, commonDir, worktreePath, base, force),
 		);
 	}
 
@@ -126,6 +126,7 @@ export class WorktreeRemoval {
 				throw new WorktreeError("unmanaged_worktree");
 			await this.removeCheckout(
 				verifiedParentRoot,
+				commonDir,
 				worktreePath,
 				base,
 				true,
@@ -136,6 +137,7 @@ export class WorktreeRemoval {
 
 	private async removeCheckout(
 		parentRoot: string,
+		commonDir: string,
 		worktreePath: string,
 		base: string,
 		force: boolean,
@@ -190,9 +192,11 @@ export class WorktreeRemoval {
 			if (force) args.push("--force");
 			args.push("--", worktreePath);
 			const remove = () =>
-				runWorktreeGit(parentRoot, args, [], [worktreePath], {
-					excludedDirectories: [base],
-				});
+				this.state.withRepoLock(commonDir, () =>
+					runWorktreeGit(parentRoot, args, [], [worktreePath], {
+						excludedDirectories: [base],
+					}),
+				);
 			try {
 				try {
 					await remove();
@@ -217,11 +221,13 @@ export class WorktreeRemoval {
 			}
 		}
 		const deletedBranch = entry
-			? await deleteWorktreeBranch(
-					parentRoot,
-					entry,
-					force && rollbackPid === undefined,
-					worktreesDir,
+			? await this.state.withRepoLock(commonDir, () =>
+					deleteWorktreeBranch(
+						parentRoot,
+						entry,
+						force && rollbackPid === undefined,
+						worktreesDir,
+					),
 				)
 			: null;
 		await this.projects.deleteProject(worktreePath);

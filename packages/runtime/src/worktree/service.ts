@@ -8,11 +8,11 @@ import { inspectWorktreeLinkage, isManagedWorktreeLocation } from "./identity";
 import { type RemoveInput, type RemoveResult, WorktreeRemoval } from "./remove";
 import {
 	liveWorktreeOwners,
-	withWorktreeOwners,
 	type WorktreeMetadata,
+	WorktreeState,
+	withWorktreeOwners,
 	worktreeOwners,
 	worktreePidIdentity,
-	WorktreeState,
 } from "./state";
 import {
 	type CleanInput,
@@ -104,13 +104,15 @@ export class WorktreeService {
 
 	async prune({ workingDir }: RepoInput) {
 		const base = requireWorktreesDirectory(this.storage);
-		const { repoKey } = await resolveWorktreeRepo(workingDir, base);
+		const { repoKey, commonDir } = await resolveWorktreeRepo(workingDir, base);
 		let prunedStateCount = 0;
 		let clearedPidCount = 0;
 		let removedEmptyContainers = 0;
-		await runWorktreeGit(workingDir, ["worktree", "prune"], [], [], {
-			excludedDirectories: [base],
-		});
+		await this.state.withRepoLock(commonDir, () =>
+			runWorktreeGit(workingDir, ["worktree", "prune"], [], [], {
+				excludedDirectories: [base],
+			}),
+		);
 		for (const candidate of await this.state.list()) {
 			const { worktreePath } = candidate;
 			if (!isManagedWorktreeLocation(worktreePath, base, repoKey)) continue;

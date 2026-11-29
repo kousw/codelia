@@ -613,3 +613,33 @@ test("an in-progress cleanliness check leaves other checkout state updates avail
 			pause.mockRestore();
 		}
 	}));
+
+test("concurrent worktree create and remove on one repository serialize Git ref updates", () =>
+	withWorktreeFixture(async ({ parent, service }) => {
+		const created = await Promise.all(
+			["alpha", "beta", "gamma", "delta"].map(async (name, index) => {
+				const checkout = await service.create({ workingDir: parent, name });
+				if (index % 2 === 0) {
+					await service.remove({
+						workingDir: parent,
+						target: checkout.worktreePath,
+					});
+					return null;
+				}
+				return checkout;
+			}),
+		);
+		const remaining = created.filter((entry) => entry !== null);
+		expect(remaining).toHaveLength(2);
+		for (const entry of remaining) {
+			expect(existsSync(entry.worktreePath)).toBe(true);
+		}
+		await Promise.all(
+			remaining.map((entry) =>
+				service.remove({ workingDir: parent, target: entry.worktreePath }),
+			),
+		);
+		expect(
+			(await service.list({ workingDir: parent })).filter((e) => e.managed),
+		).toEqual([]);
+	}));
