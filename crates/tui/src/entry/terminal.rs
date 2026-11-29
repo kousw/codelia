@@ -9,14 +9,103 @@ use crossterm::terminal::{
 };
 use crossterm::{ExecutableCommand, QueueableCommand};
 use ratatui::backend::CrosstermBackend;
-use ratatui::backend::{Backend, ClearType};
-use ratatui::layout::Position;
+use ratatui::backend::{Backend, ClearType, WindowSize};
+use ratatui::buffer::Cell;
+use ratatui::layout::{Position, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use std::io::Write;
 
 use crate::entry::terminal_mode::ResolvedTerminalMode;
 
-pub(crate) type TerminalBackend = CrosstermBackend<std::io::Stdout>;
+/// Thin wrapper around `CrosstermBackend` that allows seeding a known cursor
+/// position when reconstructing an inline `Terminal` while the background input
+/// thread owns stdin (avoiding a synchronous DSR `\x1b[6n` race/timeout).
+pub(crate) struct TerminalBackend<W: Write = std::io::Stdout> {
+    inner: CrosstermBackend<W>,
+    assumed_cursor: Option<Position>,
+}
+
+impl<W: Write> TerminalBackend<W> {
+    pub(crate) fn new(writer: W) -> Self {
+        Self {
+            inner: CrosstermBackend::new(writer),
+            assumed_cursor: None,
+        }
+    }
+
+    pub(crate) fn with_assumed_cursor(writer: W, cursor: Position) -> Self {
+        Self {
+            inner: CrosstermBackend::new(writer),
+            assumed_cursor: Some(cursor),
+        }
+    }
+}
+
+impl<W: Write> Write for TerminalBackend<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Write::flush(&mut self.inner)
+    }
+}
+
+impl<W: Write> Backend for TerminalBackend<W> {
+    type Error = std::io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> std::io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        self.inner.draw(content)
+    }
+
+    fn hide_cursor(&mut self) -> std::io::Result<()> {
+        self.inner.hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> std::io::Result<()> {
+        self.inner.show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> std::io::Result<Position> {
+        if let Some(pos) = self.assumed_cursor.take() {
+            return Ok(pos);
+        }
+        self.inner.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> std::io::Result<()> {
+        self.assumed_cursor = None;
+        self.inner.set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> std::io::Result<()> {
+        self.inner.clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> std::io::Result<()> {
+        self.inner.clear_region(clear_type)
+    }
+
+    fn append_lines(&mut self, n: u16) -> std::io::Result<()> {
+        self.inner.append_lines(n)
+    }
+
+    fn size(&self) -> std::io::Result<Size> {
+        self.inner.size()
+    }
+
+    fn window_size(&mut self) -> std::io::Result<WindowSize> {
+        self.inner.window_size()
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Backend::flush(&mut self.inner)
+    }
+}
+
 pub(crate) type TuiTerminal = Terminal<TerminalBackend>;
 
 pub(crate) struct TerminalRestoreGuard {
@@ -84,20 +173,20 @@ fn delete_preview_image(writer: &mut impl Write, id: u32) -> std::io::Result<()>
 pub(crate) fn resize_inline_viewport<B: Backend>(
     terminal: &mut Terminal<B>,
     inline_height: u16,
-    replacement_backend: impl FnOnce(&B) -> B,
+    replacement_backend: impl FnOnce(&B, Position) -> B,
 ) -> Result<(), B::Error> {
     let area = terminal.get_frame().area();
     if area.height == inline_height {
         return Ok(());
     }
-    terminal
-        .backend_mut()
-        .set_cursor_position(area.as_position())?;
+    let origin = area.as_position();
+    terminal.backend_mut().set_cursor_position(origin)?;
     terminal
         .backend_mut()
         .clear_region(ClearType::AfterCursor)?;
+    Backend::flush(terminal.backend_mut())?;
     *terminal = Terminal::with_options(
-        replacement_backend(terminal.backend()),
+        replacement_backend(terminal.backend(), origin),
         TerminalOptions {
             viewport: Viewport::Inline(inline_height),
         },
@@ -135,10 +224,8 @@ pub(crate) fn rebuild_inline_terminal_for_resize<B: Backend>(
     Ok(())
 }
 
-pub(crate) fn purge_crossterm_scrollback<W: Write>(
-    backend: &mut CrosstermBackend<W>,
-) -> std::io::Result<()> {
-    backend.execute(Clear(CrosstermClear::Purge))?;
+pub(crate) fn purge_crossterm_scrollback<W: Write>(writer: &mut W) -> std::io::Result<()> {
+    writer.execute(Clear(CrosstermClear::Purge))?;
     Ok(())
 }
 
@@ -172,7 +259,7 @@ pub(crate) fn setup_terminal(
     // Ensure multi-line paste is delivered as Event::Paste instead of a stream of Enter keypresses.
     let _ = stdout.execute(EnableBracketedPaste);
 
-    let backend = CrosstermBackend::new(stdout);
+    let backend = TerminalBackend::new(stdout);
     let terminal = if mode.uses_alternate_screen() {
         Terminal::new(backend)?
     } else {
@@ -465,5 +552,20 @@ mod tests {
             "must never emit ED 2 (\\x1b[2J), which archives viewport to scrollback: {output:?}"
         );
         assert_eq!(terminal.get_frame().area().height, 16);
+    }
+
+    #[test]
+    fn terminal_backend_with_assumed_cursor_avoids_dsr_query() {
+        use super::TerminalBackend;
+
+        let writer = MockSyncBackend::default();
+        let buffer = writer.0.clone();
+        let mut backend = TerminalBackend::with_assumed_cursor(writer, Position::new(0, 7));
+
+        assert_eq!(backend.get_cursor_position().unwrap(), Position::new(0, 7));
+        assert!(
+            buffer.borrow().is_empty(),
+            "assumed cursor must not emit DSR \\x1b[6n]"
+        );
     }
 }

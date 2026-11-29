@@ -197,8 +197,22 @@ fn apply_terminal(
                 return false;
             }
             app.last_ctrl_c_at = None;
-            if key.code == KeyCode::Enter && !input.update_choice_size_matches {
-                app.render_state.drawn_update_choice = None;
+            if key.code == KeyCode::Enter {
+                if !input.update_choice_size_matches {
+                    app.render_state.drawn_update_choice = None;
+                }
+                if matches!(
+                    app.overlays.runtime_dialogs.visible_top(),
+                    Some(crate::app::VisibleRuntimeDialogRef::Pick(
+                        crate::app::RuntimePickDialog::List(pick),
+                    )) if matches!(pick.kind, crate::app::RuntimePickListKind::Approval { .. })
+                        && app.render_state.drawn_approval_pick.as_ref()
+                            != Some(&(pick.id.clone(), pick.selected))
+                ) {
+                    // Require the approval pick to be rendered at the current selection
+                    // before Enter can confirm it (e.g. if it arrived during resize debounce).
+                    return true;
+                }
             }
             if let Some(redraw) =
                 input::handle_non_main_key(app, key.code, key.modifiers, tx, &mut result.effects)
@@ -237,6 +251,7 @@ fn apply_terminal(
         ),
         Event::Resize(_, _) => {
             app.render_state.drawn_update_choice = None;
+            app.render_state.drawn_approval_pick = None;
             app.clear_text_selection();
             true
         }

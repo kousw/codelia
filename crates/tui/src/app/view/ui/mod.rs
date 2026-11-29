@@ -8,7 +8,10 @@ mod text;
 
 use crate::app::log_wrap::{cached_wrap_log_lines, selected_cell_ranges_for_row};
 use crate::app::theme::ui_colors;
-use crate::app::{AppState, LocalPanel, SelectionProjectionId, SyncPhase, TranscriptHitMap};
+use crate::app::{
+    AppState, LocalPanel, RuntimePickDialog, RuntimePickListKind, SelectionProjectionId, SyncPhase,
+    TranscriptHitMap, VisibleRuntimeDialogRef,
+};
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Text};
@@ -81,6 +84,7 @@ fn drawn_update_choice(
 
 pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
     app.render_state.drawn_update_choice = None;
+    app.render_state.drawn_approval_pick = None;
     app.flush_stream_output();
     app.image_preview.desired_size = ratatui::layout::Size::default();
     if app.selection_input_blocked() {
@@ -238,6 +242,15 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
         );
         app.render_state.drawn_update_choice =
             panel_area.and_then(|area| drawn_update_choice(f.buffer_mut(), app, area));
+        app.render_state.drawn_approval_pick =
+            panel_area.and_then(|_| match app.overlays.runtime_dialogs.visible_top() {
+                Some(VisibleRuntimeDialogRef::Pick(RuntimePickDialog::List(pick)))
+                    if matches!(pick.kind, RuntimePickListKind::Approval { .. }) =>
+                {
+                    Some((pick.id.clone(), pick.selected))
+                }
+                _ => None,
+            });
     } else {
         f.render_widget(Paragraph::new(Text::from(panel.lines)), input_area);
     }

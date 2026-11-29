@@ -14,10 +14,7 @@ pub(crate) struct DrawOutcome {
 const MIN_INLINE_VIEWPORT_HEIGHT: u16 = 12;
 const MAX_DEFAULT_INLINE_VIEWPORT_HEIGHT: u16 = 18;
 
-pub(crate) fn inline_viewport_height(app: &mut AppState, _width: u16, height: u16) -> u16 {
-    if app.image_preview.is_open() && !app.has_interaction_panel() {
-        return height.max(1);
-    }
+pub(crate) fn inline_viewport_height(_app: &mut AppState, _width: u16, height: u16) -> u16 {
     let preferred = (height / 2).clamp(
         MIN_INLINE_VIEWPORT_HEIGHT,
         MAX_DEFAULT_INLINE_VIEWPORT_HEIGHT,

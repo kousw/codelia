@@ -18,7 +18,7 @@ use crate::entry::worktree_switch;
 use crate::event_loop::runtime::{drain_runtime_messages, RuntimeReceiver};
 use crate::event_loop::update::{update, ExitAction, LocalMsg, Msg, TerminalInput, UpdateResult};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use ratatui::{backend::Backend, Terminal};
+use ratatui::{backend::Backend, layout::Position, Terminal};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -371,7 +371,7 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
             resize_inline_viewport(
                 terminal,
                 inline_viewport_height(next, size.width, size.height),
-                |_| TerminalBackend::new(io::stdout()),
+                |_, origin| TerminalBackend::with_assumed_cursor(io::stdout(), origin),
             )?;
         }
         Ok(())
@@ -434,7 +434,7 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
                 terminal,
                 inline_height,
                 purge_crossterm_scrollback,
-                |_| TerminalBackend::new(io::stdout()),
+                |_| TerminalBackend::with_assumed_cursor(io::stdout(), Position::ORIGIN),
             )?;
             app.reset_inline_scrollback_for_replay();
             draw_frame(terminal, app, true)
@@ -482,6 +482,8 @@ impl LoopState {
         host: &mut RuntimeHost,
         promotion: RuntimePromotion,
     ) -> Result<(), B::Error> {
+        let prev_inline_size = self.last_inline_size;
+        let prev_rebuild_pending = self.inline_rebuild_pending;
         let mut next = worktree_switch::build_promoted_app(app, host, &promotion);
         io.refresh_for_worktree(terminal, app, &mut next)?;
         if mode.uses_inline_scrollback() {
@@ -493,6 +495,17 @@ impl LoopState {
             .then(|| terminal.size().ok())
             .flatten();
         *self = Self::new(io.now(), app.debug_perf_enabled, inline_size);
+        if mode.uses_inline_scrollback() {
+            let width_mismatch =
+                inline_size.is_some_and(|size| terminal.get_frame().area().width != size.width);
+            if prev_rebuild_pending
+                || (prev_inline_size.is_some() && inline_size != prev_inline_size)
+                || width_mismatch
+            {
+                self.inline_rebuild_pending = true;
+                self.last_inline_size = prev_inline_size;
+            }
+        }
         let (_, tx) = host.active_parts();
         for message in promotion.startup_messages {
             let _ = self.dispatch(terminal, app, tx, io, Msg::Runtime(message));
@@ -718,6 +731,7 @@ where
             } else {
                 None
             };
+            let mut mid_draw_inline_resize = false;
             let outcome = if mode.uses_inline_scrollback() {
                 let current_size = terminal.size().ok();
                 let needs_inline_rebuild = state.inline_rebuild_pending
@@ -734,7 +748,17 @@ where
                 } else {
                     io.synchronized_draw(terminal, |terminal| draw_frame(terminal, app, true))?
                 };
-                state.last_inline_size = terminal.size().ok().or(current_size);
+                let size_after = terminal.size().ok();
+                if current_size.is_some() && size_after.is_some() && size_after != current_size {
+                    // The terminal resized mid-draw (e.g. during draw_frame's restoring draw).
+                    // Schedule a clean rebuild rather than recording the new size as clean.
+                    mid_draw_inline_resize = true;
+                    state.inline_rebuild_pending = true;
+                    state.inline_resize_debounce_until = Some(io.now() + INLINE_RESIZE_DEBOUNCE);
+                    state.last_inline_size = current_size;
+                } else {
+                    state.last_inline_size = size_after.or(current_size);
+                }
                 outcome
             } else {
                 io.synchronized_draw(terminal, |terminal| draw_frame(terminal, app, false))?
@@ -750,7 +774,7 @@ where
                     .record_tick(io.now().duration_since(active_started));
                 continue;
             }
-            state.needs_redraw = outcome.request_redraw;
+            state.needs_redraw = outcome.request_redraw || mid_draw_inline_resize;
             app.assert_render_invariants();
         }
         if active_work {
