@@ -215,21 +215,23 @@ fn can_auto_start_initial_message_waits_for_prompt_queue_to_drain() {
 
 #[test]
 fn run_start_error_requeues_dispatching_prompt() {
-    let mut app = AppState::default();
-    app.dispatching_prompt = Some(PendingPromptRun {
-        seq: 1,
-        queue_id: "q9".to_string(),
-        queued_at: Instant::now(),
-        preview: "queued".to_string(),
-        user_text: "queued".to_string(),
-        display_text: "queued".to_string(),
-        image_descriptions: Vec::new(),
-        input_payload: json!({"type": "text", "text": "queued"}),
-        attachment_count: 0,
-        files: Default::default(),
-        shell_result_count: 0,
-        dispatch_attempts: 0,
-    });
+    let mut app = AppState {
+        dispatching_prompt: Some(PendingPromptRun {
+            seq: 1,
+            queue_id: "q9".to_string(),
+            queued_at: Instant::now(),
+            preview: "queued".to_string(),
+            user_text: "queued".to_string(),
+            display_text: "queued".to_string(),
+            image_descriptions: Vec::new(),
+            input_payload: json!({"type": "text", "text": "queued"}),
+            attachment_count: 0,
+            files: Default::default(),
+            shell_result_count: 0,
+            dispatch_attempts: 0,
+        }),
+        ..AppState::default()
+    };
     app.update_run_status("starting".to_string());
 
     handle_run_start_response(
@@ -259,21 +261,23 @@ fn run_start_error_requeues_dispatching_prompt() {
 
 #[test]
 fn run_start_error_pauses_prompt_after_max_attempts() {
-    let mut app = AppState::default();
-    app.dispatching_prompt = Some(PendingPromptRun {
-        seq: 1,
-        queue_id: "q10".to_string(),
-        queued_at: Instant::now(),
-        preview: "queued".to_string(),
-        user_text: "queued".to_string(),
-        display_text: "queued".to_string(),
-        image_descriptions: Vec::new(),
-        input_payload: json!({"type": "text", "text": "queued"}),
-        attachment_count: 0,
-        files: Default::default(),
-        shell_result_count: 0,
-        dispatch_attempts: PROMPT_DISPATCH_MAX_ATTEMPTS - 1,
-    });
+    let mut app = AppState {
+        dispatching_prompt: Some(PendingPromptRun {
+            seq: 1,
+            queue_id: "q10".to_string(),
+            queued_at: Instant::now(),
+            preview: "queued".to_string(),
+            user_text: "queued".to_string(),
+            display_text: "queued".to_string(),
+            image_descriptions: Vec::new(),
+            input_payload: json!({"type": "text", "text": "queued"}),
+            attachment_count: 0,
+            files: Default::default(),
+            shell_result_count: 0,
+            dispatch_attempts: PROMPT_DISPATCH_MAX_ATTEMPTS - 1,
+        }),
+        ..AppState::default()
+    };
 
     handle_run_start_response(
         &mut app,

@@ -41,6 +41,7 @@ pub fn worktree_branch_label(worktree: &WorktreeEntry) -> &str {
 
 #[derive(Default)]
 pub struct WorktreeListPanelState {
+    pub primary_root: Option<String>,
     pub worktrees: Vec<WorktreeEntry>,
     pub selected: usize,
 }

@@ -183,7 +183,7 @@ pub(super) fn build_confirm_panel_view(panel: &ConfirmDialogState) -> PanelView 
     }
     if let Some(preview) = command_preview
         .as_ref()
-        .filter(|_| !use_compact_preview && !(panel.allow_remember || panel.allow_reason))
+        .filter(|_| !(use_compact_preview || panel.allow_remember || panel.allow_reason))
     {
         lines.push(format!("Command: {}", preview[0]));
         lines.push(String::new());

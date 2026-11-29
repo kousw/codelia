@@ -177,7 +177,7 @@ pub(crate) fn stable_body_prefix(content: &str, reasoning: bool, channel_closed:
         return &content[..line_start
             + content[line_start..]
                 .grapheme_indices(true)
-                .last()
+                .next_back()
                 .map_or(0, |(index, _)| index)];
     }
     let mut in_code = false;
@@ -205,7 +205,7 @@ pub(crate) fn stable_body_prefix_with_fence_state(
         return &content[..line_start
             + content[line_start..]
                 .grapheme_indices(true)
-                .last()
+                .next_back()
                 .map_or(0, |(index, _)| index)];
     }
     let tail = &content[line_start..];
@@ -234,7 +234,7 @@ pub(crate) fn stable_body_prefix_with_fence_state(
     // sequence or turn a trailing single '*' into a Markdown delimiter.
     let end = tail[..limit]
         .grapheme_indices(true)
-        .last()
+        .next_back()
         .map_or(line_start, |(index, _)| line_start + index);
     &content[..end]
 }

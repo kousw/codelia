@@ -11,6 +11,9 @@ use std::sync::mpsc;
 
 type TestTerminal = Terminal<TestBackend>;
 
+#[cfg(unix)]
+mod worktree;
+
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Draw,
@@ -53,8 +56,7 @@ impl TestIo {
             app,
             &mut terminal,
             ResolvedTerminalMode::Alternate,
-            &receiver,
-            &mut tx,
+            &mut LoopRuntime::Test(&receiver, &mut tx),
             &mut initial.map(str::to_owned),
             self,
         )
@@ -84,17 +86,31 @@ impl LoopIo<TestBackend> for TestIo {
         self.events.is_empty().then(|| "exit status: 0".into())
     }
 
-    fn child_pid(&self) -> u32 {
-        123
-    }
-
     fn now(&self) -> Instant {
         self.now
     }
 
-    fn memory_sample(&mut self) -> PerfMemorySample {
+    fn memory_sample(&mut self, _: Option<u32>) -> PerfMemorySample {
         self.steps.push(Step::Sample);
         PerfMemorySample::default()
+    }
+
+    #[cfg(unix)]
+    fn refresh_for_worktree(
+        &mut self,
+        terminal: &mut TestTerminal,
+        _: &AppState,
+        next: &mut AppState,
+    ) -> Result<(), Infallible> {
+        if !next.terminal_uses_alternate_screen {
+            let size = terminal.size()?;
+            resize_inline_viewport(
+                terminal,
+                inline_viewport_height(next, size.width, size.height),
+                Clone::clone,
+            )?;
+        }
+        Ok(())
     }
 
     fn execute(

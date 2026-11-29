@@ -37,6 +37,7 @@ import {
 	VolatileRunEventStoreFactory,
 	VolatileSessionStateStore,
 } from "./volatile-stores";
+import { claimRuntimeWorktreeOwnership } from "./worktree/runtime-ownership";
 
 export const startRuntime = async (
 	options: RuntimeOptions = {},
@@ -121,25 +122,6 @@ export const startRuntime = async (
 						log(`session run index error: ${String(error)}`),
 				}));
 
-	if (
-		environment.persistence.mode === "runtime" &&
-		!environment.adapters.stores?.sessionStateStore &&
-		!environment.adapters.stores?.runEventStoreFactory &&
-		sessionStateStore instanceof SessionStateStoreImpl
-	) {
-		void cleanupRunLogs({
-			paths: resolveStoragePaths(),
-			sessions: sessionStateStore,
-		})
-			.then((result) => {
-				if (result.compressed || result.deleted || result.failed)
-					log(
-						`session logs maintenance: compressed=${result.compressed} diagnostic_deleted=${result.deleted} failed=${result.failed} bytes=${result.reclaimed_bytes}`,
-					);
-			})
-			.catch((error) => log(`session log cleanup failed: ${String(error)}`));
-	}
-
 	const localWorktrees = supportsWorktreeManagement(environment);
 	const taskManager = isProcessEnabled(environment)
 		? (environment.adapters.stores?.taskManager ??
@@ -195,6 +177,10 @@ export const startRuntime = async (
 					},
 				})
 			: undefined;
+	const releaseWorktreeOwnership = await claimRuntimeWorktreeOwnership(
+		environment.sourcePreset,
+		workingDir,
+	);
 	let shutdownPromise: Promise<void> | null = null;
 	const shutdownResources = async (reason: string): Promise<void> => {
 		resolveClientInitialized(false);
@@ -229,23 +215,46 @@ export const startRuntime = async (
 					log(`${names[index]}.shutdown failed`);
 				}
 			}
+			await releaseWorktreeOwnership?.();
 		})();
 		await shutdownPromise;
 	};
 
-	for (const signal of ["SIGINT", "SIGTERM"] as const) {
-		process.once(signal, () => {
-			void shutdownResources(signal).finally(() => {
-				process.kill(process.pid, signal);
-			});
+	const shutdownSignals: NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
+	if (environment.sourcePreset === "tui-local") shutdownSignals.push("SIGHUP");
+	const handleShutdownSignal = (signal: NodeJS.Signals): void => {
+		for (const name of shutdownSignals) process.off(name, handleShutdownSignal);
+		void shutdownResources(signal).finally(() => {
+			process.kill(process.pid, signal);
 		});
-	}
+	};
+	for (const signal of shutdownSignals)
+		process.on(signal, handleShutdownSignal);
 	process.once("beforeExit", () => {
 		void shutdownResources("beforeExit");
 	});
 	process.stdin.once("end", () => {
 		void shutdownResources("stdin.end");
 	});
+
+	if (
+		environment.persistence.mode === "runtime" &&
+		!environment.adapters.stores?.sessionStateStore &&
+		!environment.adapters.stores?.runEventStoreFactory &&
+		sessionStateStore instanceof SessionStateStoreImpl
+	) {
+		void cleanupRunLogs({
+			paths: resolveStoragePaths(),
+			sessions: sessionStateStore,
+		})
+			.then((result) => {
+				if (result.compressed || result.deleted || result.failed)
+					log(
+						`session logs maintenance: compressed=${result.compressed} diagnostic_deleted=${result.deleted} failed=${result.failed} bytes=${result.reclaimed_bytes}`,
+					);
+			})
+			.catch((error) => log(`session log cleanup failed: ${String(error)}`));
+	}
 
 	if (mcpManager) {
 		void mcpManager

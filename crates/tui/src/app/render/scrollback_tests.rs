@@ -548,12 +548,9 @@ fn streaming_scroll_resize_and_inline_handoff_keep_all_content_once() {
     settle(&mut terminal, &mut app);
     assert_eq!(before, *terminal.backend().buffer());
     let all = format!(
-        "{}{}",
-        format!(
-            "{}{}",
-            native_before_resize,
-            buffer_rows(terminal.backend().scrollback())[history_after_resize..].join("")
-        ),
+        "{}{}{}",
+        native_before_resize,
+        buffer_rows(terminal.backend().scrollback())[history_after_resize..].join(""),
         visible(&mut app).join("")
     );
     let compact: String = all.chars().filter(|ch| !ch.is_whitespace()).collect();

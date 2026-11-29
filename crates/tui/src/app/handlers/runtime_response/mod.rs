@@ -118,6 +118,9 @@ fn handle_initialize_response(
     };
     if let Some(result) = decode_response_result::<methods::Initialize>(app, result) {
         apply_initialize_result(app, &result);
+        if app.runtime_info.supports_worktree_management {
+            worktree::request_checkout(app, tx);
+        }
         if let Some(scope) = resume_scope {
             crate::app::handlers::panels::request_session_list(app, tx, scope);
         }
@@ -141,7 +144,7 @@ pub(super) fn push_protocol_mismatch(app: &mut AppState, error: &crate::protocol
     app.push_line(LogKind::Error, error.to_string());
 }
 
-fn apply_initialize_result(app: &mut AppState, result: &InitializeResult) {
+pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeResult) {
     if let Some(providers) = &result.model_providers {
         app.runtime_info.model_providers = providers.clone();
     }
@@ -428,6 +431,7 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
                 mcp::handle_mcp_list_response(app, response, detail_id.as_deref())
             }
             PendingRpc::WorktreeList => worktree::handle_list(app, response),
+            PendingRpc::WorktreeCheckout => worktree::handle_checkout(app, response),
             PendingRpc::WorktreeCreate { refresh } => {
                 worktree::handle_create(app, response, tx, refresh)
             }

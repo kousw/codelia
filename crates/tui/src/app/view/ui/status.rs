@@ -65,6 +65,16 @@ pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
 
 pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
     let mut segments = Vec::new();
+    if app.worktree_open.input_locked() {
+        segments.push("Opening checkout…".to_owned());
+    }
+    if let Some(checkout) = app
+        .current_checkout
+        .as_ref()
+        .filter(|checkout| checkout.visible)
+    {
+        segments.push(checkout.label().replace(char::is_control, " "));
+    }
     if let Some(notice) = app.selection_notice.as_ref() {
         segments.push(notice.clone());
     }
@@ -319,8 +329,10 @@ mod tests {
         use crate::app::{LocalPanel, SessionListPanelState};
         use crate::protocol::SessionListScope;
 
-        let mut app = AppState::default();
-        app.auto_review_confined_launch_inherited = true;
+        let mut app = AppState {
+            auto_review_confined_launch_inherited: true,
+            ..AppState::default()
+        };
         app.runtime_info.supports_session_list_repository = true;
         app.overlays.local_panel = Some(LocalPanel::SessionList(SessionListPanelState {
             title: "Resume session".into(),
@@ -338,9 +350,31 @@ mod tests {
     }
 
     #[test]
+    fn checkout_label_and_opening_status_precede_model_info() {
+        use crate::app::state::worktree::{CheckoutStatus, WorktreeOpenState};
+        let mut app = AppState {
+            current_checkout: Some(CheckoutStatus {
+                root: "/fixture/feature".into(),
+                branch: Some("topic/feature".into()),
+                visible: true,
+            }),
+            ..AppState::default()
+        };
+        assert!(build_status_line(&app)
+            .to_string()
+            .starts_with("feature (topic/feature)"));
+        app.worktree_open = WorktreeOpenState::Opening;
+        assert!(build_status_line(&app)
+            .to_string()
+            .starts_with("Opening checkout…"));
+    }
+
+    #[test]
     fn debug_perf_lines_include_llm_and_tui_perf_summary() {
-        let mut app = AppState::default();
-        app.debug_perf_enabled = true;
+        let mut app = AppState {
+            debug_perf_enabled: true,
+            ..AppState::default()
+        };
         app.runtime_info.last_llm_tps = Some(42.5);
         app.context_left_percent = Some(78);
         app.perf
@@ -362,8 +396,10 @@ mod tests {
 
     #[test]
     fn status_line_telemetry_mode_displays_compact_metrics() {
-        let mut app = AppState::default();
-        app.status_line_mode = StatusLineMode::Telemetry;
+        let mut app = AppState {
+            status_line_mode: StatusLineMode::Telemetry,
+            ..AppState::default()
+        };
         app.runtime_info.last_llm_tps = Some(51.4);
         app.context_left_percent = Some(64);
         let text = build_status_line(&app).to_string();
@@ -463,8 +499,10 @@ mod fast_mode_tests {
     use super::*;
     #[test]
     fn status_distinguishes_ultrafast_from_fast() {
-        let mut app = AppState::default();
-        app.status_line_mode = StatusLineMode::Info;
+        let mut app = AppState {
+            status_line_mode: StatusLineMode::Info,
+            ..AppState::default()
+        };
         app.runtime_info.current_fast = Some(ModelFastMode::Ultrafast);
         assert!(build_status_line(&app).to_string().contains("ultrafast"));
         app.runtime_info.current_fast = Some(ModelFastMode::Fast);

@@ -468,7 +468,10 @@ export const createTaskHandlers = ({
 				.filter((task) => (params?.state ? task.state === params.state : true))
 				.slice(0, limit)
 				.map((task) => toTaskSummary(task, tasks.getProgress(task.task_id)));
-			const result: TaskListResult = { tasks: tasksList };
+			const result: TaskListResult = {
+				tasks: tasksList,
+				runtime_active_count: await tasks.activeOwnedTaskCount(),
+			};
 			sendRequestResult("task.list", id, result);
 		} catch (error) {
 			sendTaskError(id, error);

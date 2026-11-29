@@ -3,11 +3,10 @@ mod entry;
 mod event_loop;
 use codelia_protocol as protocol;
 
-use crate::app::runtime::{
-    send_initialize, shutdown_runtime, spawn_runtime, RuntimeLaunchConfig, RuntimeTx,
-    StdioRuntimeTx,
-};
-use crate::app::view::desired_height;
+use crate::app::frame::inline_viewport_height;
+use crate::app::runtime::host::RuntimeHost;
+use crate::app::runtime::launch::RuntimeLaunch;
+use crate::app::runtime::{send_initialize, RuntimeLaunchConfig};
 use crate::entry::launch_context::launch_context;
 use crate::entry::run_loop::{run_tui_loop, RunLoopTerminal, WakeHub};
 
@@ -65,18 +64,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             command: &runtime.command,
             args: &runtime.args,
         });
-    let wake_hub = WakeHub::new();
-    let (mut child, mut child_stdin, rx) = spawn_runtime(
+    let launch = RuntimeLaunch::capture(
         runtime_launch.as_ref(),
         sandbox_mode
             .as_ref()
             .map(|(flag, mode)| (*flag, mode.as_str())),
-        Some(wake_hub.runtime_notifier()),
     )?;
+    let availability = launch.availability;
+    let startup_cwd = launch.startup_cwd.clone();
+    let wake_hub = WakeHub::new();
+    let mut runtime = RuntimeHost::start(launch, wake_hub.runtime_notifier())?;
     let run_result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let mut tx = StdioRuntimeTx::new(&mut child_stdin);
+        let (_, tx) = runtime.active_parts();
         let initialize_id = tx.next_id();
-        send_initialize(&mut tx, &initialize_id)?;
+        send_initialize(tx, &initialize_id)?;
 
         let mut app = build_initial_app(
             debug_print,
@@ -84,6 +85,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             diagnostics,
             pending_initial_message.as_deref(),
         );
+        app.worktree_open_availability = availability;
+        app.active_checkout_root = startup_cwd;
         if debug_print {
             app.push_line(
                 crate::app::state::LogKind::Status,
@@ -104,10 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         let inline_height = if terminal_mode.uses_inline_scrollback() {
             let (terminal_width, terminal_height) = crossterm::terminal::size()?;
-            desired_height(&mut app, terminal_width, terminal_height)
-                .max(12)
-                .min(terminal_height)
-                .max(1)
+            inline_viewport_height(&mut app, terminal_width, terminal_height)
         } else {
             1
         };
@@ -116,17 +116,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut terminal = setup_terminal(terminal_mode, inline_height)?;
         app.mouse_capture_enabled = terminal_mode.default_mouse_capture();
         set_mouse_capture(&mut terminal, app.mouse_capture_enabled);
-        request_initial_model_list(&mut app, &mut tx);
-        apply_resume_startup(&mut app, &mut tx, resume_mode, initialize_id);
+        request_initial_model_list(&mut app, tx);
+        apply_resume_startup(&mut app, tx, resume_mode, initialize_id);
 
         let loop_result = run_tui_loop(
             &mut app,
             RunLoopTerminal::new(&mut terminal, terminal_mode),
-            &rx,
-            &mut child,
-            &mut tx,
+            &mut runtime,
             &mut pending_initial_message,
             wake_hub,
+            &mut restore_guard,
         );
         restore_guard.set_preview_image(app.image_preview.policy.kitty_id);
 
@@ -135,8 +134,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         loop_result
     })();
-    let shutdown_result =
-        shutdown_runtime(&mut child, child_stdin, std::time::Duration::from_secs(5));
+    let checkout = runtime.switched_cwd().map(std::path::Path::to_path_buf);
+    let shutdown_result = runtime.shutdown();
+    if let Some(checkout) = checkout {
+        eprintln!(
+            "[codelia-tui] Final checkout: {}",
+            checkout.to_string_lossy().replace(char::is_control, " ")
+        );
+    }
     run_result?;
     shutdown_result?;
     Ok(())

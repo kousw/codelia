@@ -304,7 +304,7 @@ mod tests {
                 RpcResponse {
                     id: "request".into(),
                     error: None,
-                    result: Some(artifact_result("expected", "image/png", &data)),
+                    result: Some(artifact_result("expected", "image/png", data)),
                 },
                 "expected",
                 revision,

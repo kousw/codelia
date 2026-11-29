@@ -7,6 +7,7 @@ pub(crate) mod stream_preview;
 pub(crate) mod telemetry;
 pub(crate) mod ui;
 pub(crate) mod upload;
+pub(crate) mod worktree;
 
 pub(crate) use crate::app::util::image::PendingImageAttachment;
 pub(crate) use input::InputState;

@@ -1,5 +1,8 @@
 pub(crate) mod client;
+pub(crate) mod host;
+pub(crate) mod launch;
 pub(crate) mod parser;
+mod reaper;
 
 pub(crate) use client::*;
 #[cfg(test)]

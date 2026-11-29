@@ -217,6 +217,10 @@ export const taskSamples: Sample[] = [
 	]),
 	...group("runtime_to_ui_response", "task.list", [
 		typed("tasks", { tasks: [task] }),
+		typed("empty session with other-session runtime tasks", {
+			tasks: [],
+			runtime_active_count: 2,
+		}),
 		invalid("task without workspace mode", {
 			tasks: [{ ...task, workspace_mode: undefined }],
 		}),

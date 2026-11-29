@@ -53,6 +53,27 @@ impl GoalUi {
             .retain(|_, kind| !matches!(kind, Request::Check { .. }));
     }
 
+    pub(crate) fn is_continuing(&self) -> bool {
+        self.continuation.is_some()
+    }
+
+    pub(crate) fn has_pending_offer(&self, session_id: Option<&str>) -> bool {
+        self.offer
+            .as_ref()
+            .is_some_and(|offer| self.accepts_offer(offer, session_id))
+    }
+
+    fn accepts_offer(&self, offer: &GoalOffer, session_id: Option<&str>) -> bool {
+        !self.suspended
+            && session_id == Some(offer.session_id.as_str())
+            && self.snapshot(session_id).is_some_and(|snapshot| {
+                snapshot.can_continue
+                    && snapshot.goal.as_ref().is_some_and(|goal| {
+                        goal.goal_id == offer.goal_id && goal.revision == offer.revision
+                    })
+            })
+    }
+
     pub fn blocks_prompt(&self) -> bool {
         self.requests
             .values()
@@ -277,14 +298,9 @@ pub(crate) fn notify(app: &mut AppState, notification: GoalNotification) {
     match notification {
         GoalNotification::Updated(snapshot) => apply_snapshot(app, *snapshot),
         GoalNotification::Ready(offer) => {
-            if app.runtime_info.session_id.as_deref() == Some(&offer.session_id)
-                && app.goal.snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.can_continue
-                        && snapshot.goal.as_ref().is_some_and(|goal| {
-                            goal.goal_id == offer.goal_id && goal.revision == offer.revision
-                        })
-                })
-                && !app.goal.suspended
+            if app
+                .goal
+                .accepts_offer(&offer, app.runtime_info.session_id.as_deref())
             {
                 app.goal.offer = Some(offer);
             }
@@ -677,6 +693,10 @@ mod tests {
             }))
             .unwrap(),
         });
+        assert!(app
+            .worktree_open_block(false)
+            .unwrap()
+            .contains("goal operation"));
         let (sender, receiver) = std::sync::mpsc::channel();
         sender
             .send(

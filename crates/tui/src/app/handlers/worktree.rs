@@ -6,6 +6,7 @@ use super::panels::navigate_pick_list;
 use crate::app::runtime::{
     send_worktree_create, send_worktree_list, send_worktree_prune, send_worktree_remove, RuntimeTx,
 };
+use crate::app::state::worktree::WorktreeOpenState;
 use crate::app::state::{
     worktree_branch_label, LogKind, WorktreeActionPickerState, WorktreeNamePromptState,
 };
@@ -17,17 +18,6 @@ pub(super) enum WorktreeOperation {
     Create(WorktreeCreateParams),
     Remove(WorktreeRemoveParams),
     Prune,
-}
-
-fn busy(app: &AppState) -> bool {
-    [
-        PendingRpcSlot::WorktreeList,
-        PendingRpcSlot::WorktreeCreate,
-        PendingRpcSlot::WorktreeRemove,
-        PendingRpcSlot::WorktreePrune,
-    ]
-    .into_iter()
-    .any(|slot| app.rpc_pending.has_slot(slot))
 }
 
 pub(super) fn request(
@@ -43,7 +33,7 @@ pub(super) fn request(
         );
         return;
     }
-    if busy(app) {
+    if app.worktree_rpc_pending() {
         app.push_line(
             LogKind::Status,
             "Wait for the current worktree request to finish.",
@@ -88,7 +78,7 @@ fn send(
 }
 
 pub(crate) fn handle_list_key(app: &mut AppState, key: KeyCode, tx: &mut dyn RuntimeTx) -> bool {
-    let pending = busy(app);
+    let pending = app.worktree_rpc_pending();
     let Some(LocalPanel::WorktreeList(list)) = app.overlays.local_panel.as_mut() else {
         return false;
     };
@@ -163,13 +153,27 @@ pub(crate) fn handle_action_key(
         }
         return true;
     }
-    if key == KeyCode::Enter && picker.selected == 2 && can_remove {
+    if key == KeyCode::Enter && picker.selected == 3 && can_remove {
         picker.confirm_force_remove = true;
         return true;
     }
     if !matches!(key, KeyCode::Enter | KeyCode::Esc) {
-        let count = if can_remove { 3 } else { 1 };
+        let count = if can_remove { 4 } else { 2 };
         return navigate_pick_list(&mut picker.selected, count, key);
+    }
+
+    if key == KeyCode::Enter && picker.selected == 0 {
+        if let Some(reason) = app
+            .worktree_open_availability
+            .target_block(&picker.worktree)
+        {
+            app.push_line(LogKind::Status, format!("Open unavailable. {reason}"));
+            return true;
+        }
+        app.worktree_open = WorktreeOpenState::Requested {
+            entry: Box::new(picker.worktree.clone()),
+            primary_root: picker.list.primary_root.clone(),
+        };
     }
 
     let Some(LocalPanel::WorktreeActionPicker(picker)) = app.overlays.local_panel.take() else {
@@ -178,8 +182,8 @@ pub(crate) fn handle_action_key(
     app.overlays.local_panel = Some(LocalPanel::WorktreeList(picker.list));
     if key == KeyCode::Enter {
         match picker.selected {
-            0 => inspect(app, &picker.worktree),
-            1 if can_remove => request(
+            1 => inspect(app, &picker.worktree),
+            2 if can_remove => request(
                 app,
                 tx,
                 WorktreeOperation::Remove(WorktreeRemoveParams {

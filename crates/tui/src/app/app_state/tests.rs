@@ -175,8 +175,10 @@ fn show_last_error_detail_prints_stored_payload() {
 
 #[test]
 fn update_run_status_retains_metrics_until_new_measurements_arrive() {
-    let mut app = AppState::default();
-    app.context_left_percent = Some(96);
+    let mut app = AppState {
+        context_left_percent: Some(96),
+        ..AppState::default()
+    };
     app.runtime_info.last_llm_tps = Some(42.25);
 
     app.update_run_status("starting".to_string());

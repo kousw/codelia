@@ -32,6 +32,7 @@ pub(crate) enum PendingRpc {
         detail_id: Option<String>,
     },
     WorktreeList,
+    WorktreeCheckout,
     WorktreeCreate {
         refresh: bool,
     },
@@ -81,6 +82,7 @@ impl PendingRpc {
             Self::ModelSet => Some(PendingRpcSlot::ModelSet),
             Self::McpList { .. } => Some(PendingRpcSlot::McpList),
             Self::WorktreeList => Some(PendingRpcSlot::WorktreeList),
+            Self::WorktreeCheckout => Some(PendingRpcSlot::WorktreeCheckout),
             Self::WorktreeCreate { .. } => Some(PendingRpcSlot::WorktreeCreate),
             Self::WorktreeRemove { .. } => Some(PendingRpcSlot::WorktreeRemove),
             Self::WorktreePrune { .. } => Some(PendingRpcSlot::WorktreePrune),
@@ -120,6 +122,7 @@ pub(crate) enum PendingRpcSlot {
     ModelSet,
     McpList,
     WorktreeList,
+    WorktreeCheckout,
     WorktreeCreate,
     WorktreeRemove,
     WorktreePrune,
@@ -147,6 +150,7 @@ impl PendingRpcSlot {
             | Self::RunStart
             | Self::RunCancel
             | Self::Upload
+            | Self::WorktreeCheckout
             | Self::TelemetryGet => false,
             Self::AutoReview
             | Self::ShellRules

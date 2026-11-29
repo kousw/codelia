@@ -1,15 +1,39 @@
 use crate::app::handlers::worktree::{request, WorktreeOperation};
-use crate::app::runtime::{RpcResponse, RuntimeTx};
+use crate::app::runtime::{send_worktree_list, RpcResponse, RuntimeTx};
 use crate::app::state::{worktree_branch_label, LogKind, WorktreeListPanelState};
-use crate::app::{AppState, LocalPanel};
+use crate::app::{AppState, LocalPanel, PendingRpc};
 use crate::protocol::{
     methods, rpc_error_code, ClientRequest, WorktreeErrorData, WorktreeErrorDataReason,
 };
+
+pub(super) fn request_checkout(app: &mut AppState, tx: &mut dyn RuntimeTx) {
+    let id = tx.next_id();
+    app.rpc_pending
+        .insert(id.clone(), PendingRpc::WorktreeCheckout);
+    // The checkout badge is advisory. A failed send must not interfere with startup.
+    if send_worktree_list(tx, &id).is_err() {
+        app.rpc_pending.take(&id);
+    }
+}
+
+pub(super) fn handle_checkout(app: &mut AppState, response: RpcResponse) {
+    // Local runtimes can advertise worktree support outside a Git repository.
+    // Leave the badge hidden on an error and report it if the user runs /worktree.
+    if response.error.is_none() {
+        if let Some(list) = response
+            .result
+            .and_then(|value| crate::protocol::decode_result::<methods::WorktreeList>(value).ok())
+        {
+            app.update_checkout(&list, None);
+        }
+    }
+}
 
 pub(super) fn handle_list(app: &mut AppState, response: RpcResponse) {
     let Some(result) = decode::<methods::WorktreeList>(app, response) else {
         return;
     };
+    app.update_checkout(&result, None);
     let selected = match &app.overlays.local_panel {
         Some(LocalPanel::WorktreeList(panel)) => panel.selected.min(result.worktrees.len() + 1),
         None => 0,
@@ -17,6 +41,7 @@ pub(super) fn handle_list(app: &mut AppState, response: RpcResponse) {
         Some(_) => return,
     };
     app.overlays.local_panel = Some(LocalPanel::WorktreeList(WorktreeListPanelState {
+        primary_root: result.primary_root,
         worktrees: result.worktrees,
         selected,
     }));

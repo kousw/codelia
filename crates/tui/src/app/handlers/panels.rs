@@ -12,65 +12,6 @@ use crossterm::event::KeyCode;
 const REASONING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const SESSION_HISTORY_MAX_EVENTS: usize = 500;
 
-#[cfg(test)]
-mod reasoning_level_tests {
-    use super::{
-        handle_model_picker_key, request_session_history, request_session_list, REASONING_LEVELS,
-    };
-    use crate::app::runtime::MockRuntimeTx;
-    use crate::app::{AppState, LocalPanel, ModelPickerState, PendingRpc, PendingRpcSlot};
-    use crate::protocol::SessionListScope;
-    use crossterm::event::KeyCode;
-
-    #[test]
-    fn reasoning_picker_includes_max_after_xhigh() {
-        assert_eq!(REASONING_LEVELS, ["low", "medium", "high", "xhigh", "max"]);
-    }
-
-    #[test]
-    fn model_picker_enter_keeps_the_new_reasoning_picker() {
-        let mut app = AppState::default();
-        let mut tx = MockRuntimeTx::default();
-        app.overlays.local_panel = Some(LocalPanel::ModelPicker(ModelPickerState {
-            models: vec!["model".into()],
-            selected: 0,
-        }));
-
-        assert_eq!(
-            handle_model_picker_key(&mut app, KeyCode::Enter, &mut tx),
-            Some(true)
-        );
-        assert!(matches!(
-            app.overlays.local_panel,
-            Some(LocalPanel::ReasoningPicker(ref picker)) if picker.model == "model"
-        ));
-    }
-
-    #[test]
-    fn read_only_request_send_failure_clears_own_slot_without_dropping_others() {
-        let mut app = AppState::default();
-        app.rpc_pending
-            .insert("keep".into(), PendingRpc::SessionOpen);
-        let mut tx = MockRuntimeTx::default();
-        tx.fail_next = Some(std::io::ErrorKind::BrokenPipe);
-
-        request_session_history(&mut app, &mut tx, "sess-1");
-        assert!(!app.rpc_pending.has_slot(PendingRpcSlot::SessionHistory));
-        assert_eq!(
-            app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
-            Some("keep")
-        );
-
-        tx.fail_next = Some(std::io::ErrorKind::BrokenPipe);
-        request_session_list(&mut app, &mut tx, SessionListScope::All);
-        assert!(!app.rpc_pending.has_slot(PendingRpcSlot::SessionList));
-        assert_eq!(
-            app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
-            Some("keep")
-        );
-    }
-}
-
 fn open_reasoning_picker(
     app: &mut AppState,
     provider: Option<&str>,
@@ -742,4 +683,63 @@ pub(crate) fn handle_reasoning_picker_key(
         _ => {}
     }
     Some(needs_redraw)
+}
+
+#[cfg(test)]
+mod reasoning_level_tests {
+    use super::{
+        handle_model_picker_key, request_session_history, request_session_list, REASONING_LEVELS,
+    };
+    use crate::app::runtime::MockRuntimeTx;
+    use crate::app::{AppState, LocalPanel, ModelPickerState, PendingRpc, PendingRpcSlot};
+    use crate::protocol::SessionListScope;
+    use crossterm::event::KeyCode;
+
+    #[test]
+    fn reasoning_picker_includes_max_after_xhigh() {
+        assert_eq!(REASONING_LEVELS, ["low", "medium", "high", "xhigh", "max"]);
+    }
+
+    #[test]
+    fn model_picker_enter_keeps_the_new_reasoning_picker() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.overlays.local_panel = Some(LocalPanel::ModelPicker(ModelPickerState {
+            models: vec!["model".into()],
+            selected: 0,
+        }));
+
+        assert_eq!(
+            handle_model_picker_key(&mut app, KeyCode::Enter, &mut tx),
+            Some(true)
+        );
+        assert!(matches!(
+            app.overlays.local_panel,
+            Some(LocalPanel::ReasoningPicker(ref picker)) if picker.model == "model"
+        ));
+    }
+
+    #[test]
+    fn read_only_request_send_failure_clears_own_slot_without_dropping_others() {
+        let mut app = AppState::default();
+        app.rpc_pending
+            .insert("keep".into(), PendingRpc::SessionOpen);
+        let mut tx = MockRuntimeTx::default();
+        tx.fail_next = Some(std::io::ErrorKind::BrokenPipe);
+
+        request_session_history(&mut app, &mut tx, "sess-1");
+        assert!(!app.rpc_pending.has_slot(PendingRpcSlot::SessionHistory));
+        assert_eq!(
+            app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
+            Some("keep")
+        );
+
+        tx.fail_next = Some(std::io::ErrorKind::BrokenPipe);
+        request_session_list(&mut app, &mut tx, SessionListScope::All);
+        assert!(!app.rpc_pending.has_slot(PendingRpcSlot::SessionList));
+        assert_eq!(
+            app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
+            Some("keep")
+        );
+    }
 }

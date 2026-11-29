@@ -210,25 +210,6 @@ fn open_model_provider_picker(app: &mut AppState, scope: ModelSetScope) {
     }
 }
 
-#[cfg(test)]
-mod responses_provider_tests {
-    use super::*;
-
-    #[test]
-    fn configured_endpoint_is_selected_in_the_provider_picker() {
-        let mut app = AppState::default();
-        app.runtime_info.model_providers = vec!["openai".into(), "home".into()];
-        app.runtime_info.current_provider = Some("home".into());
-        open_model_provider_picker(&mut app, ModelSetScope::Session);
-        let Some(LocalPanel::ProviderPicker(picker)) = app.overlays.local_panel else {
-            panic!("provider picker expected");
-        };
-        assert_eq!(picker.providers, ["openai", "home"]);
-        assert_eq!(picker.selected, 1);
-        assert!(matches!(picker.scope, ModelSetScope::Session));
-    }
-}
-
 pub(super) fn handle_fast_command<'a>(
     app: &mut AppState,
     tx: &mut dyn RuntimeTx,
@@ -746,5 +727,24 @@ pub(super) fn handle_stats_command<'a>(
             app.rpc_pending.remove_slot(PendingRpcSlot::TelemetryGet);
             app.push_error_report("send error", error.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod responses_provider_tests {
+    use super::*;
+
+    #[test]
+    fn configured_endpoint_is_selected_in_the_provider_picker() {
+        let mut app = AppState::default();
+        app.runtime_info.model_providers = vec!["openai".into(), "home".into()];
+        app.runtime_info.current_provider = Some("home".into());
+        open_model_provider_picker(&mut app, ModelSetScope::Session);
+        let Some(LocalPanel::ProviderPicker(picker)) = app.overlays.local_panel else {
+            panic!("provider picker expected");
+        };
+        assert_eq!(picker.providers, ["openai", "home"]);
+        assert_eq!(picker.selected, 1);
+        assert!(matches!(picker.scope, ModelSetScope::Session));
     }
 }

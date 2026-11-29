@@ -63,7 +63,7 @@ All Codelia-triggered Git provisioning, inspection, and cleanup commands execute
 - Disable filesystem and config-defined hooks, filesystem monitors, recursive submodule operations, and network transports for service Git commands. Enumerate configured filter names and supply explicit `smudge`, `clean`, `process`, and `required` overrides for each name.
 - Resolve `baseRef` to an exact commit SHA (`baseSha`) once and pass `baseSha` directly to `git worktree add` (eliminating ref-movement TOCTOU).
 
-`WorktreeService` stores one private JSON file per managed checkout in `<storage.root>/worktree-state/`, named by the SHA-256 of the canonical checkout path. The record includes the checkout path, base commit, created branch, an optional `owners` list of PIDs and process identities, nullable `pid` and optional `pidIdentity` for the first owner, an optional `provisioning` flag, and an optional active subagent lease flag. When an identity is available, `list`, `remove`, and `prune` use it to distinguish a live owner from a reused PID. Each TUI releases its own ownership on exit. Automatic cleanup preserves a checkout while any TUI still owns it. Confined shells have read-only access to the state directory.
+`WorktreeService` stores one private JSON file per managed checkout in `<storage.root>/worktree-state/`, named by the SHA-256 of the canonical checkout path. The record includes the checkout path, base commit, created branch, an optional `owners` list of PIDs and process identities, nullable `pid` and optional `pidIdentity` for the first owner, an optional `provisioning` flag, and an optional active subagent lease flag. When an identity is available, `list`, `remove`, and `prune` use it to distinguish a live owner from a reused PID. Automatic cleanup preserves a checkout while it has any live owner. Confined shells have read-only access to the state directory.
 
 - `create({ workingDir, name?, baseRef?, detach?, pid?, provisioning? })`: validates non-empty repo/commit, sanitizes `name`, guards against branch D/F conflicts (e.g., an existing `codelia` branch blocking `codelia/<slug>`), provisions a checkout at `<worktreesDir>/<repo-key>/<unique-dir>`, and publishes its metadata. The create RPC marks provisioning through file copying and setup.
 - `list({ workingDir })` reads Git topology and annotates verified managed entries with PID, lock state, and cleanliness.
@@ -74,7 +74,8 @@ All Codelia-triggered Git provisioning, inspection, and cleanup commands execute
 ### 3.3 Branch naming, sanitization & exit behavior
 
 - The optional `name` is validated against path separators, `..`, leading `-`, and `git check-ref-format` rules. The service rejects invalid names and generates a unique branch.
-- Auto-create a unique `codelia/<slug>-<shortId>` branch by default. `--detach` selects a detached `HEAD`. On `codelia -w` exit, the launcher clears its active `pid` and attempts guarded removal of a clean worktree and its created branch and state file. For a preserved checkout it prints the path, current branch or detached state, and resume and removal hints.
+- Auto-create a unique `codelia/<slug>-<shortId>` branch by default. `--detach` selects a detached `HEAD`. On `codelia -w` exit, the launcher clears its PID for the initial checkout and attempts guarded removal of that checkout, its created branch, and its state file if the checkout is clean. This rule also applies after the TUI switches to a different checkout through `Open`. For a preserved checkout the launcher prints the path, current branch or detached state, and resume and removal hints.
+- A `tui-local` runtime registers its own PID on startup when its working directory resolves to a verified managed checkout with a state record. This includes checkout subdirectories, nested repositories, and nested linked worktrees. Startup can proceed if there is no verified managed checkout or if the claim returns `missing_worktree_state` or `unmanaged_worktree`. Other claim errors fail startup, including a live exclusive subagent or provisioning owner (`active_worktree`) and a busy state lock (`worktree_state_busy`). Normal shutdown, stdin EOF, `SIGINT`, `SIGTERM`, and `SIGHUP` release the runtime's PID after resource cleanup. CLI `-w` and multiple local runtimes can own the same ordinary checkout concurrently. [Runtime ownership](../../packages/runtime/src/worktree/runtime-ownership.ts)
 
 ---
 
@@ -145,6 +146,14 @@ Unverified linked worktrees inherit a parent sandbox mode only when it resolves 
    - TUI `/worktree` lists, inspects, creates, removes, and prunes checkouts through `worktree.*` on the connected runtime.
    - Resume pickers default to exact worktree scope (matching `workspace_root` in [`session-store.md`](./session-store.md)). Repository scope discovers sessions in checkouts sharing the same common Git directory.
 
+#### TUI `/worktree Open`
+
+`Open` switches to a local managed worktree or returns to the primary checkout marked `[main]`. The current checkout and prunable entries are ineligible. Opening a checkout with an active owner shows a notice.
+
+The TUI starts a fresh runtime in the target checkout and waits for `initialize` and a `worktree.list` response confirming the target workspace root. It keeps the original runtime and session until those checks succeed, then switches to a fresh session and shuts down the original runtime. A startup or validation failure leaves the original session available.
+
+Switching requires a verified local launch with resolvable executable and entry paths. `Open` is unavailable with a `CODELIA_RUNTIME_CMD` override, a remote runtime, or a nonempty `CODELIA_SANDBOX_ROOT`. The TUI checks for active runs, goal continuation, compaction, pending dialogs or worktree operations, self-update, and queued input before switching. UI hosts can use `task.list`'s `runtime_active_count` to guard teardown while the runtime still owns active shell or subagent tasks, including tasks from sessions used before `/resume`. The `tasks` array continues to expose details only for the current session, and list filters apply only to that array.
+
 ### 6.2 Legacy lane removal (completed)
 
 Pre-existing `~/.codelia/lanes/` and `~/.codelia/worktrees/` directories remain on disk.
@@ -159,6 +168,7 @@ Pre-existing `~/.codelia/lanes/` and `~/.codelia/worktrees/` directories remain 
    - The runtime retains capacity through executor exit and checkout finalization. Forced removal is blocked while a checkout is leased to a live subagent. Shutdown and orphan recovery record HEAD and change status. Orphan recovery confirms delegated shell exit before inspecting a checkout. Hosts without worktree recovery authority leave its task record pending. Cleanup removes clean checkouts without force and preserves dirty or committed checkouts for inspection, integration and later removal via `/worktree` or `codelia worktree remove`.
    - Worktree results include `worktree_path`, `branch`, `base_sha`, `head_sha`, and `has_changes`. The protocol reserves `branch: null` for future detached subagent checkouts. [Task result contract](./task-orchestration.md#93-worktree-backed-subagent-execution-implemented)
 2. **Desktop GPUI integration (planned).** The [GPUI shell](./desktop/gpui-shell.md) will consume Phase 1 `worktree.*` RPCs. [Desktop workspace management](./desktop/workspace-management.md) describes the planned workspace UX.
+   - Explore offering worktree cleanup when a session is archived. Preserve dirty worktrees unless the user explicitly confirms removal or a verified snapshot can recover their changes.
 
 ---
 

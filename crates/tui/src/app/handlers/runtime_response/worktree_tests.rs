@@ -1,6 +1,6 @@
 use crate::app::handlers::{handle_enter, runtime_response::apply_runtime_msg};
 use crate::app::runtime::{parse_runtime_output, MockRuntimeTx};
-use crate::app::{AppState, LocalPanel, PendingRpcSlot};
+use crate::app::{AppState, LocalPanel, PendingRpc, PendingRpcSlot};
 use crate::event_loop::input::{handle_non_main_key, handle_paste};
 use crossterm::event::{KeyCode, KeyModifiers};
 use serde_json::{json, Value};
@@ -213,7 +213,7 @@ fn worktree_inspect_only_for_main_current_unmanaged_and_locked() {
 
 #[test]
 fn worktree_remove_and_force_remove_refresh_the_panel() {
-    for (option, force) in [('2', false), ('3', true)] {
+    for (option, force) in [('3', false), ('4', true)] {
         let mut app = app_with_worktrees();
         let mut tx = MockRuntimeTx::default();
         command(&mut app, &mut tx, "/worktree");
@@ -404,4 +404,101 @@ fn worktree_panel_preserves_runtime_prompt_and_can_dismiss_a_pending_refresh() {
     let late = json!({"jsonrpc":"2.0", "id":refresh_id, "result":{"worktrees":[], "current_workspace_root":"/remote/repo"}});
     apply_runtime_msg(&mut app, parse_runtime_output(&late.to_string()), &mut tx);
     assert!(app.overlays.local_panel.is_none());
+}
+
+#[test]
+fn default_open_action_requests_even_active_targets_and_keeps_disabled_picker_open() {
+    use crate::app::state::worktree::{WorktreeOpenAvailability, WorktreeOpenState};
+
+    for (available, is_main) in [(true, false), (true, true), (false, false)] {
+        let mut app = app_with_worktrees();
+        let mut tx = MockRuntimeTx::default();
+        if !available {
+            app.worktree_open_availability = WorktreeOpenAvailability::Disabled("Fixed root.");
+        }
+        command(&mut app, &mut tx, "/worktree");
+        let mut worktree = entry();
+        worktree["active"] = json!(true);
+        worktree["is_main"] = json!(is_main);
+        worktree["managed"] = json!(!is_main);
+        respond_list(&mut app, &mut tx, vec![worktree]);
+        key(&mut app, &mut tx, KeyCode::Enter);
+        key(&mut app, &mut tx, KeyCode::Enter);
+        if available {
+            assert!(matches!(
+                app.worktree_open,
+                WorktreeOpenState::Requested { ref entry, .. } if entry.active
+            ));
+            assert!(matches!(
+                app.overlays.local_panel,
+                Some(LocalPanel::WorktreeList(_))
+            ));
+        } else {
+            assert!(matches!(app.worktree_open, WorktreeOpenState::Idle));
+            assert!(matches!(
+                app.overlays.local_panel,
+                Some(LocalPanel::WorktreeActionPicker(_))
+            ));
+            assert!(log(&app).contains("Open unavailable. Fixed root."));
+        }
+        assert_eq!(tx.sent.len(), 1);
+    }
+}
+
+#[test]
+fn background_checkout_status_allows_picker_and_open_and_preserves_the_picker() {
+    use crate::app::state::worktree::WorktreeOpenState;
+
+    let mut app = AppState::default();
+    let mut tx = MockRuntimeTx::default();
+    app.rpc_pending
+        .insert("init".into(), PendingRpc::Initialize { resume_scope: None });
+    apply(
+        &mut app,
+        &mut tx,
+        json!({
+            "jsonrpc": "2.0",
+            "id": "init",
+            "result": {
+                "protocol_version": "0",
+                "server": {"name": "runtime", "version": "test"},
+                "server_capabilities": {"supports_worktree_management": true}
+            }
+        }),
+    );
+    assert_request(&tx, "worktree.list", json!({}));
+    let checkout_id = tx.sent[0]["id"].clone();
+    assert!(app.rpc_pending.has_slot(PendingRpcSlot::WorktreeCheckout));
+
+    command(&mut app, &mut tx, "/worktree");
+    assert_eq!(tx.sent.len(), 2);
+    assert_request(&tx, "worktree.list", json!({}));
+    respond_list(&mut app, &mut tx, vec![entry()]);
+    key(&mut app, &mut tx, KeyCode::Enter);
+    key(&mut app, &mut tx, KeyCode::Enter);
+    assert!(matches!(
+        app.worktree_open,
+        WorktreeOpenState::Requested { .. }
+    ));
+    assert!(app.rpc_pending.has_slot(PendingRpcSlot::WorktreeCheckout));
+    assert!(app.worktree_open_block(false).is_none());
+
+    let mut current = entry();
+    current["is_current"] = json!(true);
+    let root = current["path"].as_str().unwrap().to_owned();
+    apply(
+        &mut app,
+        &mut tx,
+        json!({
+            "jsonrpc": "2.0",
+            "id": checkout_id,
+            "result": {"worktrees": [current], "current_workspace_root": root}
+        }),
+    );
+    assert!(!app.rpc_pending.has_slot(PendingRpcSlot::WorktreeCheckout));
+    assert_eq!(app.current_checkout.as_ref().unwrap().root, root);
+    assert!(app.current_checkout.as_ref().unwrap().visible);
+    assert!(
+        matches!(app.overlays.local_panel, Some(LocalPanel::WorktreeList(ref list)) if list.worktrees.len() == 1 && !list.worktrees[0].is_current)
+    );
 }

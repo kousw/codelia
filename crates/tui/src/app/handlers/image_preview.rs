@@ -16,7 +16,8 @@ pub(crate) fn handle_command(app: &mut AppState, arguments: &str) {
         }
     };
     app.clear_text_selection();
-    app.image_preview.open(Source::File(path));
+    app.image_preview
+        .open(Source::File(app.active_checkout_root.join(path)));
 }
 
 fn parse_path(arguments: &str) -> Result<PathBuf, &'static str> {
@@ -85,5 +86,27 @@ mod tests {
         ] {
             assert!(parse_path(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn remote_checkout_status_does_not_override_local_image_base_directory() {
+        let mut app = AppState::default();
+        let local_cwd = PathBuf::from("/local/host/cwd");
+        app.active_checkout_root = local_cwd.clone();
+        app.update_checkout(
+            &crate::protocol::WorktreeListResult {
+                current_workspace_root: "/srv/remote-project".into(),
+                primary_root: Some("/srv/remote-project".into()),
+                worktrees: vec![],
+            },
+            Some("main"),
+        );
+
+        assert_eq!(app.active_checkout_root, local_cwd);
+        handle_command(&mut app, "photo.png");
+        assert_eq!(
+            app.image_preview.label,
+            format!("Local: {}", local_cwd.join("photo.png").display())
+        );
     }
 }
