@@ -5,18 +5,19 @@ mod picker;
 mod render;
 mod suggestions;
 mod types;
+mod worktree;
 
 use crate::app::{
     AppState, LocalPanel, RuntimePickDialog, RuntimePickListKind, VisibleRuntimeDialogRef,
 };
 
 use dialogs::{
-    build_confirm_panel_view, build_lane_action_picker_view, build_prompt_panel_view,
-    build_runtime_pick_list_view, build_shell_rule_picker_view, build_update_picker_view,
+    build_confirm_panel_view, build_prompt_panel_view, build_runtime_pick_list_view,
+    build_shell_rule_picker_view, build_update_picker_view,
 };
 use lists::{
-    build_context_panel_view, build_lane_list_panel_view, build_session_list_panel_view,
-    build_skills_list_panel_view, build_theme_list_panel_view,
+    build_context_panel_view, build_session_list_panel_view, build_skills_list_panel_view,
+    build_theme_list_panel_view,
 };
 use model::build_model_list_panel_view;
 use picker::build_picker_panel_view;
@@ -69,7 +70,9 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
 
     match &app.overlays.local_panel {
         Some(LocalPanel::SessionList(panel)) => Some(build_session_list_panel_view(panel)),
-        Some(LocalPanel::LaneList(panel)) => Some(build_lane_list_panel_view(panel)),
+        Some(LocalPanel::WorktreeList(panel)) => Some(worktree::list_view(panel)),
+        Some(LocalPanel::WorktreeActionPicker(panel)) => Some(worktree::action_view(panel)),
+        Some(LocalPanel::WorktreeNamePrompt(_)) => Some(worktree::name_prompt_view()),
         Some(LocalPanel::Context(panel)) => Some(build_context_panel_view(panel)),
         Some(LocalPanel::SkillsList(panel)) => Some(build_skills_list_panel_view(panel)),
         Some(LocalPanel::ThemeList(panel)) => Some(build_theme_list_panel_view(panel)),
@@ -108,7 +111,6 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
 
         Some(LocalPanel::UpdatePicker(picker)) => Some(build_update_picker_view(picker)),
         Some(LocalPanel::ShellRulePicker(picker)) => Some(build_shell_rule_picker_view(picker)),
-        Some(LocalPanel::LaneActionPicker(picker)) => Some(build_lane_action_picker_view(picker)),
         None => build_queue_panel_view(app)
             .or_else(|| build_command_panel_view(app))
             .or_else(|| build_skill_suggestion_panel_view(app))

@@ -18,7 +18,7 @@ via stdio JSON-RPC.
 For VSCode Remote-SSH-like usage, we need:
 
 1. local TUI rendering/input
-2. remote runtime execution (tools/git/worktree/lane run on remote host)
+2. remote runtime execution (tools and Git worktree management run on the remote host)
 3. secure and resilient transport
 4. explicit brokering for local-only resources (clipboard)
 
@@ -60,7 +60,7 @@ For VSCode Remote-SSH-like usage, we need:
 flowchart LR
   U[Local TUI] <-->|JSON-RPC over stdio| S[ssh process]
   S <-->|stdin/stdout| R[Remote codelia runtime]
-  R -->|tools/bash/lane/git| H[Remote workspace]
+  R -->|tools, shell, Git worktrees| H[Remote workspace]
   R -->|ui.clipboard.read request| U
 ```
 
@@ -134,6 +134,11 @@ Remote runtime working directory must be explicit.
 - Prefer SSH command wrapper that executes `cd <remote-cwd> && <runtime-cmd>`.
 - Runtime should report the effective working directory via existing
   `context.inspect.runtime_working_dir`.
+
+For the planned SSH transport, `/worktree` sends `worktree.*` to the connected
+runtime only when it advertises `supports_worktree_management`. Checkout paths,
+Git operations, and setup execution belong to the remote runtime host. The local
+TUI renders results and prompts for setup consent. [Worktree RPCs](./ui-protocol.md#524-operator-worktree-management-worktree)
 
 ### 4.4 Failure handling
 
@@ -352,6 +357,6 @@ They apply only in `local` transport mode.
 - `dev-docs/specs/ui-protocol.md`
 - `dev-docs/specs/tui-architecture.md`
 - `dev-docs/specs/tui-clipboard-image-paste.md`
-- `dev-docs/specs/lane-multiplexer.md`
+- [Worktree management](./worktree.md)
 - `crates/tui/src/app/runtime/client.rs`
 - `crates/tui/src/app/util/clipboard/mod.rs`

@@ -5,6 +5,13 @@ import { debugLog, log } from "../logger";
 import { requestUiPick } from "../rpc/ui-requests";
 import type { RuntimeState } from "../runtime-state";
 import { createDirectoryMutationBroker } from "../sandbox/file-mutations";
+import { runtimeSandboxModeSnapshot } from "../sandbox/mode";
+import { isWithin } from "../utils/paths";
+import { runWorktreeSetupCommand } from "../worktree/setup";
+import {
+	bindChildWorkspace,
+	type VerifyWorktreeLease,
+} from "./child-workspace";
 import {
 	ApprovalDispatcher,
 	type ApprovalService,
@@ -314,7 +321,7 @@ export const runtimeFileMutations = async (
 	});
 };
 
-const bindServiceDirectory = (requested: string) => {
+const bindShellDirectory = (requested: string) => {
 	const resolved = realpathSync(requested);
 	const identity = directoryIdentity(resolved);
 	return {
@@ -353,25 +360,81 @@ export const supportsRuntimeShellEscalation = (
 	!environment.adapters.approvalLaunchRuleStore &&
 	hostProtectedPaths.length === 0;
 
+/** Bind worktree setup to the same host configuration as ordinary runtime shell launches. */
+export function runRuntimeWorktreeSetup(
+	environment: RuntimeState["effectiveEnvironment"],
+	options: Pick<
+		Parameters<typeof runWorktreeSetupCommand>[0],
+		| "worktreeRoot"
+		| "baseSha"
+		| "setupCommand"
+		| "confirm"
+		| "storage"
+		| "signal"
+	>,
+) {
+	const { adapters } = environment;
+	const hostProtectedPaths = adapters.approvalProtectedPaths ?? [];
+	const allowHostEscalation = supportsRuntimeShellEscalation(
+		environment,
+		false,
+		hostProtectedPaths,
+	);
+	return runWorktreeSetupCommand({
+		...options,
+		backend: runtimeShellBackend(environment, "workspace-write"),
+		shellPath: adapters.shellPath,
+		hostProtectedPaths,
+		hostReadOnlyPaths: adapters.approvalLaunchRuleStore
+			? [adapters.approvalLaunchRuleStore.directory]
+			: [],
+		readLocalPolicy: environment.sourcePreset === "tui-local",
+		allowHostEscalation,
+		hostEscalationBackend: allowHostEscalation
+			? new UserShellBackend()
+			: undefined,
+	});
+}
+
 export const authorizeRuntimeShell =
-	(state: RuntimeState): ShellAuthorizer =>
+	(
+		state: RuntimeState,
+		verifyWorktreeLease?: VerifyWorktreeLease,
+	): ShellAuthorizer =>
 	async (input, execute) => {
 		const requestedRoot = state.runtimeSandboxRoot ?? state.runtimeWorkingDir;
 		if (!requestedRoot) throw new Error("sandbox_unavailable");
 		const environment = state.effectiveEnvironment;
 		const service = input.origin === "mcp_service";
+		const child =
+			input.origin === "child_agent"
+				? bindChildWorkspace(
+						state,
+						input.owner ?? "",
+						input.childWorkspace,
+						verifyWorktreeLease,
+					)
+				: undefined;
+		const boundCwd =
+			service || child ? bindShellDirectory(input.cwd) : undefined;
+		if (
+			child &&
+			boundCwd &&
+			(input.escalation ||
+				input.additionalWriteRoots?.length ||
+				!isWithin(child.root, boundCwd.resolved))
+		)
+			throw new Error("Delegated shell permission denied");
 		// Resolve both directory operands before any policy lookup can suspend.
-		const serviceRoot = service
-			? bindServiceDirectory(requestedRoot)
-			: undefined;
-		const serviceCwd = service ? bindServiceDirectory(input.cwd) : undefined;
-		const root = serviceRoot?.resolved ?? requestedRoot;
+		const serviceRoot = service ? bindShellDirectory(requestedRoot) : undefined;
+		const root = child?.root ?? serviceRoot?.resolved ?? requestedRoot;
 		const scope = service ? "workspace" : "session";
 		const context = () => {
 			if (
 				environment !== state.effectiveEnvironment ||
+				child?.current() === false ||
 				serviceRoot?.current() === false ||
-				serviceCwd?.current() === false
+				boundCwd?.current() === false
 			)
 				return null;
 			return state.approvalContext(scope);
@@ -381,10 +444,15 @@ export const authorizeRuntimeShell =
 		const receiptScope = state.approvalReceiptScope(scope);
 		const signal = state.approvalSignal(input.signal, scope);
 		const adapters = environment.adapters;
+		const configuredMode = state.sandboxMode;
+		const effectiveMode = await runtimeSandboxModeSnapshot(
+			configuredMode,
+			child?.parentRoot ?? root,
+		);
 		const mode =
 			input.origin === "child_agent" && input.childSandboxCeiling === "readonly"
 				? "readonly"
-				: state.sandboxMode.value;
+				: effectiveMode.value;
 		const sandboxMode =
 			mode === "full-access" &&
 			(input.origin === "child_agent" ||
@@ -397,18 +465,26 @@ export const authorizeRuntimeShell =
 		const currentPolicyVersion = () => shellPolicyVersion(state, root, scope);
 		const version = currentPolicyVersion();
 		const checkedContext = () => {
-			if (context() !== snapshot) throw new Error("approval_expired");
+			if (
+				context() !== snapshot ||
+				state.sandboxMode !== configuredMode ||
+				!effectiveMode.current()
+			)
+				throw new Error("approval_expired");
 			return snapshot;
 		};
 		const [policy, resourcePolicy] = await Promise.all([
-			shellPolicySnapshot(state, root, version),
-			runtimeResourcePolicy(state, root),
+			child?.policy() ?? shellPolicySnapshot(state, root, version),
+			child?.resources() ?? runtimeResourcePolicy(state, root),
 		]);
 		const checkedPolicy = () => {
 			if (currentPolicyVersion() !== version)
 				throw new Error("approval_expired");
 			return policy;
 		};
+		const protectedPaths = child
+			? [...resourcePolicy.protectedPaths, ...(input.childProtectedPaths ?? [])]
+			: resourcePolicy.protectedPaths;
 		if (
 			backend instanceof UserShellBackend &&
 			resourcePolicy.hostProtectedPaths.length
@@ -473,11 +549,13 @@ export const authorizeRuntimeShell =
 			sandboxMode,
 			shellPath: adapters.shellPath,
 			allowSharedGitObjects:
-				state.sandboxMode.value === "workspace-write" &&
+				!child?.isolated &&
+				effectiveMode.value === "workspace-write" &&
 				environment.sourcePreset === "tui-local" &&
 				!adapters.shellProtectionBackend &&
 				backend instanceof MacSeatbeltBackend,
 			allowGitWrites:
+				!child?.isolated &&
 				sandboxMode === "workspace-write" &&
 				environment.sourcePreset === "tui-local" &&
 				!adapters.shellProtectionBackend &&
@@ -510,10 +588,10 @@ export const authorizeRuntimeShell =
 			extraProtectedPaths:
 				sandboxMode === "full-access"
 					? resourcePolicy.hostProtectedPaths
-					: resourcePolicy.protectedPaths,
+					: protectedPaths,
 			extraReadOnlyPaths: resourcePolicy.readOnlyPaths,
 			extraReviewPrivatePaths: [
-				...resourcePolicy.protectedPaths,
+				...protectedPaths,
 				...resourcePolicy.readOnlyPaths,
 			],
 			authority:
@@ -543,7 +621,7 @@ export const authorizeRuntimeShell =
 		return authorize(
 			{
 				...input,
-				cwd: serviceCwd?.resolved ?? input.cwd,
+				cwd: boundCwd?.resolved ?? input.cwd,
 				receiptScope,
 				owner,
 				grantWorkspaceForSession: workspaceGrant,

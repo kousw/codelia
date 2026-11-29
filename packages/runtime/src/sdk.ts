@@ -1,17 +1,20 @@
 export type { AttachmentStore, StoredAttachment } from "@codelia/storage";
 export type { AttachmentUploadPolicy } from "./attachments/service";
-export type {
-	CredentialProvider,
-	RuntimeConfigProvider,
-	RuntimeEnvironmentContract,
-	RuntimeEnvironmentInput,
-	RuntimeEnvironmentPreset,
-	RuntimeEventSink,
-	RuntimeHostAdapters,
-	RuntimeOptions,
-	RuntimeStores,
-	SystemPromptProvider,
-	ToolProvider,
+export { type ResolvedWorktreeConfig, resolveWorktreeConfig } from "./config";
+export {
+	type CredentialProvider,
+	type EffectiveRuntimeEnvironment,
+	type RuntimeConfigProvider,
+	type RuntimeEnvironmentContract,
+	type RuntimeEnvironmentInput,
+	type RuntimeEnvironmentPreset,
+	type RuntimeEventSink,
+	type RuntimeHostAdapters,
+	type RuntimeOptions,
+	type RuntimeStores,
+	resolveRuntimeEnvironment,
+	type SystemPromptProvider,
+	type ToolProvider,
 } from "./environment";
 export {
 	fetchDiscoveredOAuthConfig,
@@ -34,6 +37,10 @@ export type {
 export { LaunchRuleStore } from "./permissions/launch-rules";
 export type { PublicApprovalReviewerOptions } from "./permissions/public-reviewer";
 export { createPublicApprovalReviewer } from "./permissions/reviewer-models";
+export {
+	runRuntimeWorktreeSetup,
+	supportsRuntimeShellEscalation,
+} from "./permissions/runtime-approval";
 export type { ShellInvocation } from "./permissions/shell-analysis";
 export type { ShellAuthority } from "./permissions/shell-approval";
 export {
@@ -50,3 +57,18 @@ export type {
 	SubagentLaunchInput,
 } from "./subagents/contracts";
 export type { PreparedTaskExecution } from "./tasks/prepared";
+export type { CreateInput as WorktreeCreateInput } from "./worktree/create";
+export {
+	inspectWorktreeLinkage,
+	isManagedWorktreePath,
+	type WorktreeLinkage,
+} from "./worktree/identity";
+export { copyWorktreeIncludes } from "./worktree/includes";
+export { WorktreeError, WorktreeService } from "./worktree/service";
+export { repositorySessionMatcher } from "./worktree/session-roots";
+export type { WorktreeMetadata } from "./worktree/state";
+export {
+	readWorktreeHead,
+	resolveWorktreeRepo,
+	type WorktreeCheckout,
+} from "./worktree/topology";

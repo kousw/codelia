@@ -1,6 +1,4 @@
-use crate::app::state::{
-    LaneActionPickerState, ShellRulePicker, ShellRulePickerState, UpdatePickerState,
-};
+use crate::app::state::{ShellRulePicker, ShellRulePickerState, UpdatePickerState};
 use crate::app::util::text::wrap_line;
 use crate::app::{
     ConfirmDialogState, PickDialogItem, PromptDialogState, RuntimePickList, RuntimePickListKind,
@@ -297,16 +295,6 @@ pub(super) fn build_runtime_pick_list_view(panel: &RuntimePickList) -> PanelView
     )
 }
 
-pub(super) fn build_lane_action_picker_view(panel: &LaneActionPickerState) -> PanelView {
-    build_pick_panel_view(
-        Some(&panel.title),
-        None,
-        panel.items.iter().map(|item| pick_item_row(item, "    ")),
-        panel.selected,
-        true,
-    )
-}
-
 pub(super) fn build_update_picker_view(panel: &UpdatePickerState) -> PanelView {
     build_pick_panel_view(
         Some(&panel.title),
@@ -368,7 +356,7 @@ fn is_shell_approval_message(message: &str) -> bool {
     message.starts_with(COMMAND_PREFIX) || message.starts_with(ALLOWANCE_PREFIX)
 }
 
-fn visible_approval_message(message: &str) -> String {
+pub(super) fn visible_approval_message(message: &str) -> String {
     let mut visible = String::with_capacity(message.len());
     for ch in message.chars() {
         if (ch.is_control() && ch != '\n')
@@ -635,6 +623,25 @@ mod tests {
         assert!(compact.contains("> Save for this workspace and run"));
         assert!(compact.contains("Skip"));
         assert!(!compact.contains("Working directory:"));
+    }
+
+    #[test]
+    fn worktree_setup_approval_keeps_full_command_in_scrollable_details() {
+        let message = format!(
+            "Config source: project\nBase commit: {}\nWorktree: /worktrees/example\nCommand:\n{}printf '\tfinal step'",
+            "a".repeat(40),
+            "printf 'intermediate step'\n".repeat(40)
+        );
+        let panel = approval_dialog(&message, &["Run confined (no network)", "Skip"]);
+        let compact = draw_approval(&panel, None, 60, 5);
+        assert!(compact.contains("[D details]"));
+        assert!(compact.contains("Run confined (no network)"));
+        let first = draw_approval(&panel, Some(0), 60, 5);
+        assert!(first.contains("Config source: project"));
+        assert!(first.contains("Base commit:"));
+        assert!(first.contains("Worktree: /worktrees/example"));
+        let last = draw_approval(&panel, Some(usize::MAX), 60, 5);
+        assert!(last.contains(r"printf '\tfinal step'"));
     }
 
     #[test]

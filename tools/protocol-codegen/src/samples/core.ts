@@ -99,6 +99,8 @@ export const coreSamples: Sample[] = [
 			protocol_version: "0",
 			server: { name: "codelia-runtime", version: "0.1.86" },
 			server_capabilities: {
+				supports_session_list_repository: true,
+				supports_worktree_management: true,
 				supports_run_steer: true,
 				supports_goals: true,
 				supports_theme_set: true,
@@ -138,7 +140,13 @@ export const coreSamples: Sample[] = [
 			local_host: {
 				auto_review: "off",
 				auto_review_confined_launch_enabled: true,
+				auto_review_confined_launch_inherited: true,
 			},
+		}),
+		invalid("non-boolean inherited launch status", {
+			protocol_version: "0",
+			server: { name: "runtime", version: "1" },
+			local_host: { auto_review_confined_launch_inherited: "true" },
 		}),
 		typed("minimal initialize result", {
 			protocol_version: "0",

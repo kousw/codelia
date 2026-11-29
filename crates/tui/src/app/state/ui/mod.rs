@@ -21,11 +21,12 @@ pub use model::{
     ProviderPickerState, ReasoningPickerState,
 };
 pub use overlays::{
-    LaneActionPickerState, LocalPanel, OverlayState, PasteTarget, QueueSteerPicker,
-    ShellRulePicker, ShellRulePickerState, UpdatePickerState,
+    LocalPanel, OverlayState, PasteTarget, QueueSteerPicker, ShellRulePicker, ShellRulePickerState,
+    UpdatePickerState,
 };
 pub use panels::{
-    ContextPanelState, LaneListItem, LaneListPanelState, SessionListPanelState, ThemeListPanelState,
+    worktree_branch_label, ContextPanelState, SessionListPanelState, ThemeListPanelState,
+    WorktreeActionPickerState, WorktreeListPanelState, WorktreeNamePromptState,
 };
 pub use skills::{SkillsListItemState, SkillsListPanelState, SkillsScopeFilter};
 pub use status::StatusLineMode;

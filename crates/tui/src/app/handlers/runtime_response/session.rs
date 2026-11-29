@@ -2,14 +2,19 @@ use super::formatters::push_rpc_error;
 use super::panel_builders::build_session_list_panel;
 use crate::app::runtime::{send_model_list, RpcResponse, RuntimeTx};
 use crate::app::state::LogKind;
-use crate::app::{AppState, LocalPanel, ModelListMode, ModelSetScope, PendingRpc, PendingRpcSlot};
-use crate::protocol::{decode_result, methods, rpc_error_code, SessionListResult};
+use crate::app::{
+    AppState, LocalPanel, ModelListMode, ModelSetScope, PendingRpc, PendingRpcSlot,
+    SessionListPanelState,
+};
+use crate::protocol::{
+    decode_result, methods, rpc_error_code, SessionListResult, SessionListScope,
+};
 use serde_json::Value;
 
 pub(super) fn handle_session_list_response(
     app: &mut AppState,
     response: RpcResponse,
-    show_all: bool,
+    scope: SessionListScope,
 ) {
     if let Some(error) = response.error {
         push_rpc_error(app, "session.list", &error);
@@ -17,7 +22,7 @@ pub(super) fn handle_session_list_response(
     }
     if let Some(result) = response.result {
         match decode_result::<methods::SessionList>(result) {
-            Ok(result) => apply_session_list_result(app, &result, show_all),
+            Ok(result) => apply_session_list_result(app, &result, scope),
             Err(error) => super::push_protocol_mismatch(app, &error),
         }
     }
@@ -141,32 +146,24 @@ pub(super) fn handle_session_history_response(app: &mut AppState, response: RpcR
     }
 }
 
-fn apply_session_list_result(app: &mut AppState, result: &SessionListResult, show_all: bool) {
+fn apply_session_list_result(
+    app: &mut AppState,
+    result: &SessionListResult,
+    scope: SessionListScope,
+) {
     let current_workspace_root = result.current_workspace_root.clone();
     let sessions = &result.sessions;
     if sessions.is_empty() {
-        let message = if show_all {
-            "No saved sessions found."
-        } else {
-            match current_workspace_root.as_deref() {
-                Some(workspace_root) => {
-                    app.push_line(
-                        LogKind::Status,
-                        format!(
-                            "No saved sessions found in the current workspace: {workspace_root}"
-                        ),
-                    );
-                    "Press A to show all sessions."
-                }
-                None => "No saved sessions found in the current workspace. Press A to show all sessions.",
-            }
-        };
-        app.push_line(LogKind::Status, message);
+        let scope_label = SessionListPanelState::scope_label(&scope);
+        app.push_line(
+            LogKind::Status,
+            format!("No saved sessions found ({scope_label}). Press A to switch scope."),
+        );
         app.push_line(LogKind::Space, "");
     }
     app.overlays.local_panel = Some(LocalPanel::SessionList(build_session_list_panel(
         sessions,
-        show_all,
+        scope,
         current_workspace_root.as_deref(),
     )));
 }
@@ -275,5 +272,135 @@ mod tests {
             .log
             .iter()
             .any(|line| line.plain_text().contains("session.open error")));
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use crate::app::handlers::{
+        handle_enter, panels::handle_session_list_panel_key, runtime_response::apply_runtime_msg,
+    };
+    use crate::app::runtime::{parse_runtime_output, MockRuntimeTx};
+    use crate::app::{AppState, LocalPanel};
+    use crate::entry::{bootstrap::apply_resume_startup, cli::ResumeMode};
+    use crate::protocol::SessionListScope;
+    use crossterm::event::KeyCode;
+    use serde_json::json;
+
+    fn apply_list_response(app: &mut AppState, tx: &mut MockRuntimeTx, expected: SessionListScope) {
+        let request = tx.sent.last().unwrap();
+        assert_eq!(request["method"], "session.list");
+        assert_eq!(request["params"]["scope"], expected.as_str());
+        assert_eq!(
+            request["params"]["include_archived"],
+            expected == SessionListScope::All
+        );
+        let response = json!({"jsonrpc":"2.0", "id": request["id"], "result": {
+            "sessions": [{"session_id": "session-example", "updated_at": "2026-01-01T10:00:00Z", "workspace_root": "/worktrees/feature"}],
+            "current_workspace_root": "/repo"
+        }});
+        assert!(apply_runtime_msg(
+            app,
+            parse_runtime_output(&response.to_string()),
+            tx
+        ));
+        let Some(LocalPanel::SessionList(panel)) = &app.overlays.local_panel else {
+            panic!("missing session list");
+        };
+        assert_eq!(panel.scope, expected);
+        assert!(panel
+            .title
+            .contains(crate::app::SessionListPanelState::scope_label(&expected)));
+        assert_eq!(
+            panel.rows[0].contains("[feature]"),
+            expected == SessionListScope::Repository
+        );
+    }
+
+    #[test]
+    fn resume_picker_default_and_scope_cycle_follow_runtime_capability() {
+        use SessionListScope::{All, CurrentWorkspace, Repository};
+        for (supported, cycle) in [
+            (true, vec![Repository, All, CurrentWorkspace]),
+            (false, vec![All, CurrentWorkspace]),
+        ] {
+            let mut app = AppState::default();
+            let mut tx = MockRuntimeTx::default();
+            apply_resume_startup(
+                &mut app,
+                &mut tx,
+                ResumeMode::Picker(CurrentWorkspace),
+                "init".into(),
+            );
+            let response = json!({"jsonrpc": "2.0", "id": "init", "result": {
+                "protocol_version": "0", "server": {"name": "runtime", "version": "test"},
+                "server_capabilities": if supported { json!({"supports_session_list_repository": true}) } else { json!({}) }
+            }});
+            assert!(apply_runtime_msg(
+                &mut app,
+                parse_runtime_output(&response.to_string()),
+                &mut tx
+            ));
+            apply_list_response(&mut app, &mut tx, CurrentWorkspace);
+            for (key, scope) in [KeyCode::Char('a'), KeyCode::Char('A'), KeyCode::Char('a')]
+                .into_iter()
+                .zip(cycle)
+            {
+                assert_eq!(
+                    handle_session_list_panel_key(&mut app, key, &mut tx),
+                    Some(true)
+                );
+                apply_list_response(&mut app, &mut tx, scope);
+            }
+        }
+    }
+
+    #[test]
+    fn startup_requests_repository_picker_after_initialize_confirms_support() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        let mode = crate::entry::cli::parse_resume_mode_from_args(["--resume", "--worktrees"]);
+        apply_resume_startup(&mut app, &mut tx, mode, "init".into());
+        assert!(tx.sent.is_empty());
+        let response = json!({"jsonrpc": "2.0", "id": "init", "result": {
+            "protocol_version": "0", "server": {"name": "runtime", "version": "test"},
+            "server_capabilities": {"supports_session_list_repository": true}
+        }});
+        assert!(apply_runtime_msg(
+            &mut app,
+            parse_runtime_output(&response.to_string()),
+            &mut tx
+        ));
+        apply_list_response(&mut app, &mut tx, SessionListScope::Repository);
+    }
+
+    #[test]
+    fn session_slash_lists_the_requested_scope() {
+        use SessionListScope::{All, CurrentWorkspace, Repository};
+        for (command, scope) in [
+            ("/session", CurrentWorkspace),
+            ("/session list", CurrentWorkspace),
+            ("/session list --repo", Repository),
+            ("/session list --worktrees", Repository),
+            ("/session list --all", All),
+        ] {
+            let mut app = AppState::default();
+            let mut tx = MockRuntimeTx::default();
+            app.runtime_info.supports_session_list_repository = true;
+            app.input.set_from(command);
+            assert!(handle_enter(&mut app, &mut tx, &mut Vec::new()));
+            apply_list_response(&mut app, &mut tx, scope);
+        }
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("/session list --repo");
+        assert!(handle_enter(&mut app, &mut tx, &mut Vec::new()));
+        assert!(tx.sent.is_empty());
+        assert!(app
+            .log
+            .last()
+            .unwrap()
+            .plain_text()
+            .contains("Repository session listing is unavailable"));
     }
 }

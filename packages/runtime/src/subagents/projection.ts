@@ -1,5 +1,14 @@
 import type { TaskInfo } from "@codelia/protocol";
-import type { TaskRecord } from "@codelia/storage";
+import type { TaskRecord, TaskResult } from "@codelia/storage";
+
+export const taskWorktreeInfo = (result?: TaskResult) => ({
+	worktree_path: result?.worktree_path,
+	branch: result?.branch,
+	base_sha: result?.base_sha,
+	head_sha: result?.head_sha,
+	has_changes: result?.has_changes,
+});
+
 export const subagentTaskInfo = (task: TaskRecord): TaskInfo => ({
 	name: task.subagent?.name,
 	task_id: task.task_id,
@@ -7,6 +16,8 @@ export const subagentTaskInfo = (task: TaskRecord): TaskInfo => ({
 	workspace_mode: task.workspace_mode,
 	state: task.state,
 	title: task.title,
+	working_directory: task.working_directory,
+	...taskWorktreeInfo(task.result),
 	created_at: task.created_at,
 	updated_at: task.updated_at,
 	started_at: task.started_at,

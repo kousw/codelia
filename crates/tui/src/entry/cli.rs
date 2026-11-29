@@ -2,11 +2,12 @@ use std::env;
 
 use crate::app::util::debug::debug_config;
 use crate::entry::terminal_mode::RequestedTerminalMode;
+use crate::protocol::SessionListScope;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResumeMode {
     None,
-    Picker,
+    Picker(SessionListScope),
     Id(String),
 }
 
@@ -86,6 +87,9 @@ pub(crate) fn print_basic_help() {
     println!("  --debug[=true|false]             Enable debug runtime/RPC log lines");
     println!("  --diagnostics[=true|false]       Enable per-call LLM diagnostics");
     println!("  -r, --resume [session_id]        Resume latest/session picker/session id");
+    println!(
+        "  --repo, --worktrees              With --resume, list sessions across the repository"
+    );
     println!("  --initial-message <text>         Queue initial prompt");
     println!("  --initial-user-message <text>    Alias of --initial-message");
     println!("  --tui-mode <mode>                Terminal mode: auto (default), inline, alternate");
@@ -164,24 +168,98 @@ pub(crate) fn parse_resume_mode_from_args(
         .map(|arg| arg.as_ref().to_string())
         .peekable();
     let mut mode = ResumeMode::None;
+    let mut scope = SessionListScope::CurrentWorkspace;
     while let Some(arg) = args.next() {
-        if let Some(value) = arg.strip_prefix("--resume=") {
-            mode = ResumeMode::Id(value.to_string());
-            continue;
-        }
-        if arg == "-r" || arg == "--resume" {
-            match args.peek() {
-                Some(next) if !next.starts_with('-') => {
-                    mode = ResumeMode::Id(next.to_string());
-                    let _ = args.next();
-                }
-                _ => {
-                    mode = ResumeMode::Picker;
+        match arg.as_str() {
+            flag if takes_value(flag) => {
+                let _ = args.next();
+            }
+            "--repo" | "--worktrees" => scope = SessionListScope::Repository,
+            "-r" | "--resume" => {
+                let value = args.next_if(|next| !next.starts_with('-'));
+                mode = resume_value(value);
+            }
+            flag => {
+                if let Some(value) = flag.strip_prefix("--resume=") {
+                    mode = resume_value(Some(value.to_owned()));
                 }
             }
         }
     }
-    mode
+    if matches!(mode, ResumeMode::Picker(_)) {
+        ResumeMode::Picker(scope)
+    } else {
+        mode
+    }
+}
+
+fn resume_value(value: Option<String>) -> ResumeMode {
+    match value {
+        Some(value) if !value.is_empty() => ResumeMode::Id(value),
+        _ => ResumeMode::Picker(SessionListScope::CurrentWorkspace),
+    }
+}
+
+fn takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--initial-message"
+            | "--initial-user-message"
+            | "--tui-mode"
+            | "--color-scheme"
+            | "--image-protocol"
+            | "--sandbox-mode"
+            | "--internal-launch-context"
+    )
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn resume_scans_passthrough_and_skips_values() {
+        assert_eq!(
+            parse_resume_mode_from_args(["--", "--resume", "saved"]),
+            ResumeMode::Id("saved".into())
+        );
+        for flag in [
+            "--initial-message",
+            "--initial-user-message",
+            "--tui-mode",
+            "--color-scheme",
+            "--image-protocol",
+            "--sandbox-mode",
+            "--internal-launch-context",
+        ] {
+            assert_eq!(
+                parse_resume_mode_from_args([flag, "--resume=ignored"]),
+                ResumeMode::None
+            );
+            assert_eq!(
+                parse_resume_mode_from_args(["--resume", flag, "--repo"]),
+                ResumeMode::Picker(SessionListScope::CurrentWorkspace)
+            );
+        }
+    }
+
+    #[test]
+    fn bare_resume_uses_the_requested_picker_scope() {
+        assert_eq!(
+            parse_resume_mode_from_args(["--resume"]),
+            ResumeMode::Picker(SessionListScope::CurrentWorkspace)
+        );
+        for flag in ["--repo", "--worktrees"] {
+            assert_eq!(
+                parse_resume_mode_from_args(["--resume", flag]),
+                ResumeMode::Picker(SessionListScope::Repository)
+            );
+            assert_eq!(
+                parse_resume_mode_from_args(["--resume", "saved", flag]),
+                ResumeMode::Id("saved".into())
+            );
+        }
+    }
 }
 
 pub(crate) fn parse_initial_message() -> Option<String> {
@@ -211,16 +289,7 @@ fn parse_mode_value(
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_ref();
-        if matches!(
-            arg,
-            "--initial-message"
-                | "--initial-user-message"
-                | "--tui-mode"
-                | "--color-scheme"
-                | "--image-protocol"
-                | "--sandbox-mode"
-        ) && arg != flag
-        {
+        if takes_value(arg) && arg != flag {
             let _ = args.next();
             continue;
         }

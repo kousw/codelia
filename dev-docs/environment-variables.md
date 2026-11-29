@@ -33,7 +33,9 @@ Previously env-based handoffs now moved off the environment:
 | --- | --- | --- | --- |
 | `CODELIA_RUNTIME_CMD` / `_ARGS` | launcher, prompt mode, TUI | Doc | Active developer/packaging override |
 | `CODELIA_TUI_CMD` / `_ARGS` | launcher | Doc | Active developer/packaging override |
-| `CODELIA_LANE_LAUNCH_COMMAND` | runtime lanes | — | Active |
+
+Removed in favor of direct Git worktree management:
+- `CODELIA_LANE_LAUNCH_COMMAND` → **Removed** with the terminal multiplexer integration. Use `codelia -w` or `/worktree`.
 
 ## 3. Bootstrap (needed before config can be read)
 

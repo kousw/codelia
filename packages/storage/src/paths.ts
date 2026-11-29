@@ -25,7 +25,7 @@ export function resolveStoragePaths(
 	options: ResolveStorageOptions = {},
 ): StoragePaths {
 	if (options.rootOverride) {
-		return buildHomeLayout(options.rootOverride);
+		return buildHomeLayout(path.resolve(options.rootOverride));
 	}
 	const layoutValue = options.layout ?? process.env[LAYOUT_ENV];
 	const layout = normalizeLayout(layoutValue);
@@ -69,6 +69,10 @@ function buildHomeLayout(root: string): StoragePaths {
 	const credentialsDir = path.join(configDir, CREDENTIALS_DIRNAME);
 	return {
 		root,
+		worktreesDir: path.join(
+			path.dirname(root),
+			`${path.basename(root)}-worktrees`,
+		),
 		configDir,
 		configFile: path.join(configDir, CONFIG_FILENAME),
 		credentialsDir,
@@ -91,16 +95,19 @@ function buildHomeLayout(root: string): StoragePaths {
 
 function buildXdgLayout(): StoragePaths {
 	const home = os.homedir();
-	const configRoot = process.env.XDG_CONFIG_HOME ?? path.join(home, ".config");
-	const cacheRoot = process.env.XDG_CACHE_HOME ?? path.join(home, ".cache");
-	const stateRoot =
-		process.env.XDG_STATE_HOME ?? path.join(home, ".local", "state");
+	const xdgRoot = (value: string | undefined, ...fallback: string[]) =>
+		value && path.isAbsolute(value) ? value : path.join(home, ...fallback);
+	const configRoot = xdgRoot(process.env.XDG_CONFIG_HOME, ".config");
+	const cacheRoot = xdgRoot(process.env.XDG_CACHE_HOME, ".cache");
+	const stateRoot = xdgRoot(process.env.XDG_STATE_HOME, ".local", "state");
+	const dataRoot = xdgRoot(process.env.XDG_DATA_HOME, ".local", "share");
 	const configDir = path.join(configRoot, XDG_DIR_NAME);
 	const credentialsDir = path.join(configDir, CREDENTIALS_DIRNAME);
 	const cacheDir = path.join(cacheRoot, XDG_DIR_NAME);
 	const stateDir = path.join(stateRoot, XDG_DIR_NAME);
 	return {
 		root: stateDir,
+		worktreesDir: path.join(dataRoot, XDG_DIR_NAME, "worktrees"),
 		configDir,
 		configFile: path.join(configDir, CONFIG_FILENAME),
 		credentialsDir,

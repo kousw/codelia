@@ -138,6 +138,7 @@ protocol_version: string; // version that server can speak (same if compatible)
 export type InitializeLocalHost = {
   auto_review?: "off" | "active" | "unavailable";
   auto_review_confined_launch_enabled?: boolean;
+  auto_review_confined_launch_inherited?: boolean;
   auto_review_confined_launch_issue?: AutoReviewStatus["confined_launch_issue"];
   auto_review_issue?: AutoReviewStatus["issue"];
 };
@@ -148,6 +149,11 @@ the connected UI. New clients read Auto approve startup status from
 `local_host`, whose fields are also mirrored in `tui` for compatibility.
 Clients talking to an older runtime can fall back to `tui` when `local_host`
 is absent. `theme` remains a TUI setting.
+
+`auto_review_confined_launch_inherited` identifies an enabled workspace setting
+inherited from a verified primary checkout. It mirrors
+`AutoReviewStatus.confined_launch_inherited` and is independent of reviewer
+availability.
 
 ### 4.2 Capabilities (Example)
 
@@ -178,6 +184,8 @@ Runtime side:
 - `supports_permissions_rw` (`permissions.list` / `permissions.remove`, see 5.18)
 - `supports_project_allow_trust` (user-managed project trust changes, see 5.18)
 - `supports_auto_review_configure` (`auto_review.configure`, see 5.22)
+- `supports_session_list_repository` (`session.list` accepts repository scope, see 5.4)
+- `supports_worktree_management` (operator-facing `worktree.*` RPCs, see 5.24)
 - `supports_context_usage` (`context.usage` request and opt-in
   `run.context.usage` notification, see 5.19)
 - `supports_task_progress` (`TaskSummary.progress` and opt-in `task.progress`
@@ -572,7 +580,7 @@ params (example):
 ```ts
 export type SessionListParams = {
   limit?: number; // default: 50
-  scope?: "current_workspace" | "all"; // default: "current_workspace"
+  scope?: "current_workspace" | "repository" | "all"; // default: "current_workspace"
   workspace_root?: string; // optional explicit filter target
   include_archived?: boolean; // default false
 };
@@ -597,8 +605,9 @@ export type SessionListResult = {
 
 Notes:
 - `scope: "current_workspace"` is the default and filters by exact worktree/workspace match.
-- Lane sessions are treated as worktree-local sessions; sibling lane worktrees are not flattened into the default resume list.
+- `scope: "repository"` requires `initialize.server_capabilities.supports_session_list_repository`. The runtime matches saved roots to checkouts sharing the same common Git directory, including eligible sessions whose managed checkout has already been removed. If repository membership cannot be established, the list stays scoped to the exact workspace root.
 - Use `scope: "all"` when the UI intentionally wants a cross-workspace picker or legacy unscoped sessions.
+- `include_archived` is independent of scope. The TUI includes archived sessions when the user selects all sessions.
 - `current_workspace_root` can be returned so the UI can show the exact current scope when presenting the picker.
 
 ### 5.4.1 `session.update` (implemented)
@@ -833,7 +842,7 @@ export type ToolCallResult = {
 ```
 
 Notes:
-- Intended for deterministic UI-driven operations (for example `/lane` interactive actions).
+- Intended for deterministic UI-driven calls to an available tool. Worktree management has dedicated operator RPCs (§5.24).
 - Runtime should return an RPC error for unknown tool names or malformed params.
 - Use a fresh request ID for each call in the current initialized connection.
   An identical in-flight retransmission by the same owner joins the active
@@ -1211,7 +1220,7 @@ configuration. This method is an operator action.
   selections cannot replace newer settings. Existing enabled test-only v1/v2 settings
   require explicit re-selection before sending under the new auth contract.
 - `{ action: "status" }` returns `AutoReviewStatus` from `@codelia/protocol`.
-  `confined_launch_enabled` and `confined_launch_issue` report the workspace setting independently of the reviewer `state` and `issue`. It also contains the reviewer selection mode, route label, authentication and data
+  `confined_launch_enabled`, `confined_launch_inherited`, and `confined_launch_issue` report the workspace setting independently of the reviewer `state` and `issue`. The inherited flag identifies a verified worktree using its primary checkout's setting. The TUI labels it `Auto approve (inherited)`. The result also contains the reviewer selection mode, route label, authentication and data
   disclosures where available. Credential contents are never part of the response.
 - `{ action: "off" }` disables confined launches in the current workspace and invalidates pending decisions. Pending review traffic is cancelled. Status and
   disabling are allowed during a run.
@@ -1239,6 +1248,25 @@ For example, the user's selection of Workspace write submits:
 ```
 
 On success the response has the same shape as `sandbox.get`. The runtime writes the workspace’s project entry, invalidates the cached agent and uses the new policy for the next run. An already running command keeps the OS permissions with which it was launched. For each subsequent shell request from a surviving subagent, the parent runtime applies its current mode subject to the child’s delegated ceiling. A child admitted read-only stays read-only, and child shells are capped at workspace write. A running agent, fixed source, unavailable choice, unsafe policy store or ineffective selection yields `error.data.reason` (`SandboxSetErrorData`). Catalog validation failures instead carry `error.data.issues` (`InvalidParamsErrorData`). Clients branch on `reason`, not on the error code; the code that accompanies a reason (`-32001` or `-32602` today) is advisory and may change. The desktop can refresh after rejection. The first version accepts project scope. Global defaults can still be set in the user-owned policy file. [Protocol types](../../packages/protocol/src/permissions.ts) · [Desktop menu behavior](./desktop/context-and-runtime.md#workspace-sandbox-menu)
+
+### 5.24 Operator worktree management (`worktree.*`)
+
+`initialize.server_capabilities.supports_worktree_management` advertises these
+user-initiated RPCs. They operate on the repository for the connected runtime's
+workspace and back the TUI's `/worktree` panel.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `worktree.list` | `{}` | Worktree entries with path, branch or detached state, current/primary/managed flags, ownership, Git lock, and cleanliness data |
+| `worktree.create` | `{ name?, base_ref?, detach? }` | The new entry and resolved `base_sha`, plus file inclusion and setup results when available |
+| `worktree.remove` | `{ target, force? }` | The removed path and the deleted branch, if any |
+| `worktree.prune` | `{}` | Counts for pruned state files, cleared stale PIDs, and removed empty directories |
+
+Create, remove, and prune are admitted only while the runtime is idle. Create
+uses a separate approval picker for configured setup. Remove accepts a managed
+name or path and excludes the runtime's current checkout. A Git lock or active
+provisioning blocks forced removal as well. Clients can branch on
+`error.data.reason`. [Worktree types](../../packages/protocol/src/worktree.ts) · [Worktree lifecycle and policy](./worktree.md)
 
 ## 6. UI → Runtime (Input/Context)
 

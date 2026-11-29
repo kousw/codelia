@@ -1,8 +1,8 @@
 use super::dialogs::{PickDialogItem, RuntimeDialogKind, RuntimeDialogs};
 use super::{
-    ContextPanelState, LaneListPanelState, ModelListPanelState, ModelPickerState, ModelSetScope,
-    ProviderPickerState, ReasoningPickerState, SessionListPanelState, SkillsListPanelState,
-    ThemeListPanelState,
+    ContextPanelState, ModelListPanelState, ModelPickerState, ModelSetScope, ProviderPickerState,
+    ReasoningPickerState, SessionListPanelState, SkillsListPanelState, ThemeListPanelState,
+    WorktreeActionPickerState, WorktreeListPanelState, WorktreeNamePromptState,
 };
 
 pub struct QueueSteerPicker {
@@ -12,7 +12,8 @@ pub struct QueueSteerPicker {
 
 pub enum LocalPanel {
     SessionList(SessionListPanelState),
-    LaneList(LaneListPanelState),
+    WorktreeList(WorktreeListPanelState),
+    WorktreeNamePrompt(WorktreeNamePromptState),
     Context(ContextPanelState),
     SkillsList(SkillsListPanelState),
     ThemeList(ThemeListPanelState),
@@ -25,7 +26,7 @@ pub enum LocalPanel {
     ReasoningPicker(ReasoningPickerState),
     UpdatePicker(UpdatePickerState),
     ShellRulePicker(ShellRulePickerState),
-    LaneActionPicker(LaneActionPickerState),
+    WorktreeActionPicker(WorktreeActionPickerState),
 }
 
 impl LocalPanel {
@@ -34,13 +35,6 @@ impl LocalPanel {
     pub fn blocks_client_tool_panel(&self) -> bool {
         matches!(self, Self::UpdatePicker(_) | Self::ShellRulePicker(_))
     }
-}
-
-pub struct LaneActionPickerState {
-    pub lane_id: String,
-    pub title: String,
-    pub items: Vec<PickDialogItem>,
-    pub selected: usize,
 }
 
 pub struct UpdatePickerState {
@@ -80,6 +74,7 @@ pub enum ShellRulePicker {
 pub enum PasteTarget {
     Blocked,
     RuntimePrompt,
+    WorktreeNamePrompt,
     Composer,
 }
 
@@ -102,6 +97,11 @@ impl OverlayState {
         match self.runtime_dialogs.top() {
             Some(RuntimeDialogKind::Prompt) => PasteTarget::RuntimePrompt,
             Some(_) => PasteTarget::Blocked,
+            None if !startup_pending
+                && matches!(self.local_panel, Some(LocalPanel::WorktreeNamePrompt(_))) =>
+            {
+                PasteTarget::WorktreeNamePrompt
+            }
             None if startup_pending || self.local_panel.is_some() || self.queue_focus.is_some() => {
                 PasteTarget::Blocked
             }

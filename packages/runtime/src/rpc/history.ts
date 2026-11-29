@@ -21,6 +21,7 @@ import {
 	type SessionRunEntry,
 	SessionStateStoreImpl,
 } from "@codelia/storage";
+import { repositorySessionMatcher } from "../worktree/session-roots";
 import { sendRequestResult } from "./protocol";
 import { send, sendError } from "./transport";
 
@@ -40,6 +41,7 @@ export type HistoryHandlersDeps = {
 	runIndex?: SessionRunIndexReader;
 	readRunLogs?: boolean;
 	getCurrentWorkspaceRoot?: () => string | undefined;
+	supportsRepositoryScope?: boolean;
 	buildResumeDiffSummary?: (
 		meta: Record<string, unknown> | undefined,
 	) => Promise<string | undefined>;
@@ -313,6 +315,7 @@ export const createHistoryHandlers = ({
 		: undefined,
 	readRunLogs = true,
 	getCurrentWorkspaceRoot,
+	supportsRepositoryScope = false,
 	buildResumeDiffSummary,
 	sendHistoryEvent: emitHistoryEvent = sendHistoryEvent,
 }: HistoryHandlersDeps): {
@@ -337,6 +340,27 @@ export const createHistoryHandlers = ({
 	): Promise<void> => {
 		const limit = params?.limit ?? 50;
 		const scope = params?.scope ?? "current_workspace";
+		if (scope === "repository") {
+			if (!supportsRepositoryScope)
+				return sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: "repository scope is unavailable",
+				});
+			if (params.workspace_root !== undefined && !params.workspace_root.trim())
+				return sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: "workspace_root must not be empty",
+				});
+		}
+		const requestedWorkspaceRoot =
+			scope === "all"
+				? undefined
+				: normalizeWorkspaceRoot(
+						params?.workspace_root ?? getCurrentWorkspaceRoot?.(),
+					);
+		if (scope === "repository" && !requestedWorkspaceRoot)
+			return sendRequestResult("session.list", id, { sessions: [] });
+
 		let sessions: SessionListResult["sessions"];
 		try {
 			sessions = await sessionStateStore.list();
@@ -347,20 +371,27 @@ export const createHistoryHandlers = ({
 			});
 			return;
 		}
-		const requestedWorkspaceRoot =
-			scope === "all"
-				? undefined
-				: normalizeWorkspaceRoot(
-						params?.workspace_root ?? getCurrentWorkspaceRoot?.(),
-					);
+		let matchRepository:
+			| ReturnType<typeof repositorySessionMatcher>
+			| undefined;
+		if (requestedWorkspaceRoot && scope === "repository") {
+			try {
+				matchRepository = repositorySessionMatcher(
+					requestedWorkspaceRoot,
+					resolveStoragePaths(),
+				);
+			} catch {
+				// Missing or unreadable Git metadata leaves the workspace filter in place.
+			}
+		}
 		const workspaceFiltered =
 			requestedWorkspaceRoot === undefined
 				? sessions
-				: sessions.filter(
-						(session) =>
-							normalizeWorkspaceRoot(session.workspace_root) ===
-							requestedWorkspaceRoot,
-					);
+				: sessions.filter((session) => {
+						const root = normalizeWorkspaceRoot(session.workspace_root);
+						if (root === requestedWorkspaceRoot) return true;
+						return Boolean(root && matchRepository?.(root));
+					});
 		const sorted = workspaceFiltered
 			.filter((session) => params?.include_archived || !session.archived_at)
 			.sort((a, b) => b.updated_at.localeCompare(a.updated_at));

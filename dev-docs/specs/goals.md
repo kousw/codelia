@@ -261,5 +261,5 @@ deterministic model fixture before any live-provider validation.
 
 Later work can add Desktop support, unattended continuation without an attached
 TUI, model-callable explicit goal creation and joint budget enforcement across
-the parent and its tasks. Existing task and lane lifecycles remain the basis
-for delegated work.
+the parent and its tasks. The task lifecycle covers delegated subagents in both
+shared workspaces and dedicated worktrees. [Task orchestration](./task-orchestration.md)

@@ -6,7 +6,7 @@ import {
 import { z } from "zod";
 
 export const SessionListScopeSchema = z
-	.enum(["current_workspace", "all"])
+	.enum(["current_workspace", "repository", "all"])
 	.meta({ id: "SessionListScope" });
 
 export const SessionListParamsSchema = z

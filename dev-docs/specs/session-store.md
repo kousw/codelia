@@ -333,7 +333,13 @@ export type SessionState = {
 - If resuming in a different filesystem location, current runtime state (for example cwd, workspace root, sandbox root, tool availability, AGENTS scope, and skills catalog) should be recomputed before the first resumed user turn.
 - Runtime snapshots persist resume context without startup-generated system context; opt-in diagnostic JSONL preserves the original startup prompt.
 - Material changes between saved and current context should be surfaced via a compact resume-diff reminder before the first resumed user turn.
-- Current-workspace resume pickers may use stored `workspace_root` summary metadata to avoid mixing sibling worktrees/lane sessions by default.
+- The default resume picker uses an exact match on stored `workspace_root`. Sibling
+  checkouts have separate session lists by default.
+- `session.list` with `scope: "repository"` includes sessions from sibling checkouts
+  with the same common Git directory. Saved paths of removed managed checkouts can
+  still match the repository's managed storage location. If the runtime cannot
+  establish repository membership, the exact worktree filter remains in effect.
+  [Session listing contract](./ui-protocol.md#54-sessionlist-recommended)
 
 ---
 

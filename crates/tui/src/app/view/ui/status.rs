@@ -1,4 +1,4 @@
-use crate::app::{AppState, ModelFastMode, StatusLineMode};
+use crate::app::{AppState, LocalPanel, ModelFastMode, SessionListPanelState, StatusLineMode};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -67,6 +67,19 @@ pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
     let mut segments = Vec::new();
     if let Some(notice) = app.selection_notice.as_ref() {
         segments.push(notice.clone());
+    }
+    if app.auto_review_confined_launch_inherited {
+        segments.push("Auto approve (inherited)".to_owned());
+    }
+    if !app.overlays.runtime_dialogs.is_any_open() {
+        if let Some(LocalPanel::SessionList(panel)) = &app.overlays.local_panel {
+            let current = SessionListPanelState::scope_label(&panel.scope);
+            let next = panel.next_scope(app.runtime_info.supports_session_list_repository);
+            let next = SessionListPanelState::scope_label(&next);
+            segments.push(format!(
+                "{current} · A: {next} · Enter: resume · Esc: close"
+            ));
+        }
     }
     match app.status_line_mode {
         StatusLineMode::Info => {
@@ -300,6 +313,29 @@ mod tests {
     use crate::app::theme::ui_colors;
     use crate::app::AppState;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn status_line_draws_inherited_auto_approve_and_session_scope_hint() {
+        use crate::app::{LocalPanel, SessionListPanelState};
+        use crate::protocol::SessionListScope;
+
+        let mut app = AppState::default();
+        app.auto_review_confined_launch_inherited = true;
+        app.runtime_info.supports_session_list_repository = true;
+        app.overlays.local_panel = Some(LocalPanel::SessionList(SessionListPanelState {
+            title: "Resume session".into(),
+            header: String::new(),
+            rows: vec![],
+            session_ids: vec![],
+            selected: 0,
+            scope: SessionListScope::Repository,
+        }));
+        let status = build_status_line(&app).to_string();
+        assert!(status.contains("Auto approve (inherited)"));
+        assert!(status.contains("repository worktrees · A: all sessions"));
+        app.auto_review_confined_launch_inherited = false;
+        assert!(!build_status_line(&app).to_string().contains("(inherited)"));
+    }
 
     #[test]
     fn debug_perf_lines_include_llm_and_tui_perf_summary() {

@@ -31,7 +31,7 @@ export const createSubagentWriteTools = (
 		defineTool({
 			name: "write",
 			description:
-				"Write a UTF-8 file in the shared workspace. Coordinate file ownership first. Existing files require the latest content_sha256; use missing only to create a new file without overwriting. Shell writes have no hash guard.",
+				"Write a UTF-8 file in the delegated workspace. Coordinate file ownership when sharing a checkout. Existing files require the latest content_sha256; use missing only to create a new file without overwriting. Shell writes have no hash guard.",
 			input: z.object({
 				file_path: z.string(),
 				content: z.string().max(100000),
@@ -64,7 +64,7 @@ export const createSubagentWriteTools = (
 		defineTool({
 			name: "edit",
 			description:
-				"Replace one exact unique text occurrence in a shared workspace file. Requires the latest full content hash. If changed or ambiguous, reread and message collaborators; never overwrite their changes blindly.",
+				"Replace one exact unique text occurrence in a delegated workspace file. Requires the latest full content hash. If changed or ambiguous, reread and coordinate with collaborators.",
 			input: z.object({
 				file_path: z.string(),
 				old_string: z.string().min(1).max(50000),
@@ -107,7 +107,7 @@ export const createSubagentWriteTools = (
 		defineTool({
 			name: "shell",
 			description:
-				"Run a bounded command such as tests/builds in the shared workspace through the owning parent runtime and its approval policy. Commands can change files and are not protected by edit hashes. Coordinate before running commands that affect others; do not launch persistent services.",
+				"Run a bounded command such as tests/builds in the delegated workspace through the owning parent runtime and its approval policy. Commands can change files and are not protected by edit hashes. Coordinate before running commands that affect others; do not launch persistent services.",
 			input: z.object({
 				command: z.string().min(1).max(32768),
 				timeout_seconds: z

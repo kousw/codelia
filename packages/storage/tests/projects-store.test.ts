@@ -1,14 +1,133 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+	ensureStorageDirs,
 	isSameConfigFilePath,
 	ProjectsPolicyStore,
 	resolveStoragePaths,
 } from "../src";
 
 describe("ProjectsPolicyStore", () => {
+	test("managed checkouts are disjoint and directory initialization leaves them absent", async () => {
+		const base = await fs.mkdtemp(
+			path.join(os.tmpdir(), "codelia-worktree-paths-"),
+		);
+		const home = spyOn(os, "homedir").mockReturnValue(path.join(base, "home"));
+		const names = [
+			"XDG_DATA_HOME",
+			"XDG_CONFIG_HOME",
+			"XDG_STATE_HOME",
+			"XDG_CACHE_HOME",
+		] as const;
+		const previous = names.map((key) => process.env[key]);
+		try {
+			for (const key of names) process.env[key] = path.join(base, key);
+			const standard = resolveStoragePaths({ layout: "home" });
+			const xdg = resolveStoragePaths({ layout: "xdg" });
+			const override = resolveStoragePaths({
+				rootOverride: path.join(base, "override"),
+			});
+			expect(standard.worktreesDir).toBe(
+				path.join(base, "home", ".codelia-worktrees"),
+			);
+			expect(xdg.worktreesDir).toBe(
+				path.join(base, "XDG_DATA_HOME", "codelia", "worktrees"),
+			);
+			expect(override.worktreesDir).toBe(path.join(base, "override-worktrees"));
+			for (const paths of [standard, xdg, override]) {
+				await ensureStorageDirs(paths);
+				await expect(fs.lstat(paths.worktreesDir)).rejects.toMatchObject({
+					code: "ENOENT",
+				});
+				for (const authority of [
+					paths.root,
+					paths.configDir,
+					paths.cacheDir,
+					paths.credentialsDir,
+				])
+					expect(path.relative(authority, paths.worktreesDir)).toStartWith(
+						`..${path.sep}`,
+					);
+			}
+			delete process.env.XDG_DATA_HOME;
+			expect(resolveStoragePaths({ layout: "xdg" }).worktreesDir).toBe(
+				path.join(base, "home", ".local", "share", "codelia", "worktrees"),
+			);
+			for (const key of names) process.env[key] = `relative-${key}`;
+			const defaults = resolveStoragePaths({ layout: "xdg" });
+			expect(defaults).toMatchObject({
+				configDir: path.join(base, "home", ".config", "codelia"),
+				cacheDir: path.join(base, "home", ".cache", "codelia"),
+				root: path.join(base, "home", ".local", "state", "codelia"),
+				worktreesDir: path.join(
+					base,
+					"home",
+					".local",
+					"share",
+					"codelia",
+					"worktrees",
+				),
+			});
+		} finally {
+			for (const [index, key] of names.entries()) {
+				const value = previous[index];
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			home.mockRestore();
+			await fs.rm(base, { recursive: true, force: true });
+		}
+	});
+
+	test.skipIf(process.platform === "win32")(
+		"deleteProject leaves absent files alone and preserves unrelated policy during concurrent updates",
+		async () => {
+			const base = await fs.realpath(
+				await fs.mkdtemp(path.join(os.tmpdir(), "codelia-project-delete-")),
+			);
+			try {
+				const paths = resolveStoragePaths({
+					rootOverride: path.join(base, "settings"),
+				});
+				const store = new ProjectsPolicyStore(paths);
+				const target = path.join(base, "removed");
+				const other = path.join(base, "other");
+				expect(await store.deleteProject(target)).toBe(false);
+				await expect(fs.lstat(paths.root)).rejects.toMatchObject({
+					code: "ENOENT",
+				});
+				await store.save({ version: 1, default: { sandbox_mode: "readonly" } });
+				await store.writeProjectMode(target, "workspace-write");
+				await fs.writeFile(
+					paths.projectsFile,
+					JSON.stringify({
+						...(await store.load()),
+						future_setting: { preserve: true },
+					}),
+				);
+				const [deleted] = await Promise.all([
+					store.deleteProject(target),
+					new ProjectsPolicyStore(paths).writeProjectMode(other, "readonly"),
+				]);
+				expect(deleted).toBe(true);
+				expect(await store.deleteProject(target)).toBe(false);
+				expect(
+					JSON.parse(await fs.readFile(paths.projectsFile, "utf8")),
+				).toEqual({
+					version: 1,
+					default: { sandbox_mode: "readonly" },
+					projects: { [other]: { sandbox_mode: "readonly" } },
+					future_setting: { preserve: true },
+				});
+				expect((await fs.stat(paths.projectsFile)).mode & 0o777).toBe(0o600);
+			} finally {
+				await fs.rm(base, { recursive: true, force: true });
+			}
+		},
+	);
+
 	test("resolveStoragePaths includes projects file", async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), "codelia-storage-"));
 		try {
@@ -72,6 +191,12 @@ describe("ProjectsPolicyStore", () => {
 			await expect(
 				store.loadUserOwned(workspace, { strict: true }),
 			).resolves.toBeNull();
+			await expect(
+				store.loadUserOwned(workspace, {
+					strict: true,
+					candidateWorkspaces: [path.join(root, "different-workspace")],
+				}),
+			).rejects.toThrow("protected_paths_owner_verification_unavailable");
 			for (const policy of [
 				{ default: { protected_paths: [path.join(root, "private.txt")] } },
 				{

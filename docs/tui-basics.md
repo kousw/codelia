@@ -56,6 +56,7 @@ Common commands:
 - `/steer <text>` — inject a mid-run steer message at the next safe step (falls back to queue if the run ends first)
 - `/queue [mode [queue|steer|toggle]|steer [id|index]|...]` — inspect queued prompts, switch active-run `Enter` mode, or promote a queued item to a steer
 - `/goal [objective]` — set a session goal or inspect its state
+- `/worktree` — list, inspect, create, remove, or prune Git worktrees through the connected runtime
 - `/model [provider/]name` — switch model or open the picker
 - `/auto-approve [status|off]` — follow the chat provider, pin a reviewer, inspect the current route or turn review off
 - `/fast [on|off|toggle|ultrafast]` — select model speed. Ultrafast uses the
@@ -128,11 +129,28 @@ Resume commands:
 
 ```sh
 codelia --resume
+codelia --resume --repo
 codelia --resume <session_id>
 ```
 
 Use resume when you want to continue the same thread of work instead of starting from scratch.
-The built-in picker shows sessions from the current worktree/workspace by default, and you can press `A` in the picker to switch to all saved sessions.
+The picker defaults to **current worktree**. Press `A` to cycle **current
+worktree → repository worktrees → all sessions**. Older runtimes without
+repository listing cycle between current worktree and all sessions. Use
+`/session list --repo` in a running TUI to open the repository picker.
+
+## Working in a separate checkout
+
+Start with `codelia -w` or `codelia --worktree [name]`. The base defaults to
+`HEAD` and the launcher creates a unique branch. Add `--base <ref>` to start
+elsewhere or `--detach` for detached HEAD.
+
+In `/worktree`, select a checkout to inspect it or remove a managed checkout.
+Use **+ New worktree** to create one and **Prune stale worktrees** to clean up
+stale records. This panel manages checkouts while the TUI stays in its current
+checkout. To reopen a saved session in its preserved managed checkout, run
+`codelia -w --resume <session_id>` from the repository.
+[CLI worktree reference](./reference/cli.md#worktree-commands)
 
 ## Startup flags worth remembering
 

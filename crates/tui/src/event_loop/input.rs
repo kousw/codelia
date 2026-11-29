@@ -1,20 +1,24 @@
 use crate::app::effect::Effect;
 use crate::app::handlers::confirm::handle_confirm_key;
-use crate::app::handlers::{self, panels};
+use crate::app::handlers::{self, panels, worktree};
 use crate::app::log_wrap::selected_text_for_range;
 use crate::app::runtime::{
     send_client_tool_error, send_client_tool_success, send_pick_response, send_prompt_response,
-    send_run_cancel, send_shell_detach, send_tool_call, RuntimeTx,
+    send_run_cancel, send_shell_detach, RuntimeTx,
 };
 use crate::app::state::input::attachments::token_span_at;
 use crate::app::state::{InputState, LogKind, SelectionHitTest};
 use crate::app::util::sanitize_paste;
 use crate::app::{
-    AppState, LocalPanel, PasteTarget, PendingRpc, PendingRpcSlot, PromptDialogState, PromptSlot,
-    RuntimeDialogKind, RuntimePickDialog, RuntimePickListKind,
+    AppState, LocalPanel, PasteTarget, PendingRpc, PendingRpcSlot, RuntimeDialogKind,
+    RuntimePickDialog, RuntimePickListKind,
 };
+#[cfg(test)]
+use crate::app::{PromptDialogState, PromptSlot};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use serde_json::{json, Value};
+use serde_json::json;
+#[cfg(test)]
+use serde_json::Value;
 use std::time::{Duration, Instant};
 
 const SHIFT_ENTER_BACKSLASH_WINDOW: Duration = Duration::from_millis(80);
@@ -369,6 +373,10 @@ fn handle_composer_edit(app: &mut AppState, key: KeyCode, modifiers: KeyModifier
 }
 
 pub(crate) fn handle_paste(app: &mut AppState, text: &str, startup_pending: bool) -> bool {
+    let cleaned = sanitize_paste(text);
+    if cleaned.is_empty() {
+        return false;
+    }
     let input = match app.paste_target(startup_pending) {
         PasteTarget::Blocked => return false,
         PasteTarget::RuntimePrompt => {
@@ -377,12 +385,17 @@ pub(crate) fn handle_paste(app: &mut AppState, text: &str, startup_pending: bool
             };
             &mut prompt.input
         }
+        PasteTarget::WorktreeNamePrompt => {
+            let Some(LocalPanel::WorktreeNamePrompt(prompt)) = &mut app.overlays.local_panel else {
+                return false;
+            };
+            if cleaned.contains('\n') {
+                return false;
+            }
+            &mut prompt.input
+        }
         PasteTarget::Composer => &mut app.input,
     };
-    let cleaned = sanitize_paste(text);
-    if cleaned.is_empty() {
-        return false;
-    }
     input.insert_str(&cleaned);
     true
 }
@@ -391,7 +404,7 @@ fn handle_typed_clipboard_paste(app: &mut AppState, effects: &mut Vec<Effect>) -
     match app.paste_target(false) {
         PasteTarget::Blocked => return false,
         PasteTarget::Composer if !app.bang_input_mode => effects.push(Effect::StartClipboardImport),
-        PasteTarget::RuntimePrompt | PasteTarget::Composer => {
+        PasteTarget::RuntimePrompt | PasteTarget::WorktreeNamePrompt | PasteTarget::Composer => {
             app.push_line(
                 LogKind::Status,
                 "File and image paste is available in the chat composer.",
@@ -420,11 +433,8 @@ fn handle_prompt_key(
         }
         (KeyCode::Esc, _) => {
             app.overlays.runtime_dialogs.prompt = None;
-            app.new_lane_task_id = None;
-            if prompt_id != "lane:new-task" && prompt_id != "lane:new-seed" {
-                if let Err(error) = send_prompt_response(tx, &prompt_id, None) {
-                    app.push_error_report("prompt response error", error.to_string());
-                }
+            if let Err(error) = send_prompt_response(tx, &prompt_id, None) {
+                app.push_error_report("prompt response error", error.to_string());
             }
         }
         (KeyCode::Enter, mods) if mods.contains(KeyModifiers::SHIFT) && multiline => {
@@ -433,56 +443,6 @@ fn handle_prompt_key(
         (KeyCode::Enter, _) => {
             let value = prompt.input.current();
             app.overlays.runtime_dialogs.prompt = None;
-
-            if prompt_id == "lane:new-task" {
-                let task_id = value.trim();
-                if task_id.is_empty() {
-                    app.push_line(LogKind::Error, "task_id is required");
-                    app.new_lane_task_id = None;
-                    app.overlays.runtime_dialogs.prompt = Some(PromptSlot {
-                        state: PromptDialogState {
-                            id: "lane:new-task".to_string(),
-                            title: "New lane".to_string(),
-                            message: "Task id".to_string(),
-                            multiline: false,
-                            secret: false,
-                        },
-                        input: Default::default(),
-                    });
-                    return Some(true);
-                }
-                app.new_lane_task_id = Some(task_id.to_string());
-                app.overlays.runtime_dialogs.prompt = Some(PromptSlot {
-                    state: PromptDialogState {
-                        id: "lane:new-seed".to_string(),
-                        title: "New lane".to_string(),
-                        message: "Seed context (optional)".to_string(),
-                        multiline: true,
-                        secret: false,
-                    },
-                    input: Default::default(),
-                });
-                return Some(true);
-            }
-
-            if prompt_id == "lane:new-seed" {
-                if let Some(task_id) = app.new_lane_task_id.take() {
-                    let mut args = serde_json::Map::new();
-                    args.insert("task_id".to_string(), Value::String(task_id));
-                    let seed = value.trim();
-                    if !seed.is_empty() {
-                        args.insert("seed_context".to_string(), Value::String(seed.to_owned()));
-                    }
-                    let id = tx.next_id();
-                    app.rpc_pending.insert(id.clone(), PendingRpc::LaneCreate);
-                    if let Err(error) = send_tool_call(tx, &id, "lane_create", Value::Object(args))
-                    {
-                        app.rpc_pending.remove_slot(PendingRpcSlot::LaneCreate);
-                        app.push_error_report("send error", error.to_string());
-                    }
-                }
-                return Some(true);
-            }
 
             if let Err(error) = send_prompt_response(tx, &prompt_id, Some(value.as_str())) {
                 app.push_error_report("prompt response error", error.to_string());
@@ -747,7 +707,22 @@ pub(crate) fn handle_non_main_key(
 
     match &app.overlays.local_panel {
         Some(LocalPanel::SessionList(_)) => panels::handle_session_list_panel_key(app, key, tx),
-        Some(LocalPanel::LaneList(_)) => panels::handle_lane_list_panel_key(app, key, tx),
+        Some(LocalPanel::WorktreeList(_)) => Some(worktree::handle_list_key(app, key, tx)),
+        Some(LocalPanel::WorktreeNamePrompt(_)) => {
+            if matches!(key, KeyCode::Enter | KeyCode::Esc) {
+                worktree::close_name_prompt(app, key == KeyCode::Enter, tx);
+                Some(true)
+            } else if let Some(LocalPanel::WorktreeNamePrompt(prompt)) =
+                &mut app.overlays.local_panel
+            {
+                Some(
+                    handle_input_edit_key(&mut prompt.input, key, modifiers, false, false)
+                        .unwrap_or(false),
+                )
+            } else {
+                Some(false)
+            }
+        }
         Some(LocalPanel::Context(_)) => panels::handle_context_panel_key(app, key),
         Some(LocalPanel::SkillsList(_)) => panels::handle_skills_list_panel_key(app, key),
         Some(LocalPanel::ThemeList(_)) => panels::handle_theme_list_panel_key(app, key, tx),
@@ -757,8 +732,8 @@ pub(crate) fn handle_non_main_key(
         Some(LocalPanel::ReasoningPicker(_)) => panels::handle_reasoning_picker_key(app, key, tx),
         Some(LocalPanel::UpdatePicker(_)) => panels::handle_update_picker_key(app, key, effects),
         Some(LocalPanel::ShellRulePicker(_)) => panels::handle_shell_rule_picker_key(app, key, tx),
-        Some(LocalPanel::LaneActionPicker(_)) => {
-            panels::handle_lane_action_picker_key(app, key, tx)
+        Some(LocalPanel::WorktreeActionPicker(_)) => {
+            Some(worktree::handle_action_key(app, key, modifiers, tx))
         }
         None => {
             if app.queue_picker_focused() && !modifiers.is_empty() {
@@ -1106,8 +1081,10 @@ mod shell_rule_tests {
 
         for structured in [false, true] {
             capabilities["supports_structured_approval"] = json!(structured);
-            app.rpc_pending
-                .insert("initialize".to_owned(), PendingRpc::Initialize);
+            app.rpc_pending.insert(
+                "initialize".to_owned(),
+                PendingRpc::Initialize { resume_scope: None },
+            );
             sender
                 .send(
                     json!({"jsonrpc":"2.0","id":"initialize","result":{
@@ -1344,8 +1321,10 @@ printf '{"current_version":"1.2.3","channel":"latest","candidate":"1.2.4","saved
                 "update-mode".to_string(),
                 "update-mode".to_string(),
             ]);
-            app.rpc_pending
-                .insert("initialize".into(), PendingRpc::Initialize);
+            app.rpc_pending.insert(
+                "initialize".into(),
+                PendingRpc::Initialize { resume_scope: None },
+            );
             assert!(!startup_confirmations::poll(&mut app));
             app.rpc_pending.remove_slot(PendingRpcSlot::Initialize);
             app.rpc_pending

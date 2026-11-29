@@ -1,6 +1,7 @@
 export type TaskProcessSignal = "SIGTERM" | "SIGKILL";
 
 export type TaskProcessController = {
+	isProcessGroupAlive?: (pgid: number) => Promise<boolean>;
 	isProcessAlive: (pid: number) => Promise<boolean>;
 	terminateProcess: (pid: number, signal: TaskProcessSignal) => Promise<void>;
 	terminateProcessGroup: (
@@ -23,6 +24,9 @@ export const defaultTaskProcessController: TaskProcessController = {
 			}
 			return false;
 		}
+	},
+	async isProcessGroupAlive(pgid) {
+		return this.isProcessAlive(process.platform === "win32" ? pgid : -pgid);
 	},
 	async terminateProcess(pid, signal) {
 		process.kill(pid, signal);

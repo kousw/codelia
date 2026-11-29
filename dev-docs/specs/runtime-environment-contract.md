@@ -732,7 +732,7 @@ Current runtime-owned implementation:
 - run JSONL store
 - resume state store
 - tool output cache
-- task/lane registries
+- task registry and per-worktree state
 
 These are separate concerns:
 
@@ -743,7 +743,8 @@ These are separate concerns:
 | Resume state | resource | compacted/restored model history |
 | Tool output cache | resource | large output refs |
 | Artifacts | resource | files, patches, images, reports |
-| Task registry | resource | background shell/subagent/lane state |
+| Task registry | resource | Background shell and subagent state |
+| Worktree management | resource | Git topology and per-checkout lifecycle state on the runtime host |
 
 Host-controlled questions:
 
@@ -1005,8 +1006,8 @@ Status: partially implemented with coarse environment gates. A dedicated
 1. Introduce a `ToolSurfaceResolver`.
 2. Resolve model-visible builtin/MCP/search/skills/client tools from the
    effective tool service and visibility constraints.
-3. Resolve host/operator RPC tools separately for `tool.call`, lane panels,
-   commands, or app-server control actions.
+3. Resolve host/operator RPC actions separately for `tool.call`, terminal
+   panels, and app-server controls. `worktree.*` uses dedicated operator RPCs.
 4. Make `mcp.start` lazy and environment-gated.
 
 ### Phase 4: Prove no-local-tools authority
@@ -1109,8 +1110,8 @@ bindings, failure behavior, and tests.
 11. Permission remember writes must preserve the current runtime config write
     target behavior in the TUI preset.
 12. Splitting model tools from operator tools must not remove TUI/operator
-    access to control-plane actions such as `tool.call`, shell/task panels, or
-    lane commands.
+    access to control-plane actions such as `tool.call`, shell/task panels, and
+    capability-gated `worktree.*` requests.
 13. `initialize.server_capabilities` for the TUI preset must continue to
     advertise the current shell/task/MCP/skills/context/theme capabilities until
     the TUI is migrated to capability-aware environment selection.

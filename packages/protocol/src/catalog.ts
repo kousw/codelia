@@ -148,6 +148,17 @@ import {
 	UiPromptRequestParamsSchema,
 	UiPromptResultSchema,
 } from "./ui-requests";
+import {
+	WorktreeCreateParamsSchema,
+	WorktreeCreateResultSchema,
+	WorktreeErrorDataSchema,
+	WorktreeListParamsSchema,
+	WorktreeListResultSchema,
+	WorktreePruneParamsSchema,
+	WorktreePruneResultSchema,
+	WorktreeRemoveParamsSchema,
+	WorktreeRemoveResultSchema,
+} from "./worktree";
 
 /** Side that sends the request or notification. */
 export type ProtocolSide = "ui" | "runtime";
@@ -282,6 +293,34 @@ export const protocolMethods = defineMethods({
 		from: "ui",
 		params: SessionListParamsSchema,
 		result: SessionListResultSchema,
+	}),
+	"worktree.list": request({
+		from: "ui",
+		params: WorktreeListParamsSchema,
+		result: WorktreeListResultSchema,
+		capability: "supports_worktree_management",
+		errorData: WorktreeErrorDataSchema,
+	}),
+	"worktree.create": request({
+		from: "ui",
+		params: WorktreeCreateParamsSchema,
+		result: WorktreeCreateResultSchema,
+		capability: "supports_worktree_management",
+		errorData: WorktreeErrorDataSchema,
+	}),
+	"worktree.remove": request({
+		from: "ui",
+		params: WorktreeRemoveParamsSchema,
+		result: WorktreeRemoveResultSchema,
+		capability: "supports_worktree_management",
+		errorData: WorktreeErrorDataSchema,
+	}),
+	"worktree.prune": request({
+		from: "ui",
+		params: WorktreePruneParamsSchema,
+		result: WorktreePruneResultSchema,
+		capability: "supports_worktree_management",
+		errorData: WorktreeErrorDataSchema,
 	}),
 	"session.history": request({
 		from: "ui",

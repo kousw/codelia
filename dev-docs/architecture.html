@@ -488,7 +488,7 @@ footer.doc-foot {
     <p class="point"><b>Takeaway</b>Both the composition root that builds the Agent and the sole arbiter of security boundaries. Built-in tools, permission checks, OS sandboxes, auth, MCP, sessions, and the JSON-RPC server all live here.</p>
     <figure>
       <div class="diagram">
-      <svg viewBox="0 0 980 375" role="img" aria-label="Inside runtime: entrypoints feed rpc handlers, rpc obtains the cached Agent via getAgent and agent-factory, and agent-factory wires models, auth, permissions, sandbox, instructions, and tools. Execution services handle tasks, subagents, lanes, images, and attachments.">
+      <svg viewBox="0 0 980 375" role="img" aria-label="Inside runtime: entrypoints feed rpc handlers, rpc obtains the cached Agent via getAgent and agent-factory, and agent-factory wires models, auth, permissions, sandbox, instructions, and tools. Execution services handle tasks, subagents, worktrees, images, and attachments.">
         <defs>
           <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
           <marker id="a4c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-acc" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -536,7 +536,7 @@ footer.doc-foot {
         <text class="s" x="20" y="288">Execution services</text>
         <rect class="bx" x="20" y="298" width="176" height="56" rx="6"/><text class="t" x="32" y="322">tasks/</text><text class="s" x="32" y="342">Background shells</text>
         <rect class="bx" x="211" y="298" width="176" height="56" rx="6"/><text class="t" x="223" y="322">subagents/</text><text class="s" x="223" y="342">Child agents (depth 1)</text>
-        <rect class="bx" x="402" y="298" width="176" height="56" rx="6"/><text class="t" x="414" y="322">lanes/</text><text class="s" x="414" y="342">worktree + tmux/zellij</text>
+        <rect class="bx" x="402" y="298" width="176" height="56" rx="6"/><text class="t" x="414" y="322">worktree/</text><text class="s" x="414" y="342">Git checkout lifecycle</text>
         <rect class="bx" x="593" y="298" width="176" height="56" rx="6"/><text class="t" x="605" y="322">image-generation/</text><text class="s" x="605" y="342">Images · decisions/</text>
         <rect class="bx" x="784" y="298" width="181" height="56" rx="6"/><text class="t" x="796" y="322">attachments/</text><text class="s" x="796" y="342">Upload &amp; ownership</text>
       </svg>

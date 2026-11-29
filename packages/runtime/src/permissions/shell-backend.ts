@@ -10,6 +10,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import type { StoragePaths } from "@codelia/core";
 import type { SandboxMode } from "@codelia/shared-types";
 import { resolveStoragePaths } from "@codelia/storage";
 import { resolveConfigPath } from "../config";
@@ -19,6 +20,7 @@ import {
 	fixedFileMutation,
 } from "../sandbox/file-mutation-helper";
 import { isWithin } from "../utils/paths";
+import { isManagedWorktreePath } from "../worktree/identity";
 import {
 	type GitObjectDirectory,
 	gitMetadataPaths,
@@ -41,7 +43,7 @@ import {
 	resolveMxcLauncher,
 } from "./mxc-launcher";
 import { findProtectedAliases, hasReadOnlyAliases } from "./protected-aliases";
-import { resourceContainsPath } from "./resource-paths";
+import { resolveReservedTarget, resourceContainsPath } from "./resource-paths";
 import { type ShellInvocation, shellInvocationArgs } from "./shell-analysis";
 import { shellPathForLaunch } from "./shell-path";
 import { resolveSystemBash } from "./system-bash";
@@ -238,12 +240,16 @@ export const canonicalPolicyPaths = (
 ): readonly string[] =>
 	Object.freeze([
 		...new Set(
-			paths.flatMap((entry) => [path.resolve(entry), resolvePolicyPath(entry)]),
+			paths.flatMap((entry) => [
+				path.resolve(entry),
+				resolveReservedTarget(path.resolve(entry)),
+			]),
 		),
 	]);
 
-export const runtimeReadOnlyPaths = (): readonly string[] => {
-	const storage = resolveStoragePaths();
+export const runtimeReadOnlyPaths = (
+	storage = resolveStoragePaths(),
+): readonly string[] => {
 	return canonicalPolicyPaths([
 		storage.root,
 		storage.configDir,
@@ -252,10 +258,12 @@ export const runtimeReadOnlyPaths = (): readonly string[] => {
 	]);
 };
 
-const runtimeProtectedCredentialPaths = (): readonly string[] => {
-	const storage = resolveStoragePaths();
+export const runtimeProtectedCredentialPaths = (
+	storage = resolveStoragePaths(),
+	{ prepare = true }: { prepare?: boolean } = {},
+): readonly string[] => {
 	const targets: string[] = [];
-	if (process.platform === "linux") {
+	if (process.platform === "linux" && prepare) {
 		try {
 			mkdirSync(storage.credentialsDir, { recursive: true, mode: 0o700 });
 			targets.push(storage.credentialsDir);
@@ -279,8 +287,9 @@ const runtimeProtectedCredentialPaths = (): readonly string[] => {
 	return canonicalPolicyPaths(targets);
 };
 
-const runtimeAuthorityAliasPaths = (): readonly string[] => {
-	const storage = resolveStoragePaths();
+export const runtimeAuthorityAliasPaths = (
+	storage = resolveStoragePaths(),
+): readonly string[] => {
 	const databasePaths = [
 		path.join(storage.configDir, ".projects-policy-lock.sqlite"),
 		path.join(storage.sessionsDir, "state.db"),
@@ -289,6 +298,7 @@ const runtimeAuthorityAliasPaths = (): readonly string[] => {
 		resolveConfigPath(),
 		storage.configFile,
 		storage.projectsFile,
+		path.join(storage.root, "worktree-state"),
 		...[
 			"launch-approvals",
 			"auto-review.json",
@@ -310,6 +320,7 @@ export const workspacePathProtection = (
 	homeScope: {
 		writeRoots?: readonly string[];
 		recheckHomeLinksOnWrite?: true;
+		storage?: StoragePaths;
 		/** Replace whole-directory Git protection with the Git write scope. */
 		gitWrites?: true;
 	} = {},
@@ -343,18 +354,37 @@ export const workspacePathProtection = (
 				...gitScope.readOnlyPaths,
 			]
 		: metadata.readOnlyPaths;
+	const storage = homeScope.storage ?? resolveStoragePaths();
 	const protectedPaths = canonicalPolicyPaths([
 		...extraProtectedPaths,
-		...runtimeProtectedCredentialPaths(),
+		...runtimeProtectedCredentialPaths(storage),
 	]);
 	const projectConfig = workspaceConfigProtection(root);
 	const hostReadOnlyPaths = canonicalPolicyPaths(extraReadOnlyPaths);
-	const runtimeRoots = runtimeReadOnlyPaths();
-	const runtimeAuthority = runtimeAuthorityAliasPaths();
+	const runtimeRoots = runtimeReadOnlyPaths(storage);
+	const runtimeAuthority = runtimeAuthorityAliasPaths(storage);
+	const worktreesDir = resolvePolicyPath(storage.worktreesDir);
+	const canonicalRoot = resolvePolicyPath(root);
+	const parts = path.relative(worktreesDir, canonicalRoot).split(path.sep);
+	const checkout = path.join(worktreesDir, ...parts.slice(0, 2));
+	const managed =
+		isWithin(worktreesDir, canonicalRoot) &&
+		parts.length >= 2 &&
+		isManagedWorktreePath(checkout, storage.worktreesDir);
+	const writeRoots =
+		homeScope.writeRoots ?? (sandboxMode === "readonly" ? [] : [root]);
+	const protectsWorktrees = writeRoots.some((writeRoot) => {
+		const target = resolvePolicyPath(writeRoot);
+		return (
+			(isWithin(target, worktreesDir) || isWithin(worktreesDir, target)) &&
+			(!managed || !isWithin(checkout, target))
+		);
+	});
 	const protectedHome = homeDotDirectory(
 		homeScope.writeRoots ?? (sandboxMode === "readonly" ? [] : [root]),
 	);
 	const additionalReadOnlyPaths = [
+		...(protectsWorktrees ? canonicalPolicyPaths([storage.worktreesDir]) : []),
 		...(protectedHome && !homeScope.recheckHomeLinksOnWrite
 			? homeDotLinkTargets(protectedHome)
 			: []),

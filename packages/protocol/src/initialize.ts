@@ -27,6 +27,7 @@ export const InitializeLocalHostSchema = z
 	.object({
 		auto_review: AutoReviewStateSchema.optional(),
 		auto_review_confined_launch_enabled: z.boolean().optional(),
+		auto_review_confined_launch_inherited: z.boolean().optional(),
 		auto_review_confined_launch_issue:
 			AutoReviewConfinedLaunchIssueSchema.optional(),
 		auto_review_issue: AutoReviewIssueSchema.optional(),

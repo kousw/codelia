@@ -175,6 +175,12 @@ export const isValidUpdateChannel = (value: string): boolean =>
 export const parseUpdateMode = (value: unknown): UpdateMode | undefined =>
 	value === "auto" || value === "notify" || value === "off" ? value : undefined;
 
+export type WorktreeConfig = {
+	include_files?: string[];
+	use_worktreeinclude?: boolean;
+	setup_command?: string;
+};
+
 export type CodeliaConfig = {
 	providers?: Record<string, ResponsesProviderConfig>;
 	image_generation?: ImageGenerationConfig;
@@ -191,6 +197,7 @@ export type CodeliaConfig = {
 	search?: SearchConfig;
 	tui?: TuiConfig;
 	update?: UpdateConfig;
+	worktree?: WorktreeConfig;
 };
 
 export type ConfigWriteScope = "global" | "project";
@@ -215,6 +222,7 @@ export const CONFIG_GROUP_DEFAULT_WRITE_SCOPE: Record<
 	image_generation: "global",
 	tui: "global",
 	update: "global",
+	worktree: "global",
 };
 
 export const CONFIG_VERSION = 1;
@@ -757,6 +765,45 @@ const parseUpdateConfig = (
 	return Object.keys(result).length > 0 ? result : undefined;
 };
 
+function parseWorktreeConfig(value: unknown, source: string): WorktreeConfig {
+	if (!isRecord(value))
+		throw new Error(`${source}: worktree must be an object`);
+	const { include_files, use_worktreeinclude, setup_command } = value;
+	const config: WorktreeConfig = {};
+	if (include_files !== undefined) {
+		if (
+			!Array.isArray(include_files) ||
+			include_files.some(
+				(entry) =>
+					typeof entry !== "string" || !entry.trim() || /[\r\n\0]/.test(entry),
+			)
+		)
+			throw new Error(
+				`${source}: worktree.include_files must contain nonempty single-line patterns`,
+			);
+		config.include_files = include_files;
+	}
+	if (use_worktreeinclude !== undefined) {
+		if (typeof use_worktreeinclude !== "boolean")
+			throw new Error(
+				`${source}: worktree.use_worktreeinclude must be boolean`,
+			);
+		config.use_worktreeinclude = use_worktreeinclude;
+	}
+	if (setup_command !== undefined) {
+		if (
+			typeof setup_command !== "string" ||
+			!setup_command.trim() ||
+			setup_command.includes("\0")
+		)
+			throw new Error(
+				`${source}: worktree.setup_command must be a nonempty command`,
+			);
+		config.setup_command = setup_command;
+	}
+	return config;
+}
+
 export const parseConfig = (
 	value: unknown,
 	sourceLabel: string,
@@ -826,6 +873,8 @@ export const parseConfig = (
 		result.tui = tui;
 	}
 	if (update) result.update = update;
+	if (value.worktree !== undefined)
+		result.worktree = parseWorktreeConfig(value.worktree, sourceLabel);
 	return result;
 };
 
@@ -844,6 +893,7 @@ type ConfigLayer = {
 	search?: SearchConfig;
 	tui?: TuiConfig;
 	update?: UpdateConfig;
+	worktree?: WorktreeConfig;
 };
 
 export class ConfigRegistry {
@@ -1004,6 +1054,11 @@ export class ConfigRegistry {
 			if (layer?.update) {
 				merged.update = { ...(merged.update ?? {}), ...layer.update };
 			}
+			if (layer?.worktree)
+				merged.worktree = {
+					...merged.worktree,
+					...structuredClone(layer.worktree),
+				};
 		}
 		return merged;
 	}

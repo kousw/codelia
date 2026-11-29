@@ -354,6 +354,7 @@ export const AutoReviewStatusSchema = z
 		mode: z.enum(["follow", "pin"]).optional(),
 		/** Confined parent shell delegation, independent of reviewer state. */
 		confined_launch_enabled: z.boolean().optional(),
+		confined_launch_inherited: z.boolean().optional(),
 		confined_launch_issue: AutoReviewConfinedLaunchIssueSchema.optional(),
 		state: AutoReviewStateSchema,
 		provider: z.string().optional(),

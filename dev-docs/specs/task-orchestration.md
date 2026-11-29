@@ -1,7 +1,7 @@
 # Task Orchestration Spec (background tasks + subagents)
 
-Status: `Mixed` — task/shell substrate and fresh shared-workspace subagents implemented;
-worktree execution and aggregate-budget enforcement remain planned (2026-09-05)
+Status: `Mixed`. The task/shell substrate and fresh subagents in live workspaces
+or dedicated worktrees are implemented. Aggregate-budget enforcement is planned.
 
 This spec defines a unified orchestration model for runtime-managed long-running shell work and delegated child-agent execution while keeping the main Codelia session usable.
 
@@ -20,8 +20,8 @@ Background and delegated work is split across current and proposed surfaces:
 
 - Bang shell background execution is implemented on the shared task model
   (`shell.*` compatibility RPCs over `TaskManager`).
-- Lane execution already supports autonomous multi-task work with worktree-based workspace separation.
-- Fresh shared-workspace subagents run as bounded, runtime-owned child tasks.
+- Fresh subagents run as bounded, runtime-owned child tasks in a shared workspace
+  or a dedicated Git worktree.
 
 The missing piece is a single orchestration model that answers:
 
@@ -35,7 +35,7 @@ Persistent services that must survive runtime exit are intentionally out of scop
 
 This spec proposes a common substrate and public terminology that shell background execution and subagent execution can share.
 
-### 0.1 Implementation status (2026-09-05)
+### 0.1 Implementation status
 
 | Area | Status | Current evidence / gap |
 | --- | --- | --- |
@@ -52,7 +52,8 @@ This spec proposes a common substrate and public terminology that shell backgrou
 | structured terminal reason | Implemented | `normal`, `max_steps`, `timeout`, `cancelled`, `startup_error`, `execution_error` persist with bounded summary/cache references |
 | lineage and limits | Implemented MVP | retained task records carry tree/node/session/depth/spawn index; serialized admission enforces active capacity and per-child steps/optional deadline; lifetime spawns are not capped |
 | usage accounting | Partial | cumulative child usage is saved at completed steps/final result; task records retain usage across turns; root+child ledger, token/cost enforcement, renewal, and cross-runtime atomic admission remain follow-ups |
-| worktree / recursive / resume / fork | Not implemented | rejected at spawn; delegated child sessions cannot be resumed as unrestricted root sessions |
+| worktree subagents | Implemented | explicit `workspace_mode: "worktree"` with a registered lease and structured worktree result |
+| recursive / resume / fork | Not implemented | rejected at spawn; delegated child sessions cannot be resumed as unrestricted root sessions |
 
 Implementation boundaries:
 
@@ -159,7 +160,7 @@ Examples:
 - Session ownership rules for parent and child execution.
 - Concurrency rules for multiple running tasks.
 - Cleanup/shutdown behavior so owned child processes do not linger.
-- Shared live-workspace delegation with read-write/read-only caps; optional worktree separation is planned.
+- Shared live-workspace and dedicated worktree delegation with read-write/read-only caps.
 - A runtime-wide capacity gate and finite per-child execution budgets.
 - Host-aware child-runtime bootstrap and capability negotiation.
 
@@ -185,7 +186,8 @@ Codelia Runtime
       -> TaskRegistryStore
       -> ShellTaskExecutor
       -> SubagentTaskExecutor
-      -> WorktreeManager (planned follow-up for workspace_mode=worktree)
+  -> AgentTreeCoordinator
+      -> WorktreeService (workspace_mode=worktree)
 ```
 
 Key rules:
@@ -263,17 +265,14 @@ classDiagram
     +start(task) TaskExecutionHandle
   }
 
-  class WorktreeManager {
-    <<planned>>
-  }
-
   Runtime --> TaskManager : owns
+  Runtime --> AgentTreeCoordinator : owns
   TaskManager --> TaskRegistryStore : persists via
   TaskRegistryStore --> TaskRecord : stores
   TaskManager --> TaskExecutionHandle : tracks active
   TaskManager ..> ShellTaskExecutor : delegates shell tasks
   TaskManager ..> SubagentTaskExecutor : delegates subagent tasks
-  TaskManager ..> WorktreeManager : future worktree mode
+  AgentTreeCoordinator ..> WorktreeService : provisions worktree lease
 ```
 
 ### 3.2 Sequence diagram: spawn -> wait -> complete
@@ -491,26 +490,29 @@ prevents normal file-edit collisions; it does not by itself confine processes,
 network access, credentials, or filesystem paths.
 
 ```ts
-type WorkspaceLease = {
-  lease_id: string;
+type ChildWorkspaceBinding = Readonly<{
+  taskId: string;
   mode: "live_workspace" | "worktree";
-  root: string;
-  access: "read-only" | "read-write";
-  owner_task_id: string;
-  cleanup: "release" | "preserve_changes";
-};
+  canonicalRoot: string;
+  rootIdentity: string;
+}>;
 ```
 
-Rules:
-
-- Current subagents use `live_workspace + read-write` by default, or explicit read-only.
-- Worktree leases are a planned optional isolation mode.
-- Worktree creation, registration, or containment failure rejects the spawn;
-  it never falls back to shared-workspace write access.
-- The lease owner decides cleanup/preservation after terminal state. A child
-  cannot delete or transfer its own lease.
-- Future OS/container sandbox selection composes with the workspace lease; it
-  does not replace it.
+- Subagents default to `live_workspace` with read-write access. Either workspace
+  mode can request read-only access.
+- A runtime authorized to manage local worktrees reserves the task name and
+  capacity before provisioning. The parent must start at the primary checkout
+  or a verified managed worktree root. A checkout subdirectory returns
+  `subagent_worktree_requires_checkout_root`. The child starts from the parent's
+  `HEAD`. Cancellation before admission rolls back provisioning.
+- The parent binds every child file and shell request to the launch lease.
+  Worktree requests recheck session and task ownership, directory identity and
+  live Git linkage. The parent, primary and child checkout policies contribute
+  their protected paths and deny rules.
+- Confined shells allow ordinary OS-account reads subject to protected paths.
+  Workspace writes stay inside the child checkout. Shared Git metadata remains
+  read-only, so `git add`, `commit` and `stash` are unavailable to confined
+  children. Capacity stays reserved through executor exit and checkout cleanup.
 
 ### 3.9 Child lifecycle, transcript, and result boundary
 
@@ -576,16 +578,15 @@ Tasks declare one workspace mode.
 
 #### `worktree`
 
-- Uses a dedicated git worktree.
-- Intended for stronger workspace separation and conflict avoidance.
-- Optional stronger separation; planned follow-up after shared-workspace collaboration.
+- Uses a dedicated Git checkout with the lease and permission rules in §3.8.
+- Separates ordinary workspace file changes. Branch refs remain shared.
 
 ### 4.3 Recommended defaults
 
 - `shell`: default to `live_workspace`.
 - `subagent`: default to `live_workspace` + `workspace_access="read-write"`.
 - Explicit `workspace_access="read-only"` supports investigation-only delegation.
-- Explicit worktree mode remains unavailable and rejects at spawn.
+- Request `workspace_mode: "worktree"` to give a child a separate checkout.
 
 Subagents support investigation and implementation. Shared-workspace
 coordination serializes structured child edit/write hash checks and updates in
@@ -803,7 +804,7 @@ Policy:
 
 - Expose active tasks clearly in UI/logs.
 - Treat both human and automated concurrent mutation in the live workspace as best-effort collaboration.
-- Recommend `worktree` mode in future phases when stronger separation is needed.
+- Recommend `worktree` mode when tasks need separate checkouts.
 
 ### 6.5 Subagent capacity and budgets
 
@@ -1066,6 +1067,10 @@ Detach/wait wire requirement:
   stderr_cache_id?: string;
   child_session_id?: string;
   worktree_path?: string;
+  branch?: string | null;
+  base_sha?: string;
+  head_sha?: string | null;
+  has_changes?: boolean;
   artifacts?: Array<{
     type: "file" | "patch" | "json";
     path?: string;
@@ -1294,35 +1299,31 @@ executors must use the prepared path rather than copying shell startup.
   failure must not skip process cleanup.
 - If parent runtime exits, normal shutdown policy applies (`cancel_on_owner_exit`).
 
-### 9.3 Worktree-backed subagent execution (planned follow-up)
+### 9.3 Worktree-backed subagent execution (implemented)
 
-When `workspace_mode=worktree`:
+Explicit worktree spawns follow the lease rules in §3.8. Worktree results include
+`worktree_path`, `branch`, `base_sha`, `head_sha`, and `has_changes`.
+`branch` records the provisioned branch. The protocol reserves `branch: null`
+for future detached subagent checkouts.
 
-- create a dedicated worktree before launching the child runtime
-- associate `worktree_path` and branch metadata with the task record
-- do not auto-merge into the parent workspace
+On completion, cancellation or timeout, the runtime records HEAD and checks for
+working-tree and branch changes before cleanup can remove the checkout. Shutdown waits for finalization after the
+executor stops. Startup and on-demand orphan recovery also finalize worktrees
+owned by dead runtimes and clear their PID. Cleanup removes clean checkouts
+without force and preserves dirty or committed checkouts. An unreadable HEAD
+produces `head_sha: null` and preserves the checkout.
 
-This is not part of MVP. Human attach/promotion to lane is a separate concern.
-Until this phase is complete, explicit `workspace_mode="worktree"` rejects.
-The default live-workspace mode supports writes independently of this phase.
+The parent can inspect changes with `git -C <worktree_path> diff` and use
+`/worktree` or `codelia worktree remove` to clean up after integrating them.
 
 ---
 
-## 10. Relationship with lane
+## 10. Relationship with operator worktree management
 
-Lane and task orchestration solve adjacent but different problems.
-
-- `task_*`: agent-facing delegated execution and background tracking
-- `lane_*`: operator-facing autonomous lane/worktree management
-
-Shared components are encouraged:
-
-- worktree creation/removal helpers
-- registry persistence patterns
-- cleanup/GC patterns
-- handoff/checkpoint metadata
-
-But `lane` should not be the MVP implementation mechanism for `subagent` tasks because it is optimized for human-attach flows rather than structured parent-child result handling.
+Subagent tasks and the operator-facing `worktree.*` RPCs share
+[`WorktreeService`](./worktree.md). Task orchestration owns child capacity,
+permissions, cancellation, and result handling. Operators manage checkouts
+through `codelia worktree` or `/worktree`.
 
 ---
 
@@ -1331,7 +1332,7 @@ But `lane` should not be the MVP implementation mechanism for `subagent` tasks b
 - Naming: use `task` everywhere as the primary orchestration noun.
 - Foreground detach model: all long-running execution is task-backed; foreground is attached wait over a task.
 - Public MVP surface: `task_*` is the main orchestration API. `shell.*` remains only as TUI/bang compatibility aliases.
-- Workspace mode: `live_workspace` is the MVP default and is explicitly best-effort. `worktree` is a planned follow-up, not part of MVP.
+- Workspace mode: `live_workspace` is the default with best-effort edit coordination. Explicit `worktree` mode provisions a separate checkout.
 - Subagent permission: use spawn-time delegated permission envelopes.
 - Session policy: Phase 3 accepts explicit `fresh` mode only; `resume` and `fork`
   are future modes that preserve lineage, policy, and budget ancestry.
@@ -1400,16 +1401,14 @@ But `lane` should not be the MVP implementation mechanism for `subagent` tasks b
 - typed terminal reasons across core, protocol, executor, and storage; preserve
   partial output at step/deadline limits without reporting normal completion
 
-### Phase 4: Worktree-backed tasks (planned follow-up)
+### Phase 4: Worktree-backed subagents (implemented)
 
 - `workspace_mode="worktree"`
-- shared worktree helper extraction
-- result metadata includes worktree/branch info
-- enable optional isolated writable subagents after these gates pass
+- shared `WorktreeService` and a registered workspace lease
+- structured worktree and branch result metadata
 
-### Phase 5: Optional lane promotion / richer artifacts
+### Phase 5: Richer artifacts (planned)
 
-- explicit handoff from task to lane when human attach is desired
 - artifact manifests, patch refs, checkpoint metadata
 
 ---
@@ -1540,7 +1539,7 @@ But `lane` should not be the MVP implementation mechanism for `subagent` tasks b
 ## 15. Related docs
 
 - `dev-docs/specs/shell-background-execution.md`
-- `dev-docs/specs/lane-multiplexer.md`
+- [Worktree management](./worktree.md)
 - `dev-docs/specs/tui-bang-shell-mode.md`
 - `dev-docs/specs/ui-protocol.md`
 - `dev-docs/specs/backlog.md` (`B-030`, `B-035`)

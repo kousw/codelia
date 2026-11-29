@@ -6,6 +6,7 @@ pub(crate) mod panels;
 pub(crate) mod runtime_response;
 pub(crate) mod shell_rules;
 pub(crate) mod theme;
+pub(crate) mod worktree;
 
 use crate::app::effect::Effect;
 use crate::app::runtime::RuntimeTx;

@@ -31,6 +31,7 @@ In the TUI:
 
 ```text
 /session list
+/session list --repo
 /session list --all
 /session pin
 /session unpin
@@ -39,7 +40,10 @@ In the TUI:
 ```
 
 Lifecycle commands default to the current session; append a full session ID to target
-another session. `list --all` includes archived sessions and other workspaces.
+another session. `/session list` starts with the current worktree.
+`/session list --repo` and `codelia --resume --repo` start with repository
+worktrees. `/session list --all` includes archived sessions and other workspaces.
+Press `A` to cycle those scopes when the runtime supports repository listing.
 Resuming unarchives a session. Archive of the current active run is rejected.
 
 From a terminal:

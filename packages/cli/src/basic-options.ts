@@ -5,12 +5,16 @@ export const TOP_LEVEL_HELP_TEXT = [
 	"  -h, --help       Show this help",
 	"  -V, -v, --version  Show codelia version",
 	"  -p, --prompt <text>  Run one headless prompt and exit",
+	"  -w, --worktree [name]  Launch the TUI in a managed Git worktree",
+	"  --detach  Create a worktree with a detached HEAD",
+	"  --base <ref>  Create a worktree from this Git ref (default: HEAD)",
 	"",
 	"Commands:",
 	"  auth authorize-keychain  Restore access to saved credentials after a macOS Keychain timeout or denial",
 	"  mcp ...          Manage MCP servers and auth",
 	"  session ...      List, pin, archive, or clean up session run logs",
 	"  update [--check] Check for a newer release and install it",
+	"  worktree list | remove [<name|path>] [--force] | prune",
 	"",
 	"Runtime options:",
 	"  --sandbox-mode <readonly|workspace-write|full-access>",
@@ -39,20 +43,34 @@ const isVersionFlag = (value: string): boolean =>
 	value === "--version" ||
 	value === "version";
 
-const hasPromptFlag = (args: string[]): boolean => {
+export const TUI_VALUE_FLAGS: ReadonlySet<string> = new Set([
+	"--initial-message",
+	"--initial-user-message",
+	"--tui-mode",
+	"--color-scheme",
+	"--image-protocol",
+	"--sandbox-mode",
+]);
+
+const findPromptFlag = (args: readonly string[]): number => {
 	for (let i = 0; i < args.length; i += 1) {
 		const current = args[i];
-		if (current === "--") {
-			break;
+		if (current === "--") break;
+		if (
+			TUI_VALUE_FLAGS.has(current) ||
+			current === "--internal-launch-context"
+		) {
+			i++;
+			continue;
 		}
-		if (current === "-p" || current === "--prompt") {
-			return true;
-		}
-		if (current.startsWith("--prompt=")) {
-			return true;
-		}
+		if (
+			current === "-p" ||
+			current === "--prompt" ||
+			current.startsWith("--prompt=")
+		)
+			return i;
 	}
-	return false;
+	return -1;
 };
 
 export type TopLevelAction =
@@ -62,6 +80,7 @@ export type TopLevelAction =
 	| "mcp"
 	| "session"
 	| "update"
+	| "worktree"
 	| "prompt"
 	| "tui";
 
@@ -69,6 +88,7 @@ export const resolveTopLevelAction = (args: string[]): TopLevelAction => {
 	if (args[0] === "auth") return "auth";
 	if (args[0] === "session") return "session";
 	if (args[0] === "update") return "update";
+	if (args[0] === "worktree") return "worktree";
 	if (args[0] === "mcp") {
 		return "mcp";
 	}
@@ -78,25 +98,19 @@ export const resolveTopLevelAction = (args: string[]): TopLevelAction => {
 	if (args.length === 1 && isVersionFlag(args[0])) {
 		return "version";
 	}
-	if (hasPromptFlag(args)) {
+	if (findPromptFlag(args) !== -1) {
 		return "prompt";
 	}
 	return "tui";
 };
 
 export const resolvePromptText = (args: string[]): string | undefined => {
-	for (let i = 0; i < args.length; i += 1) {
-		const current = args[i];
-		if (current === "-p" || current === "--prompt") {
-			const next = args[i + 1];
-			if (!next) return undefined;
-			return next;
-		}
-		if (current.startsWith("--prompt=")) {
-			return current.slice("--prompt=".length);
-		}
-	}
-	return undefined;
+	const index = findPromptFlag(args);
+	if (index === -1) return undefined;
+	const flag = args[index];
+	return flag.startsWith("--prompt=")
+		? flag.slice("--prompt=".length)
+		: args[index + 1] || undefined;
 };
 
 export const resolvePromptOptionValue = (

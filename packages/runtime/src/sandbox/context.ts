@@ -177,7 +177,9 @@ export class SandboxContext {
 		options: {
 			approvalMode?: ApprovalMode;
 			sandboxMode?: SandboxMode;
+			sessionId?: string;
 			protectResources?: boolean;
+			requireExistingRoot?: boolean;
 			extraProtectedPaths?: readonly string[];
 			extraReadOnlyPaths?: readonly string[];
 			mutations?:
@@ -185,9 +187,9 @@ export class SandboxContext {
 				| ((root: string) => Promise<DirectoryMutationBroker | undefined>);
 		} = {},
 	): Promise<SandboxContext> {
-		const sessionId = crypto.randomUUID().slice(0, 8);
+		const sessionId = options.sessionId ?? crypto.randomUUID().slice(0, 8);
 		const root = rootDir ? path.resolve(rootDir) : process.cwd();
-		if (options.sandboxMode !== "readonly")
+		if (options.sandboxMode !== "readonly" && !options.requireExistingRoot)
 			await fs.mkdir(root, { recursive: true });
 		const directory = options.protectResources ? await fs.realpath(root) : root;
 		return new SandboxContext({
@@ -540,10 +542,10 @@ export class SandboxContext {
 }
 
 export const createSandboxKey = (
-	ctx: SandboxContext,
+	ctx: SandboxContext | (() => Promise<SandboxContext>),
 ): DependencyKey<SandboxContext> => ({
 	id: "sandbox-context",
-	create: () => ctx,
+	create: typeof ctx === "function" ? ctx : () => ctx,
 });
 
 export const getSandboxContext = async (

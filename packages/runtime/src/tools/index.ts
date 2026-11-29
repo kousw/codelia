@@ -7,13 +7,6 @@ import { createAgentsResolveTool } from "./agents-resolve";
 import { createApplyPatchTool } from "./apply-patch";
 import { createDoneTool } from "./done";
 import { createEditTool } from "./edit";
-import {
-	createLaneCloseTool,
-	createLaneCreateTool,
-	createLaneGcTool,
-	createLaneListTool,
-	createLaneStatusTool,
-} from "./lane";
 import { createReadTool } from "./read";
 import { createReadLineTool } from "./read-line";
 import { createSearchTool, type SearchToolOptions } from "./search";
@@ -125,10 +118,5 @@ export const createTools = (
 	createTodoAppendTool(sandboxKey, options.todoSessionContextKey),
 	createTodoPatchTool(sandboxKey, options.todoSessionContextKey),
 	createTodoClearTool(sandboxKey, options.todoSessionContextKey),
-	createLaneCreateTool(sandboxKey),
-	createLaneListTool(sandboxKey),
-	createLaneStatusTool(sandboxKey),
-	createLaneCloseTool(sandboxKey),
-	createLaneGcTool(sandboxKey),
 	createDoneTool(),
 ];

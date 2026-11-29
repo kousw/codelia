@@ -98,7 +98,10 @@ const findRootByMarkers = async (
 	while (true) {
 		for (const marker of markers) {
 			const markerPath = path.join(current, marker);
-			if (reader?.allows(markerPath) !== false && (await exists(markerPath))) {
+			if (
+				(await reader?.allows(markerPath)) !== false &&
+				(await exists(markerPath))
+			) {
 				return current;
 			}
 		}
@@ -231,7 +234,7 @@ export class SkillsResolver {
 	private async collectSkillFilesInTree(baseDir: string): Promise<string[]> {
 		const collected: string[] = [];
 		const walk = async (dirPath: string): Promise<void> => {
-			if (this.reader?.allows(dirPath) === false) return;
+			if ((await this.reader?.allows(dirPath)) === false) return;
 			let entries: Dirent<string>[];
 			try {
 				entries = await fs.readdir(dirPath, {
@@ -250,7 +253,7 @@ export class SkillsResolver {
 				if (
 					entry.isFile() &&
 					entry.name === "SKILL.md" &&
-					this.reader?.allows(entryPath) !== false
+					(await this.reader?.allows(entryPath)) !== false
 				) {
 					collected.push(entryPath);
 				}
@@ -277,7 +280,7 @@ export class SkillsResolver {
 		scope: "repo" | "user",
 	): Promise<{ metadata?: SkillMetadata; error?: SkillLoadError }> {
 		const normalized = await tryResolvePath(rawPath);
-		if (this.reader?.allows(normalized.canonical) === false) return {};
+		if ((await this.reader?.allows(normalized.canonical)) === false) return {};
 		let stat: Awaited<ReturnType<typeof fs.stat>>;
 		try {
 			stat = await fs.stat(normalized.canonical);
@@ -303,7 +306,8 @@ export class SkillsResolver {
 				? await this.reader.readText(normalized.canonical)
 				: await fs.readFile(normalized.canonical, "utf8");
 		} catch (error) {
-			if (this.reader?.allows(normalized.canonical) === false) return {};
+			if ((await this.reader?.allows(normalized.canonical)) === false)
+				return {};
 			return {
 				error: {
 					path: normalized.canonical,
@@ -372,7 +376,7 @@ export class SkillsResolver {
 			files.push({ path: entry, scope: "repo" });
 		}
 		if (
-			this.reader?.allows(this.userSkillsDir) !== false &&
+			(await this.reader?.allows(this.userSkillsDir)) !== false &&
 			(await exists(this.userSkillsDir))
 		) {
 			for (const entry of await this.collectSkillFilesInTree(
@@ -571,7 +575,7 @@ export class SkillsResolver {
 		let truncated = false;
 
 		const walk = async (dirPath: string): Promise<void> => {
-			if (truncated || this.reader?.allows(dirPath) === false) return;
+			if (truncated || (await this.reader?.allows(dirPath)) === false) return;
 			let entries: Dirent<string>[];
 			try {
 				entries = await fs.readdir(dirPath, {
@@ -602,7 +606,7 @@ export class SkillsResolver {
 				}
 				if (
 					!isWithin(rootReal, realPath) ||
-					this.reader?.allows(realPath) === false
+					(await this.reader?.allows(realPath)) === false
 				) {
 					continue;
 				}
@@ -692,7 +696,7 @@ export class SkillsResolver {
 
 		if (allowsSkill?.(selected.name) === false)
 			return { ok: false, message: "Skill is blocked by a permission rule" };
-		if (this.reader?.allows(selected.path) === false)
+		if ((await this.reader?.allows(selected.path)) === false)
 			return {
 				ok: false,
 				message: "Skill is protected by the resource policy",

@@ -38,6 +38,8 @@ pub(crate) struct LaunchContext {
     pub(crate) update_control: Option<UpdateControl>,
     #[serde(default)]
     pub(crate) startup_confirmations: Vec<String>,
+    #[serde(default)]
+    pub(crate) startup_notices: Vec<String>,
 }
 
 /// Uses the first occurrence in a flag position (skipping flag values and
@@ -103,7 +105,7 @@ mod tests {
     fn parses_first_context_and_ignores_unknown_fields() {
         let context = parse_launch_context_from_args([
             "--debug",
-            r#"--internal-launch-context={"cli_version":"1.2.3","runtime":{"command":"/n","args":["/r.cjs"]},"update_notice_file":"/tmp/n.json","update_control":{"node":"/n","entry":"/e"},"startup_confirmations":["update-mode"],"future":1}"#,
+            r#"--internal-launch-context={"cli_version":"1.2.3","runtime":{"command":"/n","args":["/r.cjs"]},"update_notice_file":"/tmp/n.json","update_control":{"node":"/n","entry":"/e"},"startup_confirmations":["update-mode"],"startup_notices":["Skipped worktree include secrets/a (protected_path)."],"future":1}"#,
             r#"--internal-launch-context={"cli_version":"9.9.9"}"#,
         ])
         .expect("valid context");
@@ -124,6 +126,10 @@ mod tests {
             })
         );
         assert_eq!(context.startup_confirmations, vec!["update-mode"]);
+        assert_eq!(
+            context.startup_notices,
+            vec!["Skipped worktree include secrets/a (protected_path)."]
+        );
     }
 
     #[test]

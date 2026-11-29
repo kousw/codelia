@@ -144,6 +144,22 @@ There are no extra authentication probes or model-catalog requests before spawn.
 Authentication and API errors are returned through the task, without automatic
 model substitution. Child selection leaves the parent model unchanged.
 
+### `worktree`
+
+Use `worktree.include_files` for patterns matching gitignored local files to
+copy from the primary checkout. Set `worktree.use_worktreeinclude` to `true`
+to also read patterns from the primary checkout's `.worktreeinclude`. These
+options require verified user-global config. Copying skips protected files,
+symlinks, and Codelia credential and authority paths.
+
+`worktree.setup_command` configures a shell command to offer after interactive
+worktree creation. A project value takes precedence over a global one. Codelia
+shows the command, its source, the base commit, and the new checkout path
+before asking for approval. Setup runs confined by default. An eligible
+runtime can offer explicit host execution. `/permissions trust` applies to
+tool rules, and setup requires its own approval.
+[Worktree commands](./cli.md#worktree-commands)
+
 ### `experimental`
 
 Current supported key:

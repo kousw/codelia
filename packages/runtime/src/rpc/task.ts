@@ -28,7 +28,7 @@ import { assertReceiptScopeCurrent } from "../permissions/request-receipts";
 import { authorizeRuntimeShell } from "../permissions/runtime-approval";
 import type { RuntimeState } from "../runtime-state";
 import type { AgentTreeCoordinator } from "../subagents/coordinator";
-import { subagentTaskInfo } from "../subagents/projection";
+import { subagentTaskInfo, taskWorktreeInfo } from "../subagents/projection";
 import { TaskManager, TaskManagerError } from "../tasks";
 import { startShellTask } from "../tasks/shell-executor";
 import { summarizeCommand } from "../tools/bash-utils";
@@ -174,9 +174,7 @@ const toTaskInfo = (task: TaskRecord, progress?: TaskProgress): TaskInfo => ({
 	...(task.result?.truncated
 		? { truncated: task.result.truncated }
 		: { truncated: DEFAULT_TRUNCATED }),
-	...(task.result?.worktree_path
-		? { worktree_path: task.result.worktree_path }
-		: {}),
+	...taskWorktreeInfo(task.result),
 	...(task.result?.artifacts ? { artifacts: task.result.artifacts } : {}),
 });
 

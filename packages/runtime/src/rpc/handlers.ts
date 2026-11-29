@@ -94,6 +94,7 @@ import {
 	withRpcResponseContext,
 } from "./transport";
 import { requestUiPick } from "./ui-requests";
+import { handleWorktree, supportsWorktreeManagement } from "./worktree";
 
 const SUPPORTED_TUI_THEMES = new Set([
 	"codelia",
@@ -383,6 +384,7 @@ export const createRuntimeHandlers = ({
 		sessionStateStore,
 		log,
 		readRunLogs: environment.persistence.mode === "runtime",
+		supportsRepositoryScope: environment.workspace.filesystem === "enabled",
 		...(environment.events.live === "host"
 			? {
 					sendHistoryEvent: async (
@@ -539,6 +541,9 @@ export const createRuntimeHandlers = ({
 					Boolean(environment.adapters.credentialProvider?.clearProviderAuth),
 				supports_auth_management: supportsAuthManagement(state),
 				supports_session_open: true,
+				supports_session_list_repository:
+					environment.workspace.filesystem === "enabled",
+				supports_worktree_management: supportsWorktreeManagement(environment),
 				supports_run_cancel: true,
 				supports_run_steer: true,
 				supports_goals: Boolean(goalStore),
@@ -709,6 +714,44 @@ export const createRuntimeHandlers = ({
 				if (!parsed.ok) return sendError(req.id, parsed.error);
 				const params = parsed.params;
 				return handleSessionHistory(req.id, params);
+			}
+			case "worktree.list":
+			case "worktree.create":
+			case "worktree.remove":
+			case "worktree.prune": {
+				const { id, method, params } = req;
+				const handle = () =>
+					handleWorktree(
+						{
+							environment: state.effectiveEnvironment,
+							workingDir:
+								state.runtimeSandboxRoot ??
+								state.runtimeWorkingDir ??
+								state.effectiveEnvironment.workspace.root,
+							currentWorkingDir: state.runtimeWorkingDir,
+							activeWorktreeRoots: () => subagents?.activeWorktreeRoots() ?? [],
+							requestPick:
+								state.uiCapabilities?.supports_pick &&
+								state.uiCapabilities.supports_structured_approval
+									? (params, signal) => requestUiPick(state, params, signal)
+									: undefined,
+							signal: state.approvalSignal(undefined, "workspace"),
+							log,
+						},
+						id,
+						method,
+						params,
+					);
+				if (method === "worktree.list") return handle();
+				return state.withAdmissionLock(async () => {
+					if (state.activeRunId !== null)
+						return sendError(id, {
+							code: RPC_ERROR_CODE.RUNTIME_BUSY,
+							message: "Worktree operation requires an idle runtime.",
+							data: { reason: "runtime_busy" },
+						});
+					return handle();
+				});
 			}
 			case "session.open": {
 				const parsed = parseRequestParams("session.open", req.params);

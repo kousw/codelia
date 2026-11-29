@@ -16,7 +16,9 @@ import {
 	localAllowStillCurrent,
 } from "../local-permission-allows";
 import type { RuntimeState } from "../runtime-state";
-import type { FileSelection, SandboxContext } from "../sandbox/context";
+import { type FileSelection, SandboxContext } from "../sandbox/context";
+import { runtimeSandboxModeSnapshot } from "../sandbox/mode";
+import type { ChildWorkspaceBinding } from "../subagents/contracts";
 import {
 	bindPatchAdmission,
 	getPatchApprovalTargets,
@@ -24,6 +26,10 @@ import {
 } from "../tools/apply-patch";
 import { isNativeTuiClientTool } from "../tools/client";
 import { serializeApprovalInput } from "./approval-input";
+import {
+	bindChildWorkspace,
+	type VerifyWorktreeLease,
+} from "./child-workspace";
 import { getOperatorContext, setOperatorContext } from "./operator-context";
 import { shellPolicySnapshot, shellPolicyVersion } from "./policy-index";
 import { comparableResourceName, resourceContainsPath } from "./resource-paths";
@@ -73,8 +79,6 @@ export const immediateBuiltins: ReadonlySet<string> = new Set([
 	"shell_result",
 	"shell_cancel",
 	"shell_stdin_write",
-	"lane_list",
-	"lane_status",
 	"image_inspect",
 	"done",
 	"get_goal",
@@ -154,6 +158,7 @@ const fileRequests = (
 
 type BoundFiles = {
 	current: () => boolean;
+	workspace?: string;
 	resources: Resource[];
 	enforceable: boolean;
 	deferConsumption?: boolean;
@@ -228,11 +233,13 @@ export const createRuntimeToolApproval = ({
 	builtinNames,
 	deny,
 	sandboxKey,
+	verifyWorktreeLease,
 }: {
 	state: RuntimeState;
 	builtinNames: ReadonlySet<string>;
 	deny?: readonly PermissionRule[];
 	sandboxKey?: DependencyKey<SandboxContext> | null;
+	verifyWorktreeLease?: VerifyWorktreeLease;
 }) => {
 	const dispatcher = runtimeApprovalDispatcher(state);
 	const adapters = state.effectiveEnvironment.adapters;
@@ -292,7 +299,8 @@ export const createRuntimeToolApproval = ({
 			!effect;
 		const policyRevision = adapters.approvalPolicyRevision?.();
 		const configuredWorkspaceAccess = configuredWorkspaceWrite(state);
-		const root = state.runtimeSandboxRoot ?? state.runtimeWorkingDir;
+		const root =
+			files?.workspace ?? state.runtimeSandboxRoot ?? state.runtimeWorkingDir;
 		const workspace = root && !localRead && files ? realpathSync(root) : root;
 		const workspaceAccess =
 			workspace &&
@@ -664,28 +672,71 @@ export const createRuntimeToolApproval = ({
 		securedTools.add(wrapped);
 		return wrapped;
 	};
-	const dispatchChildFile = <T>(
+	const dispatchChildFile = async <T>(
+		owner: string,
+		workspace: ChildWorkspaceBinding,
 		name: "write" | "edit",
 		raw: string,
 		ctx: ToolContext,
 		bound: SandboxContext,
 		selected: FileSelection,
 		execute: (consume: () => void) => T | Promise<T>,
-	): Promise<T> =>
-		dispatch(
+	): Promise<T> => {
+		const binding = bindChildWorkspace(
+			state,
+			owner,
+			workspace,
+			verifyWorktreeLease,
+		);
+		const configuredMode = state.sandboxMode;
+		const [policy, resources, mode] = await Promise.all([
+			binding.policy(),
+			binding.resources(),
+			runtimeSandboxModeSnapshot(configuredMode, binding.parentRoot),
+		]);
+		if (
+			bound.rootDir !== binding.root ||
+			mode.value === "readonly" ||
+			bound.sandboxMode === "readonly" ||
+			selected.access !== "write" ||
+			policy.deny.some((rule) => matchToolRule(rule, name, raw))
+		)
+			throw new Error("Delegated file permission denied");
+		const current = () =>
+			state.sandboxMode === configuredMode &&
+			mode.current() &&
+			binding.current() &&
+			bound.fileBindingsCurrent();
+		if (!current() || ctx.signal?.aborted) throw new Error("approval_expired");
+		const protectedSandbox = await SandboxContext.create(binding.root, {
+			sandboxMode: "workspace-write",
+			protectResources: true,
+			requireExistingRoot: true,
+			extraProtectedPaths: resources.protectedPaths,
+			extraReadOnlyPaths: resources.readOnlyPaths,
+		});
+		if (
+			!current() ||
+			protectedSandbox.resolvePath(selected.operand, "write") !==
+				selected.target
+		)
+			throw new Error("approval_expired");
+		return dispatch(
 			{ id: `builtin/child/${name}/1`, name, kind: "builtin" },
 			"child_agent",
 			raw,
 			ctx,
 			execute,
 			{
-				current: () => bound.fileBindingsCurrent(),
+				current,
+				workspace: binding.root,
 				resources: [{ operation: selected.access, target: selected.target }],
 				enforceable:
 					selected.identity !== null || bound.supportsDirectoryMutation(),
 				deferConsumption: true,
 			},
 		);
+	};
 	const readAuthority = (
 		name: "read" | "read_line",
 		target: string,

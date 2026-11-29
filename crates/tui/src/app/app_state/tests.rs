@@ -223,9 +223,9 @@ fn clear_log_removes_only_the_pending_image_artifact_slot() {
 #[test]
 fn every_local_panel_blocks_paste() {
     use crate::app::{
-        ContextPanelState, LaneListPanelState, LocalPanel, ModelListMode, ModelListPanelState,
-        ModelListViewMode, ModelPickerState, ModelSetScope, PasteTarget, ProviderPickerState,
-        ReasoningPickerState, SessionListPanelState, ThemeListPanelState,
+        ContextPanelState, LocalPanel, ModelListMode, ModelListPanelState, ModelListViewMode,
+        ModelPickerState, ModelSetScope, PasteTarget, ProviderPickerState, ReasoningPickerState,
+        SessionListPanelState, ThemeListPanelState,
     };
     let panels = [
         LocalPanel::SessionList(SessionListPanelState {
@@ -234,15 +234,9 @@ fn every_local_panel_blocks_paste() {
             rows: vec![],
             session_ids: vec![],
             selected: 0,
-            show_all: false,
+            scope: crate::protocol::SessionListScope::CurrentWorkspace,
         }),
-        LocalPanel::LaneList(LaneListPanelState {
-            title: "Lanes".into(),
-            header: String::new(),
-            rows: vec![],
-            lanes: vec![],
-            selected: 0,
-        }),
+        LocalPanel::WorktreeList(Default::default()),
         LocalPanel::Context(ContextPanelState {
             title: "Context".into(),
             header: String::new(),
@@ -295,12 +289,6 @@ fn every_local_panel_blocks_paste() {
             selected: 0,
             kind: crate::app::state::ShellRulePicker::Choose { session_id: None },
             review_offset: None,
-        }),
-        LocalPanel::LaneActionPicker(crate::app::state::LaneActionPickerState {
-            lane_id: "lane-1".into(),
-            title: "Lane lane-1".into(),
-            items: vec![],
-            selected: 0,
         }),
     ];
     let mut app = AppState::default();

@@ -1,41 +1,34 @@
-import { realpathSync } from "node:fs";
 import type { RuntimeState } from "../runtime-state";
 import type { SubagentFileReadAdmission } from "../subagents/parent-channel";
-import { shellPolicySnapshot, shellPolicyVersion } from "./policy-index";
-import { runtimeResourcePolicy } from "./runtime-resource-policy";
-import { directoryIdentity } from "./shell-backend";
+import {
+	bindChildWorkspace,
+	type VerifyWorktreeLease,
+} from "./child-workspace";
 import { matchToolRule } from "./utils";
 
 /** Read authority is sampled in the owning runtime and rechecked before release. */
 export const createChildFileReadAdmission = (
 	state: RuntimeState,
 	readAuthority: (name: "read" | "read_line", target: string) => boolean,
+	verifyWorktreeLease?: VerifyWorktreeLease,
 ): SubagentFileReadAdmission => {
 	const environment = state.effectiveEnvironment;
 	return async ({ owner, workspace, operation, rawArgs, signal }) => {
-		const root = realpathSync(workspace);
-		const rootIdentity = directoryIdentity(root);
-		const connection = state.approvalConnectionGeneration;
-		const hostRevision = environment.adapters.approvalPolicyRevision?.();
-		const policyVersion = shellPolicyVersion(state, root);
+		const binding = bindChildWorkspace(
+			state,
+			owner,
+			workspace,
+			verifyWorktreeLease,
+		);
 		const checkCurrent = () => {
 			signal?.throwIfAborted();
-			if (
-				state.sessionId !== owner ||
-				state.effectiveEnvironment !== environment ||
-				state.runtimeSandboxRoot !== root ||
-				state.approvalConnectionGeneration !== connection ||
-				environment.adapters.approvalPolicyRevision?.() !== hostRevision ||
-				shellPolicyVersion(state, root) !== policyVersion ||
-				realpathSync(root) !== root ||
-				directoryIdentity(root) !== rootIdentity
-			)
+			if (state.effectiveEnvironment !== environment || !binding.current())
 				throw new Error("Delegated file permission expired");
 		};
 		checkCurrent();
 		const [policy, resources] = await Promise.all([
-			shellPolicySnapshot(state, root, policyVersion),
-			runtimeResourcePolicy(state, root),
+			binding.policy(),
+			binding.resources(),
 		]);
 		checkCurrent();
 		if (

@@ -43,6 +43,10 @@ export type TaskResult = {
 	stderr_cache_id?: string;
 	child_session_id?: string;
 	worktree_path?: string;
+	branch?: string | null;
+	base_sha?: string;
+	head_sha?: string | null;
+	has_changes?: boolean;
 	exit_code?: number | null;
 	signal?: string | null;
 	duration_ms?: number;
@@ -240,6 +244,11 @@ const isTaskResult = (value: unknown): value is TaskResult => {
 		(result.child_session_id === undefined ||
 			isString(result.child_session_id)) &&
 		(result.worktree_path === undefined || isString(result.worktree_path)) &&
+		(result.branch == null || isString(result.branch)) &&
+		(result.base_sha === undefined || isString(result.base_sha)) &&
+		(result.head_sha == null || isString(result.head_sha)) &&
+		(result.has_changes === undefined ||
+			typeof result.has_changes === "boolean") &&
 		(result.exit_code === undefined ||
 			result.exit_code === null ||
 			isNumber(result.exit_code)) &&

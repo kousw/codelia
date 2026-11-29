@@ -26,20 +26,20 @@ Task/subagent orchestration remains covered by
 
 ## 3. Current stance
 
-Current codelia runtime already exposes shell, file read/write/edit, local
-search fallback, skills, todo mutation/read, tool output cache, lane
-orchestration, and `done`.
+The runtime exposes shell, file read/write/edit, local search fallback, skills,
+todo mutation/read, tool output cache, subagent task tools, and `done`.
+User-initiated worktree management uses dedicated `worktree.*` RPCs.
+[Worktree management](./worktree.md)
 
-Two design choices remain intentional for now:
+Existing tool design:
 
 - Todo tooling stays split (`todo_new` / `todo_append` / `todo_patch` /
   `todo_clear` / `todo_read`). A single whole-plan overwrite tool looks simpler,
   but in practice it increases model ambiguity around partial updates and merge
   behavior.
-- Future subagent support should build on the existing task substrate rather
-  than introducing an unrelated tool family. The public shape may resemble
-  `task`/`spawn_agent`, but the execution model should align with codelia task
-  orchestration.
+- Subagent execution uses the task substrate. `task_spawn` selects the live
+  workspace by default and accepts `workspace_mode: "worktree"` for a dedicated
+  checkout. [Task orchestration](./task-orchestration.md)
 
 ## 4. Priority
 

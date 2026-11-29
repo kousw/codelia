@@ -1,11 +1,14 @@
 use super::ShellRuleRpc;
 use crate::app::state::upload::PendingUpload;
 use crate::app::state::{ModelListMode, ModelSetScope, SkillsScopeFilter};
+use crate::protocol::SessionListScope;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug)]
 pub(crate) enum PendingRpc {
-    Initialize,
+    Initialize {
+        resume_scope: Option<SessionListScope>,
+    },
     AutoReview,
     ShellRules(ShellRuleRpc),
     ImageModelGet,
@@ -15,7 +18,7 @@ pub(crate) enum PendingRpc {
         preview_revision: u64,
     },
     SessionList {
-        show_all: bool,
+        scope: SessionListScope,
     },
     SessionHistory,
     SessionOpen,
@@ -28,10 +31,16 @@ pub(crate) enum PendingRpc {
     McpList {
         detail_id: Option<String>,
     },
-    LaneList,
-    LaneStatus,
-    LaneClose,
-    LaneCreate,
+    WorktreeList,
+    WorktreeCreate {
+        refresh: bool,
+    },
+    WorktreeRemove {
+        refresh: bool,
+    },
+    WorktreePrune {
+        refresh: bool,
+    },
     SkillsList {
         query: Option<String>,
         scope: Option<SkillsScopeFilter>,
@@ -58,7 +67,7 @@ pub(crate) enum PendingRpc {
 impl PendingRpc {
     pub fn slot(&self) -> Option<PendingRpcSlot> {
         match self {
-            Self::Initialize => Some(PendingRpcSlot::Initialize),
+            Self::Initialize { .. } => Some(PendingRpcSlot::Initialize),
             Self::AutoReview => Some(PendingRpcSlot::AutoReview),
             Self::ShellRules(_) => Some(PendingRpcSlot::ShellRules),
             Self::ImageModelGet => Some(PendingRpcSlot::ImageModelGet),
@@ -71,10 +80,10 @@ impl PendingRpc {
             Self::ModelList { .. } => Some(PendingRpcSlot::ModelList),
             Self::ModelSet => Some(PendingRpcSlot::ModelSet),
             Self::McpList { .. } => Some(PendingRpcSlot::McpList),
-            Self::LaneList => Some(PendingRpcSlot::LaneList),
-            Self::LaneStatus => Some(PendingRpcSlot::LaneStatus),
-            Self::LaneClose => Some(PendingRpcSlot::LaneClose),
-            Self::LaneCreate => Some(PendingRpcSlot::LaneCreate),
+            Self::WorktreeList => Some(PendingRpcSlot::WorktreeList),
+            Self::WorktreeCreate { .. } => Some(PendingRpcSlot::WorktreeCreate),
+            Self::WorktreeRemove { .. } => Some(PendingRpcSlot::WorktreeRemove),
+            Self::WorktreePrune { .. } => Some(PendingRpcSlot::WorktreePrune),
             Self::SkillsList { .. } => Some(PendingRpcSlot::SkillsList),
             Self::ContextInspect => Some(PendingRpcSlot::ContextInspect),
             Self::TelemetryGet => Some(PendingRpcSlot::TelemetryGet),
@@ -110,10 +119,10 @@ pub(crate) enum PendingRpcSlot {
     ModelList,
     ModelSet,
     McpList,
-    LaneList,
-    LaneStatus,
-    LaneClose,
-    LaneCreate,
+    WorktreeList,
+    WorktreeCreate,
+    WorktreeRemove,
+    WorktreePrune,
     SkillsList,
     ContextInspect,
     TelemetryGet,
@@ -151,10 +160,10 @@ impl PendingRpcSlot {
             | Self::ModelList
             | Self::ModelSet
             | Self::McpList
-            | Self::LaneList
-            | Self::LaneStatus
-            | Self::LaneClose
-            | Self::LaneCreate
+            | Self::WorktreeList
+            | Self::WorktreeCreate
+            | Self::WorktreeRemove
+            | Self::WorktreePrune
             | Self::SkillsList
             | Self::ContextInspect
             | Self::Logout
@@ -276,18 +285,30 @@ mod tests {
     #[test]
     fn singleton_replacement_evicts_stale_id_and_keeps_new_metadata() {
         let mut pending = PendingRpcs::default();
-        pending.insert("old".into(), PendingRpc::SessionList { show_all: true });
+        pending.insert(
+            "old".into(),
+            PendingRpc::SessionList {
+                scope: SessionListScope::All,
+            },
+        );
 
-        let evicted = pending.insert("new".into(), PendingRpc::SessionList { show_all: false });
+        let evicted = pending.insert(
+            "new".into(),
+            PendingRpc::SessionList {
+                scope: SessionListScope::CurrentWorkspace,
+            },
+        );
 
         assert!(
-            matches!(evicted, Some((id, PendingRpc::SessionList { show_all: true })) if id == "old")
+            matches!(evicted, Some((id, PendingRpc::SessionList { scope: SessionListScope::All })) if id == "old")
         );
         assert!(pending.take("old").is_none());
         assert_eq!(pending.slot_id(PendingRpcSlot::SessionList), Some("new"));
         assert!(matches!(
             pending.take("new"),
-            Some(PendingRpc::SessionList { show_all: false })
+            Some(PendingRpc::SessionList {
+                scope: SessionListScope::CurrentWorkspace
+            })
         ));
         assert!(pending.by_id.is_empty());
         assert!(pending.slot_ids.is_empty());
@@ -296,7 +317,12 @@ mod tests {
     #[test]
     fn reused_request_id_releases_its_previous_slot() {
         let mut pending = PendingRpcs::default();
-        pending.insert("same".into(), PendingRpc::SessionList { show_all: true });
+        pending.insert(
+            "same".into(),
+            PendingRpc::SessionList {
+                scope: SessionListScope::All,
+            },
+        );
         pending.insert(
             "old-model".into(),
             PendingRpc::ModelList {
@@ -421,10 +447,10 @@ mod tests {
             (ModelList, true),
             (ModelSet, true),
             (McpList, true),
-            (LaneList, true),
-            (LaneStatus, true),
-            (LaneClose, true),
-            (LaneCreate, true),
+            (WorktreeList, true),
+            (WorktreeCreate, true),
+            (WorktreeRemove, true),
+            (WorktreePrune, true),
             (SkillsList, true),
             (ContextInspect, true),
             (TelemetryGet, false),

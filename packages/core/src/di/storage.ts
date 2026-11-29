@@ -2,6 +2,7 @@ export type StorageLayout = "home" | "xdg";
 
 export type StoragePaths = {
 	root: string;
+	worktreesDir: string;
 	configDir: string;
 	configFile: string;
 	credentialsDir: string;

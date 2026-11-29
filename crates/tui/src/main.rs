@@ -1,7 +1,6 @@
 mod app;
 mod entry;
 mod event_loop;
-use crate::app::PendingRpc;
 use codelia_protocol as protocol;
 
 use crate::app::runtime::{
@@ -38,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         BasicCliMode::Run => {}
     }
+    crate::entry::run_loop::install_shutdown_signal_handlers()?;
     let requested_terminal_mode = parse_terminal_mode()
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
     let terminal_selection =
@@ -98,8 +98,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.terminal_uses_alternate_screen = terminal_mode.uses_alternate_screen();
         app.cli_color_scheme_override = requested_color_scheme.is_some();
         app.cli_image_protocol_override = requested_image_protocol.is_some();
-        app.rpc_pending
-            .insert(initialize_id, PendingRpc::Initialize);
         app.image_preview.policy = crate::entry::terminal::image_preview_policy(
             terminal_mode,
             requested_image_protocol.as_deref(),
@@ -119,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.mouse_capture_enabled = terminal_mode.default_mouse_capture();
         set_mouse_capture(&mut terminal, app.mouse_capture_enabled);
         request_initial_model_list(&mut app, &mut tx);
-        apply_resume_startup(&mut app, &mut tx, resume_mode);
+        apply_resume_startup(&mut app, &mut tx, resume_mode, initialize_id);
 
         let loop_result = run_tui_loop(
             &mut app,

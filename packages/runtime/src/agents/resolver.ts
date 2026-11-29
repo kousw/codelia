@@ -88,7 +88,7 @@ const readAgentsStat = async (
 	reader?: ResourceReader,
 ): Promise<ResolvedAgentFile | null> => {
 	const filePath = path.join(directoryPath, "AGENTS.md");
-	if (reader?.allows(filePath) === false) return null;
+	if ((await reader?.allows(filePath)) === false) return null;
 	let stat: Awaited<ReturnType<typeof fs.stat>>;
 	try {
 		stat = await fs.stat(filePath);
@@ -123,7 +123,10 @@ const findRootByMarkers = async (
 	while (true) {
 		for (const marker of markers) {
 			const markerPath = path.join(current, marker);
-			if (reader?.allows(markerPath) !== false && (await exists(markerPath))) {
+			if (
+				(await reader?.allows(markerPath)) !== false &&
+				(await exists(markerPath))
+			) {
 				return current;
 			}
 		}

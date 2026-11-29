@@ -1,6 +1,6 @@
 # Lane Multiplexer Spec (Lite, worktree-first)
 
-> **Status:** Implemented (legacy `tmux` lane flow). Planned to be superseded by [`worktree.md`](./worktree.md).
+> **Status:** Historical. The legacy `tmux` lane flow was replaced by [worktree management](../specs/worktree.md).
 
 This document defines a minimal lane model for Codelia:
 - create one `git worktree` per autonomous task

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { PermissionRule } from "@codelia/config";
 import type { SandboxMode } from "@codelia/shared-types";
 import { localAllowStillCurrent } from "../local-permission-allows";
+import type { ChildWorkspaceBinding } from "../subagents/contracts";
 import { terminateChild } from "../tasks/shell-executor";
 import {
 	ApprovalDispatcher,
@@ -107,6 +108,9 @@ export type ShellApprovalInput = {
 	escalation?: "unsandboxed";
 	/** Initial ceiling of an admitted child, supplied only by its parent channel. */
 	childSandboxCeiling?: "readonly" | "workspace-write";
+	/** Target and protection snapshot supplied by the child task's parent channel. */
+	childWorkspace?: ChildWorkspaceBinding;
+	childProtectedPaths?: readonly string[];
 	/** Optional telemetry hook for elapsed approval/review wait before shell launch. */
 	onApprovalWaitMs?: (durationMs: number) => void;
 } & (

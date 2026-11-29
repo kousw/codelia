@@ -1,13 +1,13 @@
 use crate::app::effect::Effect;
 use crate::app::runtime::{
     send_model_list, send_model_set, send_session_history, send_session_list, send_session_open,
-    send_theme_set, send_tool_call, RuntimeTx,
+    send_theme_set, RuntimeTx,
 };
 use crate::app::state::parse_theme_name;
-use crate::app::state::{LaneActionPickerState, LogKind, ModelListPanelState};
+use crate::app::state::{LogKind, ModelListPanelState};
 use crate::app::{AppState, LocalPanel, ModelListMode, ModelSetScope, PendingRpc, PendingRpcSlot};
+use crate::protocol::SessionListScope;
 use crossterm::event::KeyCode;
-use serde_json::json;
 
 const REASONING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const SESSION_HISTORY_MAX_EVENTS: usize = 500;
@@ -19,6 +19,7 @@ mod reasoning_level_tests {
     };
     use crate::app::runtime::MockRuntimeTx;
     use crate::app::{AppState, LocalPanel, ModelPickerState, PendingRpc, PendingRpcSlot};
+    use crate::protocol::SessionListScope;
     use crossterm::event::KeyCode;
 
     #[test]
@@ -61,7 +62,7 @@ mod reasoning_level_tests {
         );
 
         tx.fail_next = Some(std::io::ErrorKind::BrokenPipe);
-        request_session_list(&mut app, &mut tx, true);
+        request_session_list(&mut app, &mut tx, SessionListScope::All);
         assert!(!app.rpc_pending.has_slot(PendingRpcSlot::SessionList));
         assert_eq!(
             app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
@@ -163,11 +164,29 @@ pub(crate) fn request_session_history(
     }
 }
 
-pub(crate) fn request_session_list(app: &mut AppState, tx: &mut dyn RuntimeTx, show_all: bool) {
+pub(crate) fn request_session_list(
+    app: &mut AppState,
+    tx: &mut dyn RuntimeTx,
+    scope: SessionListScope,
+) {
+    if scope == SessionListScope::Repository && !app.runtime_info.supports_session_list_repository {
+        app.push_line(
+            LogKind::Status,
+            "Repository session listing is unavailable in this runtime.",
+        );
+        return;
+    }
+    if app.rpc_pending.has_slot(PendingRpcSlot::SessionList) {
+        return;
+    }
     let id = tx.next_id();
-    app.rpc_pending
-        .insert(id.clone(), PendingRpc::SessionList { show_all });
-    if let Err(error) = send_session_list(tx, &id, Some(50), show_all) {
+    app.rpc_pending.insert(
+        id.clone(),
+        PendingRpc::SessionList {
+            scope: scope.clone(),
+        },
+    );
+    if let Err(error) = send_session_list(tx, &id, Some(50), scope) {
         app.rpc_pending.take(&id);
         app.push_error_report("send error", error.to_string());
     }
@@ -521,6 +540,7 @@ pub(crate) fn handle_session_list_panel_key(
     let mut needs_redraw = false;
     match key {
         KeyCode::Esc => {
+            app.rpc_pending.remove_slot(PendingRpcSlot::SessionList);
             app.overlays.local_panel = None;
             needs_redraw = true;
         }
@@ -534,6 +554,7 @@ pub(crate) fn handle_session_list_panel_key(
             }
             let selected = panel.selected;
             let session_id = panel.session_ids.get(selected).cloned();
+            app.rpc_pending.remove_slot(PendingRpcSlot::SessionList);
             app.overlays.local_panel = None;
             if let Some(session_id) = session_id {
                 if app.runtime_info.session_id.as_ref() != Some(&session_id) {
@@ -570,150 +591,13 @@ pub(crate) fn handle_session_list_panel_key(
             needs_redraw = true;
         }
         KeyCode::Char('a') | KeyCode::Char('A') => {
-            let show_all = !panel.show_all;
-            request_session_list(app, tx, show_all);
+            let scope = panel.next_scope(app.runtime_info.supports_session_list_repository);
+            request_session_list(app, tx, scope);
             needs_redraw = true;
         }
         _ => {}
     }
     Some(needs_redraw)
-}
-
-pub(crate) fn handle_lane_list_panel_key(
-    app: &mut AppState,
-    key: KeyCode,
-    _tx: &mut dyn RuntimeTx,
-) -> Option<bool> {
-    let Some(LocalPanel::LaneList(panel)) = app.overlays.local_panel.as_mut() else {
-        return None;
-    };
-    let mut needs_redraw = false;
-    match key {
-        KeyCode::Esc => {
-            app.overlays.local_panel = None;
-            needs_redraw = true;
-        }
-        KeyCode::Up => {
-            panel.selected = panel.selected.saturating_sub(1);
-            needs_redraw = true;
-        }
-        KeyCode::Down => {
-            if panel.selected + 1 < panel.rows.len() {
-                panel.selected += 1;
-                needs_redraw = true;
-            }
-        }
-        KeyCode::PageUp => {
-            panel.selected = panel.selected.saturating_sub(5);
-            needs_redraw = true;
-        }
-        KeyCode::PageDown => {
-            let next = panel.selected.saturating_add(5);
-            panel.selected = usize::min(next, panel.rows.len().saturating_sub(1));
-            needs_redraw = true;
-        }
-        KeyCode::Enter => {
-            if panel.selected >= panel.lanes.len() {
-                app.new_lane_task_id = None;
-                app.overlays.runtime_dialogs.prompt = Some(crate::app::PromptSlot {
-                    state: crate::app::PromptDialogState {
-                        id: "lane:new-task".to_string(),
-                        title: "New lane".to_string(),
-                        message: "Task id".to_string(),
-                        multiline: false,
-                        secret: false,
-                    },
-                    input: Default::default(),
-                });
-                needs_redraw = true;
-            } else if let Some(lane) = panel.lanes.get(panel.selected).cloned() {
-                app.overlays.local_panel =
-                    Some(LocalPanel::LaneActionPicker(LaneActionPickerState {
-                        lane_id: lane.lane_id.clone(),
-                        title: format!("Lane {}", lane.lane_id),
-                        items: vec![
-                            crate::app::PickDialogItem {
-                                id: "status".to_string(),
-                                label: "Status".to_string(),
-                                detail: Some("Show lane status".to_string()),
-                            },
-                            crate::app::PickDialogItem {
-                                id: "close".to_string(),
-                                label: "Close".to_string(),
-                                detail: Some("Close lane".to_string()),
-                            },
-                        ],
-                        selected: 0,
-                    }));
-                needs_redraw = true;
-            }
-        }
-        _ => {}
-    }
-
-    Some(needs_redraw)
-}
-
-pub(crate) fn handle_lane_action_picker_key(
-    app: &mut AppState,
-    key: KeyCode,
-    tx: &mut dyn RuntimeTx,
-) -> Option<bool> {
-    let Some(LocalPanel::LaneActionPicker(picker)) = app.overlays.local_panel.as_mut() else {
-        return None;
-    };
-    match key {
-        KeyCode::Esc => {
-            app.overlays.local_panel = None;
-            Some(true)
-        }
-        KeyCode::Enter => {
-            let lane_id = picker.lane_id.clone();
-            let action = picker
-                .items
-                .get(picker.selected)
-                .map(|item| item.id.clone());
-            app.overlays.local_panel = None;
-            if let Some(action) = action {
-                let request_id = tx.next_id();
-                match action.as_str() {
-                    "status" => {
-                        app.rpc_pending
-                            .insert(request_id.clone(), PendingRpc::LaneStatus);
-                        if let Err(error) = send_tool_call(
-                            tx,
-                            &request_id,
-                            "lane_status",
-                            json!({ "lane_id": lane_id }),
-                        ) {
-                            app.rpc_pending.remove_slot(PendingRpcSlot::LaneStatus);
-                            app.push_error_report("send error", error.to_string());
-                        }
-                    }
-                    "close" => {
-                        app.rpc_pending
-                            .insert(request_id.clone(), PendingRpc::LaneClose);
-                        if let Err(error) = send_tool_call(
-                            tx,
-                            &request_id,
-                            "lane_close",
-                            json!({ "lane_id": lane_id }),
-                        ) {
-                            app.rpc_pending.remove_slot(PendingRpcSlot::LaneClose);
-                            app.push_error_report("send error", error.to_string());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Some(true)
-        }
-        _ => Some(navigate_pick_list(
-            &mut picker.selected,
-            picker.items.len(),
-            key,
-        )),
-    }
 }
 
 pub(crate) fn handle_provider_picker_key(

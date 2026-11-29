@@ -47,6 +47,17 @@ export type TaskExecutionInputResult = {
 	stdin_closed: boolean;
 };
 
+export type WorktreeFinalization = Required<
+	Pick<
+		TaskResult,
+		"worktree_path" | "branch" | "base_sha" | "head_sha" | "has_changes"
+	>
+>;
+
+export type RecordWorktreeFinalization = (
+	result: WorktreeFinalization,
+) => Promise<void>;
+
 export type TaskExecutionResult = {
 	state: TerminalTaskState;
 	result?: TaskResult;

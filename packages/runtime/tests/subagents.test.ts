@@ -154,6 +154,29 @@ test("a readonly parent delegates only readonly tools to children", async () => 
 	}
 });
 
+test("live workspace children inherit the parent's sandbox mode", async () => {
+	const f = await setup();
+	const mock = fakeFactory();
+	const tree = new AgentTreeCoordinator(f.tasks, mock.factory);
+	tree.configure({ ...parent(f.root), sandbox_mode: "full-access" });
+	try {
+		const task = await tree.spawn(
+			{
+				kind: "subagent",
+				name: "Scout",
+				prompt: "Inspect the workspace",
+				workspace_mode: "live_workspace",
+			},
+			{ session_id: "parent" },
+		);
+		expect(mock.children[0]?.input.permission.sandbox_mode).toBe("full-access");
+		mock.children[0]?.complete();
+		await f.tasks.wait(task.task_id);
+	} finally {
+		await f.cleanup();
+	}
+});
+
 describe("session-owned subagents", () => {
 	for (const maxConcurrent of [undefined, 2]) {
 		test(`concurrency ${maxConcurrent ?? "default 8"} spans sessions and releases capacity after completion`, async () => {
@@ -289,7 +312,7 @@ describe("session-owned subagents", () => {
 			for (const params of [
 				{ workspace_access: "read-only", tool_allowlist: ["shell"] },
 				{ context_mode: "resume" },
-				{ workspace_mode: "worktree" },
+				{ workspace_mode: "remote" },
 				{ max_steps: 0 },
 			]) {
 				await expect(

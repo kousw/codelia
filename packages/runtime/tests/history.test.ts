@@ -197,6 +197,33 @@ describe("session.history", () => {
 		});
 	});
 
+	test("repository scope returns no sessions without a workspace", async () => {
+		const { handleSessionList } = createHistoryHandlers({
+			sessionStateStore: {
+				load: async () => null,
+				save: async () => undefined,
+				list: async () => [
+					{
+						session_id: "unrelated",
+						updated_at: "2026-02-08T00:01:00.000Z",
+						workspace_root: "/repo/other",
+					},
+				],
+			},
+			log: () => {},
+			supportsRepositoryScope: true,
+		});
+		const capture = createStdoutCapture();
+		capture.start();
+		try {
+			await handleSessionList("list-no-workspace", { scope: "repository" });
+		} finally {
+			capture.stop();
+		}
+		const response = await waitForResponse(capture, "list-no-workspace");
+		expect(response.result).toEqual({ sessions: [] });
+	});
+
 	test("session.history includes resume_diff when provided by runtime context comparer", async () => {
 		const { paths, cleanup } = await withTempStorageEnv();
 		try {

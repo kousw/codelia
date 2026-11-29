@@ -6,8 +6,8 @@ use crate::entry::cli::{
     resolve_version_label_from_versions, BasicCliMode, ResumeMode,
 };
 use crate::event_loop::runtime::{
-    apply_lane_list_result, can_auto_start_initial_message, handle_run_start_response,
-    push_bang_stream_preview, truncate_bang_preview_line,
+    can_auto_start_initial_message, handle_run_start_response, push_bang_stream_preview,
+    truncate_bang_preview_line,
 };
 use serde_json::json;
 use std::time::Instant;
@@ -16,7 +16,7 @@ use std::time::Instant;
 fn parse_resume_mode_accepts_picker_and_value() {
     assert_eq!(
         parse_resume_mode_from_args(["--resume"]),
-        ResumeMode::Picker
+        ResumeMode::Picker(crate::protocol::SessionListScope::CurrentWorkspace)
     );
     assert_eq!(
         parse_resume_mode_from_args(["--resume", "abc"]),
@@ -291,29 +291,6 @@ fn run_start_error_pauses_prompt_after_max_attempts() {
         .log
         .iter()
         .any(|line| line.plain_text().contains("Paused queued prompt q10")));
-}
-
-#[test]
-fn apply_lane_list_result_adds_new_lane_row() {
-    let mut app = AppState::default();
-    let payload = json!({
-        "lanes": [
-            {
-                "lane_id": "lane-a",
-                "task_id": "task-a",
-                "state": "running",
-                "mux_backend": "tmux"
-            }
-        ]
-    });
-
-    apply_lane_list_result(&mut app, &payload);
-
-    let Some(crate::app::LocalPanel::LaneList(panel)) = app.overlays.local_panel else {
-        panic!("lane panel expected");
-    };
-    assert_eq!(panel.rows.len(), 2);
-    assert_eq!(panel.rows[1], "+ New lane");
 }
 
 #[test]

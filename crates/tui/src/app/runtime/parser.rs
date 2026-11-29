@@ -8,7 +8,6 @@ mod diff;
 mod errors;
 mod events;
 mod helpers;
-mod lane;
 mod notifications;
 mod shell;
 mod subagents;

@@ -39,7 +39,8 @@ Slash commands available in composer:
 - `/skills [query] [all|repo|user] [--reload] [--scope <...>]`: open skills picker
 - `/mcp [server-id]`: call `mcp.list(scope="loaded")` and optionally show one server detail
 - `/logout [provider]`: send `auth.logout(clear_session=true, provider?)`; runtime confirms before clearing all saved credentials or only the named entry. A scoped logout preserves sessions using another provider. Named requests require `supports_scoped_logout` to prevent older runtimes from treating them as all-provider logout.
-- `/lane`: open lane interactive flow (`lane_list` panel + `Status`/`Close`/`+ New lane`)
+- `/worktree`: open the worktree panel to inspect, create, remove, or prune checkouts on the connected runtime. Explicit commands include `/worktree create [name] [--detach] [--base <ref>]`, `/worktree remove <target> [--force]`, and `/worktree prune`. [Worktree RPCs](./ui-protocol.md#524-operator-worktree-management-worktree)
+- `/session list [--repo|--all]`: open the session picker for the current worktree, repository worktrees, or all sessions. In the picker, `A` cycles those scopes when the runtime supports repository listing.
 - `/errors [summary|detail|show]`: control error rendering mode and show stored last error detail
 - `/queue [pick|mode [queue|steer|toggle]|steer [id|index]|retry|cancel [id|index]|clear]`: inspect/manage queued prompts and switch what plain `Enter` does while a run is active (`queue` vs `steer`).
 - `/goal [<objective>|pause|resume|clear|budget <tokens|off>]`: manage the session goal. An empty argument shows the full goal, stop reason, measured tokens and budget. Pending user prompts take precedence over automatic continuation.
@@ -124,7 +125,8 @@ Confirm/prompt behavior:
   - `--image-protocol <halfblocks|kitty>`: override `tui.image_protocol` for this launch.
 - Startup initializes runtime capabilities and loads current model/provider.
 - Startup log prints a version line (`Version: ...`) after welcome banner.
-- With resume mode (`--resume`), TUI fetches session list/history and restores log context.
+- With resume mode (`--resume`), TUI fetches session list/history and restores log context. Use `--resume --repo` for the repository-wide picker.
+- The launcher handles `codelia -w [name]` with optional `--detach` and `--base <ref>` before starting the TUI in the managed checkout.
 - With `--initial-message` / `--initial-user-message`, TUI queues and auto-starts first prompt when idle.
 
 ## 6. Diagnostics & Telemetry

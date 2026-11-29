@@ -7,6 +7,7 @@ mod queue;
 mod session;
 mod slash;
 pub(crate) mod upload;
+mod worktree;
 
 use crate::app::runtime::RuntimeTx;
 use crate::app::state::{
@@ -21,9 +22,9 @@ use queue::handle_queue_command;
 pub(crate) use queue::{handle_queue_steer_picker_key, open_queue_steer_picker};
 use slash::{
     handle_compact_command, handle_context_command, handle_errors_command, handle_fast_command,
-    handle_help_command, handle_lane_command, handle_logout_command, handle_mcp_command,
-    handle_model_command, handle_model_session_command, handle_perf_command, handle_skills_command,
-    handle_stats_command, handle_tasks_command, handle_theme_command,
+    handle_help_command, handle_logout_command, handle_mcp_command, handle_model_command,
+    handle_model_session_command, handle_perf_command, handle_skills_command, handle_stats_command,
+    handle_tasks_command, handle_theme_command,
 };
 
 const MODEL_PROVIDERS: &[&str] = &[
@@ -129,8 +130,8 @@ pub(crate) fn handle_enter(
         handle_mcp_command(app, tx, &mut parts);
     } else if command == "/logout" {
         handle_logout_command(app, tx, &trimmed, &mut parts);
-    } else if command == "/lane" {
-        handle_lane_command(app, tx, &mut parts);
+    } else if command == "/worktree" {
+        worktree::handle(app, tx, trimmed[command.len()..].trim());
     } else if command == "/errors" {
         handle_errors_command(app, &mut parts);
     } else if command == "/queue" {

@@ -143,17 +143,17 @@ pub enum PendingRpc {
     ImageModelGet,
     ImageModelConfigure,
     ImageArtifact { artifact_id: String, preview_revision: u64 },
-    SessionList { show_all: bool },
+    SessionList { scope: SessionListScope },
     SessionHistory,
     SessionOpen,
     SessionUpdate,
     ModelList { mode: ModelListMode, scope: ModelSetScope },
     ModelSet,
     McpList { detail_id: Option<String> },
-    LaneList,
-    LaneStatus,
-    LaneClose,
-    LaneCreate,
+    WorktreeList,
+    WorktreeCreate { refresh: bool },
+    WorktreeRemove { refresh: bool },
+    WorktreePrune { refresh: bool },
     SkillsList { query: Option<String>, scope: Option<SkillsScopeFilter> },
     ContextInspect,
     Logout,
@@ -175,7 +175,7 @@ pub enum PendingRpc {
 pub enum PendingRpcSlot {
     Initialize, AutoReview, ShellRules, ImageModelGet, ImageModelConfigure,
     ImageArtifact, SessionList, SessionHistory, SessionOpen, SessionUpdate,
-    ModelList, ModelSet, McpList, LaneList, LaneStatus, LaneClose, LaneCreate,
+    ModelList, ModelSet, McpList, WorktreeList, WorktreeCreate, WorktreeRemove, WorktreePrune,
     SkillsList, ContextInspect, Logout, ShellExec, ShellStart, ShellWait,
     ShellDetach, TaskList, TaskStatus, TaskCancel, ThemeSet, RunStart,
     RunCancel, Upload,
@@ -272,7 +272,8 @@ pub struct RuntimeDialogs {
 /// Tier 2: User-initiated / local-only panels (mutually exclusive with each other).
 pub enum LocalPanel {
     SessionList(SessionListPanelState),
-    LaneList(LaneListPanelState),
+    WorktreeList(WorktreeListPanelState),
+    WorktreeNamePrompt(WorktreeNamePromptState),
     Context(ContextPanelState),
     SkillsList(SkillsListPanelState),
     ThemeList(ThemeListPanelState),
@@ -285,7 +286,7 @@ pub enum LocalPanel {
     ReasoningPicker(ReasoningPickerState),
     UpdatePicker(UpdatePickerState),     // `/update` and startup update picker
     ShellRulePicker(ShellRulePickerState),
-    LaneActionPicker(LaneActionPickerState),
+    WorktreeActionPicker(WorktreeActionPickerState),
 }
 
 /// Tier 3: Bottom-priority queue steer focus, preserved underneath transient local panels

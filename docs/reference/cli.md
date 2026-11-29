@@ -16,6 +16,9 @@ usage: codelia [options] [-- <tui-options>]
 | `-h`, `--help` | Show top-level help |
 | `-V`, `-v`, `--version` | Show the CLI version |
 | `-p`, `--prompt <text>` | Run one headless prompt and exit |
+| `-w`, `--worktree [name]` | Launch the interactive TUI in a managed Git worktree, with an optional name |
+| `--base <ref>` | With `--worktree`, create the checkout from this Git ref (default `HEAD`) |
+| `--detach` | With `--worktree`, create a detached checkout |
 | `--sandbox-mode <mode>` | Select `readonly`, `workspace-write` (default) or `full-access`. Full access runs as the current user after command approval. |
 
 ## TUI startup options
@@ -24,7 +27,8 @@ These flags are passed through to the TUI launcher:
 
 | Option | Meaning |
 |---|---|
-| `-r`, `--resume [session_id]` | Resume through the latest/session picker flow, or resume a specific session id |
+| `-r`, `--resume [session_id]` | Open the current-worktree session picker, or resume a specific session ID |
+| `--repo`, `--worktrees` | With bare `--resume`, start the picker in repository scope |
 | `--debug[=true\|false]` | Enable debug runtime/RPC log lines |
 | `--diagnostics[=true\|false]` | Expand per-call LLM telemetry into transcript lines |
 | `--initial-message <text>` | Queue an initial prompt |
@@ -40,10 +44,41 @@ Examples:
 ```sh
 codelia
 codelia --resume
+codelia --resume --repo
 codelia --resume 2026-03-07-example-session
 codelia --initial-message "Review the latest changes"
 codelia --diagnostics
 ```
+
+Press `A` in the picker to cycle **current worktree → repository worktrees → all
+sessions** when the runtime supports repository listing. Inside the TUI,
+`/session list --repo` opens the repository picker directly.
+
+## Worktree commands
+
+Run these commands from a Git repository.
+
+```sh
+codelia -w
+codelia --worktree review --base main
+codelia -w --detach --base HEAD
+codelia worktree list
+codelia worktree remove review
+codelia worktree prune
+```
+
+`-w` creates a unique `codelia/<slug>-<shortId>` branch by default. On exit,
+Codelia removes clean checkouts that still match their base and reports the
+path and branch for checkouts it preserves. Use
+`codelia -w --resume <session_id>` to reopen an eligible preserved checkout.
+Bare `codelia -w --resume` prompts for a repository session.
+
+`codelia worktree remove <name|path> [--force]` accepts a managed checkout name
+or path. Use `--force` to remove an active session checkout or a checkout with changes.
+Git worktree locks and active provisioning block removal even with `--force`.
+`prune` clears stale Git and Codelia worktree records. The TUI offers the same
+management operations through `/worktree`.
+[Worktree configuration](./config.md#worktree)
 
 ## Prompt mode
 

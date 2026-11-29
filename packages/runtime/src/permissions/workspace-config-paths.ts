@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, opendirSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { resolveStoragePaths } from "@codelia/storage";
@@ -5,6 +6,8 @@ import { resolveProjectConfigPath } from "../config";
 import { resourceContainsPath } from "./resource-paths";
 
 export const confinedAutoLaunchDirectoryName = "confined-auto-launch";
+export const confinedWorkspaceConfigName = (workspace: string): string =>
+	`${createHash("sha256").update(workspace).digest("hex")}.json`;
 
 export const isWorkspaceConfigName = (root: string, target: string): boolean =>
 	resourceContainsPath(path.dirname(resolveProjectConfigPath(root)), target);
@@ -70,8 +73,8 @@ export const workspaceConfigProtection = (root: string) => {
 					return false;
 				}
 			});
-			// Runtime-owned files are checked separately. Older projects can also
-			// have nested lane worktrees, whose contents confer no project authority.
+			// Runtime-owned files are checked separately. Leave pre-existing legacy
+			// worktrees untouched. Skipping their scan confers no authority.
 			if (!globalStorage) {
 				const worktrees = path.join(canonical, "worktrees");
 				const pending = [canonical];

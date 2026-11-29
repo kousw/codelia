@@ -165,6 +165,62 @@
 				"$ref": "#/$defs/SessionListResult"
 			}
 		},
+		"worktree.list": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/WorktreeListParams"
+			},
+			"result": {
+				"$ref": "#/$defs/WorktreeListResult"
+			},
+			"errorData": {
+				"$ref": "#/$defs/WorktreeErrorData"
+			},
+			"capability": "supports_worktree_management"
+		},
+		"worktree.create": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/WorktreeCreateParams"
+			},
+			"result": {
+				"$ref": "#/$defs/WorktreeCreateResult"
+			},
+			"errorData": {
+				"$ref": "#/$defs/WorktreeErrorData"
+			},
+			"capability": "supports_worktree_management"
+		},
+		"worktree.remove": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/WorktreeRemoveParams"
+			},
+			"result": {
+				"$ref": "#/$defs/WorktreeRemoveResult"
+			},
+			"errorData": {
+				"$ref": "#/$defs/WorktreeErrorData"
+			},
+			"capability": "supports_worktree_management"
+		},
+		"worktree.prune": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/WorktreePruneParams"
+			},
+			"result": {
+				"$ref": "#/$defs/WorktreePruneResult"
+			},
+			"errorData": {
+				"$ref": "#/$defs/WorktreeErrorData"
+			},
+			"capability": "supports_worktree_management"
+		},
 		"session.history": {
 			"kind": "request",
 			"from": "ui",
@@ -1795,6 +1851,9 @@
 					]
 				},
 				"confined_launch_enabled": {
+					"type": "boolean"
+				},
+				"confined_launch_inherited": {
 					"type": "boolean"
 				},
 				"confined_launch_issue": {
@@ -3457,6 +3516,9 @@
 				"auto_review_confined_launch_enabled": {
 					"type": "boolean"
 				},
+				"auto_review_confined_launch_inherited": {
+					"type": "boolean"
+				},
 				"auto_review_confined_launch_issue": {
 					"$ref": "#/$defs/AutoReviewConfinedLaunchIssue"
 				},
@@ -3516,6 +3578,9 @@
 							"$ref": "#/$defs/AutoReviewState"
 						},
 						"auto_review_confined_launch_enabled": {
+							"type": "boolean"
+						},
+						"auto_review_confined_launch_inherited": {
 							"type": "boolean"
 						},
 						"auto_review_confined_launch_issue": {
@@ -5757,6 +5822,12 @@
 				"supports_session_open": {
 					"type": "boolean"
 				},
+				"supports_session_list_repository": {
+					"type": "boolean"
+				},
+				"supports_worktree_management": {
+					"type": "boolean"
+				},
 				"supports_image_generation": {
 					"type": "boolean"
 				},
@@ -5938,6 +6009,7 @@
 			"type": "string",
 			"enum": [
 				"current_workspace",
+				"repository",
 				"all"
 			]
 		},
@@ -6868,6 +6940,34 @@
 				},
 				"worktree_path": {
 					"type": "string"
+				},
+				"branch": {
+					"x-codelia-presence": "collapse",
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"base_sha": {
+					"type": "string"
+				},
+				"head_sha": {
+					"x-codelia-presence": "collapse",
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"has_changes": {
+					"type": "boolean"
 				},
 				"artifacts": {
 					"type": "array",
@@ -8107,6 +8207,405 @@
 			"required": [
 				"path",
 				"range"
+			]
+		},
+		"WorktreeCreateParams": {
+			"type": "object",
+			"properties": {
+				"name": {
+					"type": "string"
+				},
+				"base_ref": {
+					"type": "string"
+				},
+				"detach": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		},
+		"WorktreeCreateResult": {
+			"type": "object",
+			"properties": {
+				"worktree": {
+					"$ref": "#/$defs/WorktreeEntry"
+				},
+				"base_sha": {
+					"type": "string"
+				},
+				"copied_files": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"skipped_files": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"path": {
+								"type": "string"
+							},
+							"reason": {
+								"type": "string"
+							}
+						},
+						"required": [
+							"path",
+							"reason"
+						]
+					}
+				},
+				"include_policy_warning": {
+					"type": "string",
+					"enum": [
+						"project_include_ignored",
+						"global_include_untrusted"
+					]
+				},
+				"setup_command": {
+					"type": "object",
+					"properties": {
+						"status": {
+							"type": "string",
+							"enum": [
+								"skipped",
+								"completed",
+								"failed",
+								"cancelled"
+							]
+						},
+						"command": {
+							"type": "string"
+						},
+						"exit_code": {
+							"x-codelia-presence": "collapse",
+							"anyOf": [
+								{
+									"type": "integer",
+									"minimum": -9007199254740991,
+									"maximum": 9007199254740991
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"reason": {
+							"type": "string",
+							"enum": [
+								"active_worktree",
+								"ambiguous_worktree_target",
+								"dirty_worktree",
+								"git_callback_config",
+								"git_failed",
+								"git_unavailable",
+								"invalid_commit",
+								"invalid_worktree_name",
+								"invalid_worktree_pid",
+								"invalid_worktree_state",
+								"invalid_worktree_topology",
+								"missing_worktree_state",
+								"nested_worktree_storage",
+								"not_git_repo",
+								"overlapping_worktree_storage",
+								"runtime_busy",
+								"unmanaged_worktree",
+								"unsafe_worktree_container",
+								"unsafe_worktree_state",
+								"unsupported_worktree_repository",
+								"unverified_created_worktree",
+								"worktree_branch_changed",
+								"worktree_branch_checked_out",
+								"worktree_branch_conflict",
+								"worktree_config_unavailable",
+								"worktree_include_path_changed",
+								"worktree_include_too_large",
+								"worktree_locked",
+								"worktree_management_unavailable",
+								"worktree_operation_failed",
+								"worktree_setup_checkout_changed",
+								"worktree_setup_host_escalation_disallowed",
+								"worktree_setup_launch_failed",
+								"worktree_setup_policy_changed",
+								"worktree_setup_sandbox_unavailable",
+								"worktree_state_busy",
+								"workspace_unavailable"
+							]
+						},
+						"output_tail": {
+							"type": "string"
+						}
+					},
+					"required": [
+						"status",
+						"command"
+					]
+				}
+			},
+			"required": [
+				"worktree",
+				"base_sha"
+			]
+		},
+		"WorktreeEntry": {
+			"type": "object",
+			"properties": {
+				"path": {
+					"type": "string"
+				},
+				"head_sha": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"branch": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"detached": {
+					"type": "boolean"
+				},
+				"is_main": {
+					"type": "boolean"
+				},
+				"is_current": {
+					"type": "boolean"
+				},
+				"managed": {
+					"type": "boolean"
+				},
+				"active": {
+					"type": "boolean"
+				},
+				"pid": {
+					"anyOf": [
+						{
+							"type": "integer",
+							"minimum": -9007199254740991,
+							"maximum": 9007199254740991
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"locked": {
+					"type": "boolean"
+				},
+				"lock_reason": {
+					"type": "string"
+				},
+				"prunable": {
+					"type": "boolean"
+				},
+				"dirty": {
+					"anyOf": [
+						{
+							"type": "boolean"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"base_sha": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"created_branch": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"path",
+				"head_sha",
+				"branch",
+				"detached",
+				"is_main",
+				"is_current",
+				"managed",
+				"active",
+				"pid",
+				"locked",
+				"prunable",
+				"dirty",
+				"base_sha",
+				"created_branch"
+			]
+		},
+		"WorktreeErrorData": {
+			"type": "object",
+			"properties": {
+				"reason": {
+					"type": "string",
+					"enum": [
+						"active_worktree",
+						"ambiguous_worktree_target",
+						"dirty_worktree",
+						"git_callback_config",
+						"git_failed",
+						"git_unavailable",
+						"invalid_commit",
+						"invalid_worktree_name",
+						"invalid_worktree_pid",
+						"invalid_worktree_state",
+						"invalid_worktree_topology",
+						"missing_worktree_state",
+						"nested_worktree_storage",
+						"not_git_repo",
+						"overlapping_worktree_storage",
+						"runtime_busy",
+						"unmanaged_worktree",
+						"unsafe_worktree_container",
+						"unsafe_worktree_state",
+						"unsupported_worktree_repository",
+						"unverified_created_worktree",
+						"worktree_branch_changed",
+						"worktree_branch_checked_out",
+						"worktree_branch_conflict",
+						"worktree_config_unavailable",
+						"worktree_include_path_changed",
+						"worktree_include_too_large",
+						"worktree_locked",
+						"worktree_management_unavailable",
+						"worktree_operation_failed",
+						"worktree_setup_checkout_changed",
+						"worktree_setup_host_escalation_disallowed",
+						"worktree_setup_launch_failed",
+						"worktree_setup_policy_changed",
+						"worktree_setup_sandbox_unavailable",
+						"worktree_state_busy",
+						"workspace_unavailable"
+					]
+				},
+				"matching_targets": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": [
+				"reason"
+			]
+		},
+		"WorktreeListParams": {
+			"type": "object",
+			"properties": {},
+			"additionalProperties": false
+		},
+		"WorktreeListResult": {
+			"type": "object",
+			"properties": {
+				"worktrees": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/WorktreeEntry"
+					}
+				},
+				"current_workspace_root": {
+					"type": "string"
+				},
+				"primary_root": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"worktrees",
+				"current_workspace_root"
+			]
+		},
+		"WorktreePruneParams": {
+			"type": "object",
+			"properties": {},
+			"additionalProperties": false
+		},
+		"WorktreePruneResult": {
+			"type": "object",
+			"properties": {
+				"pruned_state_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"cleared_pid_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"removed_empty_containers": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				}
+			},
+			"required": [
+				"pruned_state_count",
+				"cleared_pid_count",
+				"removed_empty_containers"
+			]
+		},
+		"WorktreeRemoveParams": {
+			"type": "object",
+			"properties": {
+				"target": {
+					"type": "string"
+				},
+				"force": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"target"
+			],
+			"additionalProperties": false
+		},
+		"WorktreeRemoveResult": {
+			"type": "object",
+			"properties": {
+				"removed_path": {
+					"type": "string"
+				},
+				"deleted_branch": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"removed_path",
+				"deleted_branch"
 			]
 		}
 	}

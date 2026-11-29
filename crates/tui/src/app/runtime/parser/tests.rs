@@ -699,37 +699,6 @@ fn parse_compaction_complete_event_as_compaction_line() {
 }
 
 #[test]
-fn lane_create_tool_call_is_summarized_without_seed_body() {
-    let payload = json!({
-        "jsonrpc": "2.0",
-        "method": "agent.event",
-        "params": {
-            "event": {
-                "type": "tool_call",
-                "tool": "lane_create",
-                "tool_call_id": "tool-1",
-                "args": {
-                    "task_id": "tui-diff-display-enhancement",
-                    "mux_backend": "tmux",
-                    "seed_context": "Very long initial text that should not be displayed in full"
-                }
-            }
-        }
-    })
-    .to_string();
-    let RuntimeMsg::Agent(AgentMsg::ToolCallStart { lines, .. }) = parse_runtime_output(&payload)
-    else {
-        panic!("unexpected runtime message");
-    };
-    assert_eq!(lines.len(), 1);
-    let line = lines[0].plain_text();
-    assert!(line.contains("LaneCreate:"));
-    assert!(line.contains("task=tui-diff-display-enhancement"));
-    assert!(line.contains("+seed"));
-    assert!(!line.contains("Very long initial text"));
-}
-
-#[test]
 fn web_search_tool_call_is_rendered_as_compact_summary() {
     let payload = json!({
         "jsonrpc": "2.0",
@@ -1028,49 +997,6 @@ fn webfetch_tool_result_uses_single_summary_line() {
         update.fallback_summary.plain_text(),
         "✔ WebFetch: example.com/docs/guide (2 KB, 182 ms, truncated)"
     );
-}
-
-#[test]
-fn lane_create_tool_result_shows_compact_hints() {
-    let payload = json!({
-            "jsonrpc": "2.0",
-            "method": "agent.event",
-            "params": {
-                "event": {
-                    "type": "tool_result",
-                    "tool": "lane_create",
-                    "tool_call_id": "tool-1",
-                    "is_error": false,
-                    "result": {
-                        "ok": true,
-                        "lane": {
-                            "lane_id": "bf5735ae-58c9-4a7e-af6f-25f7f97e1b7e",
-                            "task_id": "tui-diff-display-enhancement",
-                            "state": "running",
-                            "worktree_path": "/home/user/project/.codelia/worktrees/tui-diff-display-enhancement-bf5735ae"
-                        },
-                        "hints": {
-                            "attach_command": "tmux attach -t 'codelia-lane-bf5735ae'"
-                        }
-                    }
-                }
-            }
-        })
-        .to_string();
-    let RuntimeMsg::Agent(AgentMsg::ToolCallResult { lines, .. }) = parse_runtime_output(&payload)
-    else {
-        panic!("unexpected runtime message");
-    };
-    let texts = lines.iter().map(LogLine::plain_text).collect::<Vec<_>>();
-    assert!(texts.iter().any(|line| line.contains("lane: bf5735ae")));
-    assert!(texts
-        .iter()
-        .any(|line| line.contains("task: tui-diff-display-enhancement")));
-    assert!(texts.iter().any(|line| line.contains("state: running")));
-    assert!(texts
-        .iter()
-        .any(|line| line.contains("attach: tmux attach -t")));
-    assert!(!texts.iter().any(|line| line.contains("\"ok\":true")));
 }
 
 #[test]
@@ -2181,7 +2107,7 @@ fn parse_runtime_output_formats_structured_permission_ready_as_status_summary() 
 
 #[test]
 fn parse_runtime_output_hides_legacy_permission_raw_args_text_event() {
-    let raw = r#"{"method":"agent.event","params":{"event":{"type":"text","content":"Permission request raw args (lane_create):\n{\"task_id\":\"t1\"}"}}}"#;
+    let raw = r#"{"method":"agent.event","params":{"event":{"type":"text","content":"Permission request raw args (shell):\n{\"task_id\":\"t1\"}"}}}"#;
     let parsed = parse_runtime_output(raw);
     assert!(matches!(parsed, RuntimeMsg::Ignored));
 }

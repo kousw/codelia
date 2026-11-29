@@ -13,3 +13,5 @@ These documents are **historical records retained for context only**. They do no
 | [`implementation-plan.md`](./implementation-plan.md) | Early bootstrap implementation ordering plan | [`../specs/README.md`](../specs/README.md) |
 | [`packages-refactor-priorities-2026-02.md`](./packages-refactor-priorities-2026-02.md) | Completed 2026-02 package-refactor plan | [`../reference-architecture.md`](../reference-architecture.md) |
 | [`openrouter-core-connector.md`](./openrouter-core-connector.md) | Completed OpenRouter connector extraction note | [`../specs/providers/openrouter.md`](../specs/providers/openrouter.md) |
+| [`lane-multiplexer.md`](./lane-multiplexer.md) | Retired multiplexer-based worktree orchestration | [Worktree management](../specs/worktree.md) |
+| [`tui-lane-command-interactive.md`](./tui-lane-command-interactive.md) | Retired TUI lane commands | [TUI operation reference](../specs/tui-operation-reference.md) |

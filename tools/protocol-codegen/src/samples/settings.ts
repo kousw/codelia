@@ -247,6 +247,15 @@ export const settingsSamples: Sample[] = [
 			confined_launch_enabled: false,
 			issue: "review_config_unavailable",
 		}),
+		typed("inherited confined launch", {
+			state: "off",
+			confined_launch_enabled: true,
+			confined_launch_inherited: true,
+		}),
+		invalid("non-boolean inherited confined launch", {
+			state: "off",
+			confined_launch_inherited: 1,
+		}),
 		invalid("missing state", { mode: "follow" }),
 	]),
 	...group("ui_to_runtime_request", "model.list", [

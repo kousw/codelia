@@ -220,7 +220,7 @@ const cloneContract = (
 });
 
 const defaultWorkspaceRoot = (): string =>
-	process.env.CODELIA_SANDBOX_ROOT
+	process.env.CODELIA_SANDBOX_ROOT?.trim()
 		? path.resolve(process.env.CODELIA_SANDBOX_ROOT)
 		: process.cwd();
 

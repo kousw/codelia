@@ -83,3 +83,7 @@ capability the sender checks before sending.
 | `ui.pick.cancelled` | runtime → UI | notification | `UiPickCancelledParams` | - | UI `supports_pick` |
 | `ui.pick.request` | runtime → UI | request | `UiPickRequestParams` | `UiPickResult` | UI `supports_pick` |
 | `ui.prompt.request` | runtime → UI | request | `UiPromptRequestParams` | `UiPromptResult` | UI `supports_prompt` |
+| `worktree.create` | UI → runtime | request | `WorktreeCreateParams` | `WorktreeCreateResult` | server `supports_worktree_management` |
+| `worktree.list` | UI → runtime | request | `WorktreeListParams` | `WorktreeListResult` | server `supports_worktree_management` |
+| `worktree.prune` | UI → runtime | request | `WorktreePruneParams` | `WorktreePruneResult` | server `supports_worktree_management` |
+| `worktree.remove` | UI → runtime | request | `WorktreeRemoveParams` | `WorktreeRemoveResult` | server `supports_worktree_management` |

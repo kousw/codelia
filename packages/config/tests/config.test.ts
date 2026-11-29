@@ -23,6 +23,7 @@ describe("@codelia/config", () => {
 			image_generation: "global",
 			tui: "global",
 			update: "global",
+			worktree: "global",
 		});
 	});
 

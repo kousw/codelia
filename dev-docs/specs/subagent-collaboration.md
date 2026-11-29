@@ -21,9 +21,9 @@ the shared default does not overwrite their prompts.
 
 ## Execution and permission contract
 
-- Default workspace_access is read-write in the same live workspace as the
-  parent. Explicit read-only remains available. Worktrees are optional future
-  isolation, not a prerequisite for delegation that edits files.
+- The default is read-write access in the parent's live workspace. Use
+  `workspace_mode: "worktree"` for a dedicated checkout. Both modes support
+  explicit read-only access. [Worktree lease contract](./task-orchestration.md#38-workspace-lease)
 - Child tools: read/read_line/list_files/search_files and own-session
   conversation_search/conversation_read (when supported by the child store), edit/write/shell in writable
   mode, and task_send_message/task_receive_messages/task_list for communication.

@@ -1,14 +1,14 @@
-use crate::app::handlers::panels::{
-    request_session_history, request_session_list, request_session_open,
-};
+use crate::app::handlers::panels::{request_session_history, request_session_open};
 use crate::app::runtime::{send_model_list, RuntimeTx};
 use crate::app::state::LogKind;
 use crate::app::{AppState, ModelListMode, ModelSetScope, PendingRpc};
 use crate::entry::cli::{resolve_version_label, ResumeMode};
+use crate::protocol::SessionListScope;
 use std::path::{Path, PathBuf};
 
 const MAX_UPDATE_NOTICE_BYTES: u64 = 8 * 1024;
 const MAX_UPDATE_NOTICES: usize = 4;
+const MAX_STARTUP_NOTICES: usize = 8;
 const MAX_UPDATE_NOTICE_CHARS: usize = 300;
 
 fn sanitize_notice_line(raw: &str) -> Option<String> {
@@ -22,6 +22,13 @@ fn sanitize_notice_line(raw: &str) -> Option<String> {
     }
     let truncated: String = trimmed.chars().take(MAX_UPDATE_NOTICE_CHARS).collect();
     Some(truncated)
+}
+
+pub(crate) fn sanitize_startup_notices(raw: &[String]) -> Vec<String> {
+    raw.iter()
+        .filter_map(|item| sanitize_notice_line(item))
+        .take(MAX_STARTUP_NOTICES)
+        .collect()
 }
 
 pub(crate) fn read_update_notices_from_path(path: &Path) -> Vec<String> {
@@ -113,6 +120,14 @@ pub(crate) fn build_initial_app(
         app.push_line(LogKind::Space, "");
     }
 
+    let startup_notices = sanitize_startup_notices(&launch.startup_notices);
+    if !startup_notices.is_empty() {
+        for notice in startup_notices {
+            app.push_line(LogKind::Status, notice);
+        }
+        app.push_line(LogKind::Space, "");
+    }
+
     if pending_initial_message.is_some() {
         app.push_line(
             LogKind::Status,
@@ -164,8 +179,9 @@ pub(crate) fn apply_resume_startup(
     app: &mut AppState,
     tx: &mut dyn RuntimeTx,
     resume_mode: ResumeMode,
+    initialize_id: String,
 ) {
-    match resume_mode {
+    let resume_scope = match resume_mode {
         ResumeMode::Id(session_id) => {
             let short_id: String = session_id.chars().take(8).collect();
             app.runtime_info.session_id = Some(session_id);
@@ -175,24 +191,61 @@ pub(crate) fn apply_resume_startup(
                 request_session_open(app, tx, &session_id);
                 request_session_history(app, tx, &session_id);
             }
+            None
         }
-        ResumeMode::Picker => {
+        ResumeMode::Picker(scope) => {
+            let label = if scope == SessionListScope::Repository {
+                "repository"
+            } else {
+                "current worktree"
+            };
             app.push_line(
                 LogKind::Status,
-                "Resume picker: Current workspace only. Press A to show all sessions.",
+                format!("Resume picker: {label}. Press A to switch scope."),
             );
             app.push_line(LogKind::Space, "");
-            request_session_list(app, tx, false);
+            Some(scope)
         }
-        ResumeMode::None => {}
-    }
+        ResumeMode::None => None,
+    };
+    app.rpc_pending
+        .insert(initialize_id, PendingRpc::Initialize { resume_scope });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::read_update_notices_from_path;
+    use super::{read_update_notices_from_path, sanitize_startup_notices};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn sanitizes_and_caps_startup_notices() {
+        let raw = vec![
+            "Skipped worktree include a\n\u{1b}[31m".to_string(),
+            "   ".to_string(),
+            "n2".to_string(),
+            "n3".to_string(),
+            "n4".to_string(),
+            "n5".to_string(),
+            "n6".to_string(),
+            "n7".to_string(),
+            "n8".to_string(),
+            "n9".to_string(),
+        ];
+        assert_eq!(
+            sanitize_startup_notices(&raw),
+            vec![
+                "Skipped worktree include a  [31m",
+                "n2",
+                "n3",
+                "n4",
+                "n5",
+                "n6",
+                "n7",
+                "n8",
+            ]
+        );
+    }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()

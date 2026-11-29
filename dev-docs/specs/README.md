@@ -39,10 +39,9 @@ implemented behavior.
 | [`agents-hierarchy-loading.md`](./agents-hierarchy-loading.md) | Mixed | AGENTS hierarchy loading and planned events |
 | [`context-management.md`](./context-management.md) | Unstated | Tool-output cache and compaction |
 | [`goals.md`](./goals.md) | Implemented | Session goals, bounded continuation and token accounting in the local TUI |
-| [`task-orchestration.md`](./task-orchestration.md) | Mixed | Implemented task/shell substrate and fresh shared-workspace subagents; session-owned lifecycle, typed reasons, lineage and finite bounds; planned worktree and aggregate-budget enforcement |
+| [`task-orchestration.md`](./task-orchestration.md) | Mixed | Task/shell substrate and fresh subagents in shared workspaces or separate worktrees. Aggregate-budget enforcement is planned. |
 | [`subagent-collaboration.md`](./subagent-collaboration.md) | Implemented | Shared writing, parent/child/sibling mailboxes, parent approval and shell execution, safe-boundary context injection |
-| [`lane-multiplexer.md`](./lane-multiplexer.md) | Implemented | Legacy `tmux` worktree lane orchestration (planned to be superseded by `worktree.md`) |
-| [`worktree.md`](./worktree.md) | Proposed | Multiplexer-free Git worktree management, policy inheritance, setup, and lane migration strategy |
+| [`worktree.md`](./worktree.md) | Mixed | Managed Git worktrees for CLI, TUI, and subagents, with policy inheritance and gated setup. Desktop integration is planned. |
 | [`session-resume-semantics.md`](./session-resume-semantics.md) | Implemented | Core session resume semantics |
 
 ## Providers and models
@@ -120,7 +119,6 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`tui-inline-scrollback-validation.md`](./tui-inline-scrollback-validation.md) | Implemented | Inline scrollback validation record |
 | [`tui-input-queueing.md`](./tui-input-queueing.md) | Implemented | Local in-memory prompt FIFO and queue commands |
 | [`tui-run-steer.md`](./tui-run-steer.md) | Implemented | Mid-run steer injection at safe step boundaries with queue fallback |
-| [`tui-lane-command-interactive.md`](./tui-lane-command-interactive.md) | Implemented | Interactive `/lane` list, status, close, and create flow |
 | [`tui-remote-runtime-ssh.md`](./tui-remote-runtime-ssh.md) | Proposed | Remote runtime over SSH |
 | [`tui-wrap-indent-continuation.md`](./tui-wrap-indent-continuation.md) | Proposed | Wrapped-line indentation |
 
@@ -147,7 +145,7 @@ contracts unless a document explicitly records implemented behavior.
 | Document | Status | Purpose |
 | --- | --- | --- |
 | [`backlog.md`](./backlog.md) | Backlog | Canonical deferred work inventory |
-| [`../archive/README.md`](../archive/README.md) | Historical | Superseded bootstrap architecture, implementation plans, and historical design notes |
+| [`../archive/README.md`](../archive/README.md) | Historical | Retired lane specs, superseded bootstrap architecture, and implementation plans |
 
 ## Placement rule
 

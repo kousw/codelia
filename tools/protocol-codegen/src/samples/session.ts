@@ -107,6 +107,11 @@ export const sessionSamples: Sample[] = [
 	]),
 	...group("ui_to_runtime_request", "session.list", [
 		typed("all sessions", { limit: 50, scope: "all", include_archived: true }),
+		typed("repository sessions", { scope: "repository" }),
+		invalid("invalid repository workspace root", {
+			scope: "repository",
+			workspace_root: [],
+		}),
 		typed("defaults", {}),
 		invalid("unknown scope", { scope: "everything" }, "typed"),
 	]),

@@ -23,12 +23,21 @@ export const isSubagentFileRead = (
 	operation: unknown,
 ): operation is SubagentFileRead =>
 	FILE_READ_TOOLS.some((tool) => tool === operation);
+
+export type ChildWorkspaceBinding = Readonly<{
+	taskId: string;
+	mode: "live_workspace" | "worktree";
+	canonicalRoot: string;
+	rootIdentity: string;
+}>;
+
 export type SubagentLaunchInput = {
 	version: 1;
 	task_id: string;
 	lineage: SubagentLineage;
 	prompt: string;
 	workspace_root: string;
+	workspace_mode?: ChildWorkspaceBinding["mode"];
 	protected_paths?: string[];
 	model: ResolvedModelConfig;
 	permission: {
@@ -80,6 +89,7 @@ export type SubagentParentContext = {
 	subagent?: SubagentConfig;
 	workspace_root: string;
 	protected_paths?: string[];
+	read_local_worktree_policy?: boolean;
 	model: ResolvedModelConfig;
 	approval_mode?: ApprovalMode;
 	sandbox_mode?: SandboxMode;

@@ -5,7 +5,6 @@ mod components;
 mod context_inspect;
 mod formatters;
 mod image;
-mod lane;
 mod mcp;
 mod model;
 mod panel_builders;
@@ -18,6 +17,7 @@ mod tasks;
 pub(crate) mod telemetry;
 #[cfg(test)]
 mod tests;
+mod worktree;
 
 use self::formatters::push_rpc_error;
 use crate::app::handlers;
@@ -34,8 +34,6 @@ pub(crate) type RuntimeReceiver = Receiver<String>;
 pub(super) use formatters::push_shell_stream_preview;
 #[cfg(test)]
 pub(crate) use formatters::{push_bang_stream_preview, truncate_bang_preview_line};
-#[cfg(test)]
-pub(crate) use lane::apply_lane_list_result;
 #[cfg(test)]
 pub(crate) use run_control::handle_run_start_response;
 
@@ -105,7 +103,12 @@ pub(crate) fn drain_runtime_messages(
     }
 }
 
-fn handle_initialize_response(app: &mut AppState, response: RpcResponse) {
+fn handle_initialize_response(
+    app: &mut AppState,
+    response: RpcResponse,
+    tx: &mut dyn RuntimeTx,
+    resume_scope: Option<crate::protocol::SessionListScope>,
+) {
     if let Some(error) = response.error {
         push_rpc_error(app, "initialize", &error);
         return;
@@ -115,6 +118,9 @@ fn handle_initialize_response(app: &mut AppState, response: RpcResponse) {
     };
     if let Some(result) = decode_response_result::<methods::Initialize>(app, result) {
         apply_initialize_result(app, &result);
+        if let Some(scope) = resume_scope {
+            crate::app::handlers::panels::request_session_list(app, tx, scope);
+        }
     }
 }
 
@@ -188,25 +194,45 @@ fn apply_initialize_result(app: &mut AppState, result: &InitializeResult) {
                 );
             }
         }
-        let reviewer_state = tui.auto_review.as_ref().map(|state| state.as_str());
-        let reviewer_issue = tui.auto_review_issue.as_ref().map(|issue| issue.as_str());
-        if !auto_review::push_confined_status(
-            app,
-            reviewer_state,
-            tui.auto_review_confined_launch_enabled,
-            tui.auto_review_confined_launch_issue
-                .as_ref()
-                .map(|issue| issue.as_str()),
-            reviewer_issue,
-        ) {
-            if let Some(message) = match reviewer_state {
-                Some("off") => Some("Auto approve is off."),
-                Some("active") => Some("Auto approve is on."),
-                Some("unavailable") => Some(auto_review::unavailable_message(reviewer_issue)),
-                _ => None,
-            } {
-                app.push_line(LogKind::Status, message);
-            }
+    }
+
+    let local = result.local_host.as_ref();
+    let tui = result.tui.as_ref();
+    let reviewer_state = local
+        .and_then(|host| host.auto_review.as_ref())
+        .or_else(|| tui.and_then(|tui| tui.auto_review.as_ref()))
+        .map(|state| state.as_str());
+    let reviewer_issue = local
+        .and_then(|host| host.auto_review_issue.as_ref())
+        .or_else(|| tui.and_then(|tui| tui.auto_review_issue.as_ref()))
+        .map(|issue| issue.as_str());
+    let confined_enabled = local
+        .and_then(|host| host.auto_review_confined_launch_enabled)
+        .or_else(|| tui.and_then(|tui| tui.auto_review_confined_launch_enabled));
+    let confined_issue = local
+        .and_then(|host| host.auto_review_confined_launch_issue.as_ref())
+        .or_else(|| tui.and_then(|tui| tui.auto_review_confined_launch_issue.as_ref()))
+        .map(|issue| issue.as_str());
+    let inherited = local
+        .and_then(|host| host.auto_review_confined_launch_inherited)
+        .or_else(|| tui.and_then(|tui| tui.auto_review_confined_launch_inherited));
+    app.auto_review_confined_launch_inherited =
+        inherited == Some(true) && confined_enabled != Some(false);
+    if !auto_review::push_confined_status(
+        app,
+        reviewer_state,
+        confined_enabled,
+        confined_issue,
+        reviewer_issue,
+    ) {
+        let message = match reviewer_state {
+            Some("off") => Some("Auto approve is off."),
+            Some("active") => Some(auto_review::active_message(app)),
+            Some("unavailable") => Some(auto_review::unavailable_message(reviewer_issue)),
+            _ => None,
+        };
+        if let Some(message) = message {
+            app.push_line(LogKind::Status, message);
         }
     }
 
@@ -240,6 +266,8 @@ fn apply_initialize_result(app: &mut AppState, result: &InitializeResult) {
     info.supports_telemetry = caps.supports_telemetry.unwrap_or(false);
     info.supports_model_ultrafast = caps.supports_model_ultrafast.unwrap_or(false);
     info.supports_scoped_logout = caps.supports_scoped_logout.unwrap_or(false);
+    info.supports_session_list_repository = caps.supports_session_list_repository.unwrap_or(false);
+    info.supports_worktree_management = caps.supports_worktree_management.unwrap_or(false);
     info.supports_session_lifecycle = caps.supports_session_lifecycle.unwrap_or(false);
     info.supports_auto_review_configure = caps.supports_auto_review_configure.unwrap_or(false);
     info.supports_project_allow_trust = caps.supports_project_allow_trust.unwrap_or(false);
@@ -282,6 +310,42 @@ mod scoped_logout_tests {
                 &initialize_result(serde_json::json!({"tui": {"auto_review": status}})),
             );
             assert_eq!(app.log.last().unwrap().plain_text(), message);
+        }
+    }
+
+    #[test]
+    fn initialize_reads_inherited_auto_approve_from_local_host_or_tui() {
+        for field in ["local_host", "tui"] {
+            let mut app = AppState::default();
+            let mut fields = serde_json::json!({
+                "server_capabilities": {"supports_worktree_management": true}
+            });
+            fields[field] = serde_json::json!({
+                "auto_review": "active",
+                "auto_review_confined_launch_enabled": true,
+                "auto_review_confined_launch_inherited": true
+            });
+            apply_initialize_result(&mut app, &initialize_result(fields));
+            assert!(app.runtime_info.supports_worktree_management);
+            assert!(app.auto_review_confined_launch_inherited);
+            assert_eq!(
+                app.log.last().unwrap().plain_text(),
+                "Auto approve is on (inherited)."
+            );
+
+            apply_initialize_result(
+                &mut app,
+                &initialize_result(serde_json::json!({
+                    "local_host": {"auto_review": "off", "auto_review_confined_launch_enabled": false},
+                    "server_capabilities": {}
+                })),
+            );
+            assert!(!app.runtime_info.supports_worktree_management);
+            assert!(!app.auto_review_confined_launch_inherited);
+            assert_eq!(
+                app.log.last().unwrap().plain_text(),
+                "Auto approve is off for this workspace."
+            );
         }
     }
 
@@ -347,9 +411,11 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
     }
     if let Some(pending) = app.rpc_pending.take(&response.id) {
         match pending {
-            PendingRpc::Initialize => handle_initialize_response(app, response),
-            PendingRpc::SessionList { show_all } => {
-                session::handle_session_list_response(app, response, show_all)
+            PendingRpc::Initialize { resume_scope } => {
+                handle_initialize_response(app, response, tx, resume_scope)
+            }
+            PendingRpc::SessionList { scope } => {
+                session::handle_session_list_response(app, response, scope)
             }
             PendingRpc::SessionUpdate => session::handle_session_update_response(app, response),
             PendingRpc::SessionHistory => session::handle_session_history_response(app, response),
@@ -361,10 +427,16 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
             PendingRpc::McpList { detail_id } => {
                 mcp::handle_mcp_list_response(app, response, detail_id.as_deref())
             }
-            PendingRpc::LaneList => lane::handle_lane_list_response(app, response),
-            PendingRpc::LaneStatus => lane::handle_lane_status_response(app, response),
-            PendingRpc::LaneClose => lane::handle_lane_close_response(app, response, tx),
-            PendingRpc::LaneCreate => lane::handle_lane_create_response(app, response, tx),
+            PendingRpc::WorktreeList => worktree::handle_list(app, response),
+            PendingRpc::WorktreeCreate { refresh } => {
+                worktree::handle_create(app, response, tx, refresh)
+            }
+            PendingRpc::WorktreeRemove { refresh } => {
+                worktree::handle_remove(app, response, tx, refresh)
+            }
+            PendingRpc::WorktreePrune { refresh } => {
+                worktree::handle_prune(app, response, tx, refresh)
+            }
             PendingRpc::SkillsList { query, scope } => {
                 skills::handle_skills_list_response(app, response, query, scope)
             }
@@ -434,3 +506,6 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
 
     false
 }
+
+#[cfg(test)]
+mod worktree_tests;

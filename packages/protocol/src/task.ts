@@ -97,6 +97,10 @@ export const TaskInfoSchema = TaskSummarySchema.extend({
 	stderr_cache_id: z.string().optional(),
 	truncated: TaskOutputTruncatedSchema.optional(),
 	worktree_path: z.string().optional(),
+	branch: nullish(z.string()),
+	base_sha: z.string().optional(),
+	head_sha: nullish(z.string()),
+	has_changes: z.boolean().optional(),
 	artifacts: z.array(TaskArtifactSchema).optional(),
 }).meta({ id: "TaskInfo" });
 export type TaskInfo = z.infer<typeof TaskInfoSchema>;

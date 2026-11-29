@@ -15,6 +15,7 @@ import {
 } from "@codelia/storage";
 import { resolveConfigPath, resolveProjectConfigPath } from "./config";
 import type { RuntimeState } from "./runtime-state";
+import { inspectWorktreeLinkage } from "./worktree/identity";
 
 // Approval is opt-in. A malformed or unknown restriction must never be
 // normalized away and accidentally turn a scoped rule into a blanket allow.
@@ -124,11 +125,16 @@ export function localPermissionAllowRevision(
 	root: string,
 ): string {
 	if (!isLocal(state)) return "";
-	const store = resolveStoragePaths().projectsFile;
+	const storage = resolveStoragePaths();
+	const store = storage.projectsFile;
+	const linkage = inspectWorktreeLinkage(root, storage);
 	return JSON.stringify([
 		root,
 		store,
 		fileRevision(store),
+		linkage.candidateParentRoot,
+		linkage.verifiedParentRoot,
+		linkage.revision,
 		state.sandboxMode.source,
 		state.sandboxMode.legacy,
 	]);
@@ -158,14 +164,23 @@ export async function getProjectAllowTrust(state: RuntimeState, root: string) {
 	const store = new ProjectsPolicyStore();
 	const policy = await store.loadUserOwned(canonical);
 	const project = policy?.projects?.[canonical];
+	const { verifiedParentRoot } = inspectWorktreeLinkage(canonical);
+	const parent = verifiedParentRoot
+		? (await store.loadUserOwned(verifiedParentRoot))?.projects?.[
+				verifiedParentRoot
+			]
+		: undefined;
 	const trustworthyStore =
 		policy !== null || fileRevision(store.getFilePath()) === "missing";
 	const trusted =
 		trustworthyStore &&
 		(project?.trust_project_allows ??
+			parent?.trust_project_allows ??
 			inheritedTrust(
 				state,
-				project?.approval_mode ?? policy?.default?.approval_mode,
+				project?.approval_mode ??
+					parent?.approval_mode ??
+					policy?.default?.approval_mode,
 			));
 	const projectFile = resolveProjectConfigPath(canonical);
 	const globalFile = resolveConfigPath();
@@ -179,9 +194,16 @@ export async function getProjectAllowTrust(state: RuntimeState, root: string) {
 	const rules = sharedTrustedGlobal ? [] : projectAllows(projectFile);
 	if (projectRevision(state, root) !== revision)
 		throw new Error("project_allow_trust_changed");
-	const remembered = (project?.remembered_tool_allows ?? []).filter(
-		({ tool }) => configurableToolInvocations.has(tool),
-	);
+	const remembered = [
+		...new Set(
+			[
+				...(project?.remembered_tool_allows ?? []),
+				...(trustworthyStore ? (parent?.remembered_tool_allows ?? []) : []),
+			].map(({ tool }) => tool),
+		),
+	]
+		.filter((tool) => configurableToolInvocations.has(tool))
+		.map((tool) => ({ tool }));
 	return { trusted, rules, revision, remembered };
 }
 
@@ -235,6 +257,16 @@ export async function resolveLocalPermissionAllows(
 	];
 	if (!projectCurrent()) throw new Error("project_allow_trust_changed");
 	for (const rule of personal) bindings.set(rule, personalCurrent);
-	for (const rule of projectRules) bindings.set(rule, projectCurrent);
+	for (const rule of projectRules) {
+		bindings.set(rule, () => {
+			try {
+				return (
+					projectCurrent() && projectRevision(state, root) === project.revision
+				);
+			} catch {
+				return false;
+			}
+		});
+	}
 	return [...personal, ...projectRules];
 }

@@ -232,6 +232,10 @@ export class ProjectsPolicyStore {
 		return this.paths.projectsFile;
 	}
 
+	getStoragePaths(): StoragePaths {
+		return this.paths;
+	}
+
 	private async verifyWorkspaceLocation(
 		workspace: string,
 		configured: string,
@@ -371,6 +375,7 @@ export class ProjectsPolicyStore {
 
 	private async hasUnverifiableProtectedPaths(
 		workspace: string,
+		candidateWorkspaces: readonly string[],
 	): Promise<boolean> {
 		const configured = path.resolve(this.paths.projectsFile);
 		const canonicalParent = await fs.realpath(path.dirname(configured));
@@ -385,22 +390,32 @@ export class ProjectsPolicyStore {
 					([root, entry]) =>
 						entry.protected_paths?.length &&
 						path.isAbsolute(root) &&
-						path.relative(workspace, root) === "",
+						[workspace, ...candidateWorkspaces].some(
+							(candidate) => path.relative(candidate, root) === "",
+						),
 				),
 		);
 	}
 
 	async loadUserOwned(
 		workspace: string,
-		{ strict = false }: { strict?: boolean } = {},
+		{
+			strict = false,
+			candidateWorkspaces = [],
+		}: {
+			strict?: boolean;
+			candidateWorkspaces?: readonly string[];
+		} = {},
 	): Promise<ProjectsPolicyFile | null> {
 		let hasUnverifiablePaths: boolean;
 		try {
 			if (strict && !(await lstatIfPresent(this.paths.projectsFile)))
 				return null;
 			if (strict && process.geteuid?.() === undefined) {
-				hasUnverifiablePaths =
-					await this.hasUnverifiableProtectedPaths(workspace);
+				hasUnverifiablePaths = await this.hasUnverifiableProtectedPaths(
+					workspace,
+					candidateWorkspaces,
+				);
 			} else {
 				const file = await this.trustedPath(workspace, "read");
 				return (await this.readTrusted(file)).normalized;
@@ -469,6 +484,16 @@ export class ProjectsPolicyStore {
 		return changed;
 	}
 
+	async deleteProject(workspace: string): Promise<boolean> {
+		if (!(await lstatIfPresent(this.paths.projectsFile))) return false;
+		return this.updatePolicy(workspace, "write", (policy, projects) => {
+			if (!projects || !Object.hasOwn(projects, workspace)) return undefined;
+			const remaining = { ...projects };
+			delete remaining[workspace];
+			return { ...policy, projects: remaining };
+		});
+	}
+
 	private async updateProject(
 		workspace: string,
 		patch:
@@ -476,7 +501,37 @@ export class ProjectsPolicyStore {
 			| ((current: ProjectSandboxPolicy) => ProjectSandboxPolicy | undefined),
 		verify?: () => void,
 	): Promise<void> {
-		const file = await this.trustedPath(workspace, "create");
+		await this.updatePolicy(
+			workspace,
+			"create",
+			(policy, projects) => {
+				const changes =
+					typeof patch === "function"
+						? patch(projects?.[workspace] ?? {})
+						: patch;
+				if (!changes) return undefined;
+				return {
+					...policy,
+					projects: {
+						...projects,
+						[workspace]: { ...projects?.[workspace], ...changes },
+					},
+				};
+			},
+			verify,
+		);
+	}
+
+	private async updatePolicy(
+		workspace: string,
+		access: "write" | "create",
+		update: (
+			policy: Record<string, unknown>,
+			projects: Record<string, ProjectSandboxPolicy> | undefined,
+		) => Record<string, unknown> | undefined,
+		verify?: () => void,
+	): Promise<boolean> {
+		const file = await this.trustedPath(workspace, access);
 		const lock = await openUpdateLock(lockFileFor(file));
 		const temporary = `${file}.${randomUUID()}.tmp`;
 		try {
@@ -484,21 +539,11 @@ export class ProjectsPolicyStore {
 			const projects = policy.projects as
 				| Record<string, ProjectSandboxPolicy>
 				| undefined;
-			const changes =
-				typeof patch === "function"
-					? patch(projects?.[workspace] ?? {})
-					: patch;
-			if (!changes) {
+			const next = update(policy, projects);
+			if (!next) {
 				verify?.();
-				return;
+				return false;
 			}
-			const next = {
-				...policy,
-				projects: {
-					...projects,
-					[workspace]: { ...projects?.[workspace], ...changes },
-				},
-			};
 			await fs.writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, {
 				mode: 0o600,
 				flag: "wx",
@@ -508,8 +553,10 @@ export class ProjectsPolicyStore {
 				throw new Error("unsafe_projects_policy_path");
 			verify?.();
 			await fs.rename(temporary, file);
+			return true;
 		} finally {
 			lock.close();
+			// The temporary file may never have been created or was already renamed.
 			await fs.unlink(temporary).catch(() => undefined);
 		}
 	}

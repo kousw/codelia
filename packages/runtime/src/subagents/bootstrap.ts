@@ -19,6 +19,7 @@ export const subagentBootstrapSchema = z
 		task_id: z.string().uuid(),
 		prompt: z.string().min(1).max(32768),
 		workspace_root: z.string().refine(path.isAbsolute),
+		workspace_mode: z.enum(["live_workspace", "worktree"]).optional(),
 		protected_paths: z.array(z.string().refine(path.isAbsolute)).optional(),
 		lineage: z
 			.object({

@@ -177,10 +177,16 @@ pub(super) fn render_input(
 }
 
 pub(super) fn dialog_editor(app: &AppState) -> Option<(&InputState, bool)> {
-    match app.overlays.runtime_dialogs.visible_top()? {
-        VisibleRuntimeDialogRef::Confirm { input, .. } => Some((input, false)),
-        VisibleRuntimeDialogRef::Prompt(prompt) => Some((&prompt.input, prompt.state.secret)),
-        VisibleRuntimeDialogRef::Pick(_) => None,
+    match app.overlays.runtime_dialogs.visible_top() {
+        Some(VisibleRuntimeDialogRef::Confirm { input, .. }) => Some((input, false)),
+        Some(VisibleRuntimeDialogRef::Prompt(prompt)) => Some((&prompt.input, prompt.state.secret)),
+        None if !app.overlays.runtime_dialogs.is_any_open() => match &app.overlays.local_panel {
+            Some(crate::app::LocalPanel::WorktreeNamePrompt(prompt)) => {
+                Some((&prompt.input, false))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 

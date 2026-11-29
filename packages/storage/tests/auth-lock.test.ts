@@ -68,6 +68,7 @@ const paths = {
 	sessionsDir: ${JSON.stringify(configDir)},
 	toolOutputCacheDir: ${JSON.stringify(configDir)},
 	logsDir: ${JSON.stringify(configDir)},
+	worktreesDir: ${JSON.stringify(`${configDir}-worktrees`)},
 };
 const store = new McpAuthStore(paths);
 await store.update(async (auth) => {

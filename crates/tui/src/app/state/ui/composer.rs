@@ -13,7 +13,7 @@ struct SlashCommandSpec {
 const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/session",
-        usage: "/session [list [--all]|pin|unpin|archive|unarchive [session_id]]",
+        usage: "/session [list [--repo|--all]|pin|unpin|archive|unarchive [session_id]]",
         summary: "Manage sessions; archive removes diagnostics, compresses unpinned run history and preserves original messages",
     },
     SlashCommandSpec {
@@ -98,9 +98,9 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         summary: "Clear saved auth for one provider or all",
     },
     SlashCommandSpec {
-        command: "/lane",
-        usage: "/lane",
-        summary: "Open lane interactive flow",
+        command: "/worktree",
+        usage: "/worktree [list|create|remove|prune]",
+        summary: "List, create, remove or prune Git worktrees",
     },
     SlashCommandSpec {
         command: "/errors",

@@ -23,7 +23,9 @@ pub(super) fn handle(app: &mut AppState, response: RpcResponse) {
             return;
         }
     };
-    let (kind, message) = status(&result);
+    app.auto_review_confined_launch_inherited = result.confined_launch_inherited == Some(true)
+        && result.confined_launch_enabled != Some(false);
+    let (kind, message) = status(app, &result);
     let state = Some(result.state.as_str());
     if push_confined_status(
         app,
@@ -80,10 +82,16 @@ pub(super) fn push_confined_status(
             }
             true
         }
-        Some(true) if reviewer_state != Some("active") => {
+        _ if reviewer_state != Some("active")
+            && (confined_enabled == Some(true) || app.auto_review_confined_launch_inherited) =>
+        {
             app.push_line(
                 LogKind::Status,
-                "Auto approve is on for confined parent shell launches.",
+                if app.auto_review_confined_launch_inherited {
+                    "Auto approve is on (inherited) for confined parent shell launches."
+                } else {
+                    "Auto approve is on for confined parent shell launches."
+                },
             );
             if reviewer_state == Some("unavailable") {
                 app.push_line(
@@ -124,10 +132,18 @@ pub(super) fn unavailable_message(issue: Option<&str>) -> &'static str {
     }
 }
 
-fn status(result: &AutoReviewStatus) -> (LogKind, &'static str) {
+pub(super) fn active_message(app: &AppState) -> &'static str {
+    if app.auto_review_confined_launch_inherited {
+        "Auto approve is on (inherited)."
+    } else {
+        "Auto approve is on."
+    }
+}
+
+fn status(app: &AppState, result: &AutoReviewStatus) -> (LogKind, &'static str) {
     match Some(result.state.as_str()) {
         Some("off") => (LogKind::Status, "Auto approve is off."),
-        Some("active") => (LogKind::Status, "Auto approve is on."),
+        Some("active") => (LogKind::Status, active_message(app)),
         Some("unavailable") => {
             let issue = result.issue.as_ref().map(|issue| issue.as_str());
             let kind = if issue == Some("review_chat_provider_unresolved") {
@@ -147,6 +163,44 @@ fn status(result: &AutoReviewStatus) -> (LogKind, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configure_status_sets_and_clears_inherited_auto_approve() {
+        let mut app = AppState::default();
+        for (result, inherited, message) in [
+            (
+                serde_json::json!({"state": "active", "confined_launch_enabled": true, "confined_launch_inherited": true}),
+                true,
+                "Auto approve is on (inherited).",
+            ),
+            (
+                serde_json::json!({"state": "off", "confined_launch_enabled": false}),
+                false,
+                "Auto approve is off for this workspace.",
+            ),
+            (
+                serde_json::json!({"state": "off", "confined_launch_enabled": true, "confined_launch_inherited": true}),
+                true,
+                "Auto approve is on (inherited) for confined parent shell launches.",
+            ),
+            (
+                serde_json::json!({"state": "active", "confined_launch_enabled": true}),
+                false,
+                "Auto approve is on.",
+            ),
+        ] {
+            handle(
+                &mut app,
+                RpcResponse {
+                    id: "configure".into(),
+                    result: Some(result),
+                    error: None,
+                },
+            );
+            assert_eq!(app.auto_review_confined_launch_inherited, inherited);
+            assert_eq!(app.log.last().unwrap().plain_text(), message);
+        }
+    }
 
     #[test]
     fn reviewer_authentication_error_keeps_enabled_workspace_visible() {

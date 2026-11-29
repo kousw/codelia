@@ -1452,6 +1452,8 @@ pub struct AutoReviewStatus {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub confined_launch_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub confined_launch_inherited: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub confined_launch_issue: Option<AutoReviewConfinedLaunchIssue>,
     pub state: AutoReviewState,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
@@ -3328,6 +3330,8 @@ pub struct InitializeLocalHost {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub auto_review_confined_launch_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub auto_review_confined_launch_inherited: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub auto_review_confined_launch_issue: Option<AutoReviewConfinedLaunchIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub auto_review_issue: Option<AutoReviewIssue>,
@@ -3405,6 +3409,8 @@ pub struct InitializeResultTui {
     pub auto_review: Option<AutoReviewState>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub auto_review_confined_launch_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub auto_review_confined_launch_inherited: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub auto_review_confined_launch_issue: Option<AutoReviewConfinedLaunchIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
@@ -5926,6 +5932,10 @@ pub struct ServerCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_session_open: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_session_list_repository: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_worktree_management: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_image_generation: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_run_cancel: Option<bool>,
@@ -6074,6 +6084,7 @@ impl_object_serde!(SessionListResult);
 #[serde(from = "String", into = "String")]
 pub enum SessionListScope {
     CurrentWorkspace,
+    Repository,
     All,
     Unknown(String),
 }
@@ -6081,6 +6092,7 @@ impl SessionListScope {
     pub fn as_str(&self) -> &str {
         match self {
             Self::CurrentWorkspace => "current_workspace",
+            Self::Repository => "repository",
             Self::All => "all",
             Self::Unknown(value) => value,
         }
@@ -6090,6 +6102,7 @@ impl From<String> for SessionListScope {
     fn from(value: String) -> Self {
         match value.as_str() {
             "current_workspace" => Self::CurrentWorkspace,
+            "repository" => Self::Repository,
             "all" => Self::All,
             _ => Self::Unknown(value),
         }
@@ -6860,6 +6873,14 @@ pub struct TaskInfo {
     pub truncated: Option<TaskOutputTruncated>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub base_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub has_changes: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub artifacts: Option<Vec<TaskArtifact>>,
 }
@@ -7808,6 +7829,501 @@ pub struct UiSelection {
 }
 impl_object_serde!(UiSelection);
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeCreateParams {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub base_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub detach: Option<bool>,
+}
+impl_object_serde!(WorktreeCreateParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeCreateResult {
+    pub worktree: WorktreeEntry,
+    pub base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub copied_files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub skipped_files: Option<Vec<WorktreeCreateResultSkippedFilesItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub include_policy_warning: Option<WorktreeCreateResultIncludePolicyWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub setup_command: Option<WorktreeCreateResultSetupCommand>,
+}
+impl_object_serde!(WorktreeCreateResult);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum WorktreeCreateResultIncludePolicyWarning {
+    ProjectIncludeIgnored,
+    GlobalIncludeUntrusted,
+    Unknown(String),
+}
+impl WorktreeCreateResultIncludePolicyWarning {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ProjectIncludeIgnored => "project_include_ignored",
+            Self::GlobalIncludeUntrusted => "global_include_untrusted",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for WorktreeCreateResultIncludePolicyWarning {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "project_include_ignored" => Self::ProjectIncludeIgnored,
+            "global_include_untrusted" => Self::GlobalIncludeUntrusted,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<WorktreeCreateResultIncludePolicyWarning> for String {
+    fn from(value: WorktreeCreateResultIncludePolicyWarning) -> Self {
+        match value {
+            WorktreeCreateResultIncludePolicyWarning::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeCreateResultSetupCommand {
+    pub status: WorktreeCreateResultSetupCommandStatus,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_nullable")]
+    pub exit_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub reason: Option<WorktreeCreateResultSetupCommandReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub output_tail: Option<String>,
+}
+impl_object_serde!(WorktreeCreateResultSetupCommand);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum WorktreeCreateResultSetupCommandReason {
+    ActiveWorktree,
+    AmbiguousWorktreeTarget,
+    DirtyWorktree,
+    GitCallbackConfig,
+    GitFailed,
+    GitUnavailable,
+    InvalidCommit,
+    InvalidWorktreeName,
+    InvalidWorktreePid,
+    InvalidWorktreeState,
+    InvalidWorktreeTopology,
+    MissingWorktreeState,
+    NestedWorktreeStorage,
+    NotGitRepo,
+    OverlappingWorktreeStorage,
+    RuntimeBusy,
+    UnmanagedWorktree,
+    UnsafeWorktreeContainer,
+    UnsafeWorktreeState,
+    UnsupportedWorktreeRepository,
+    UnverifiedCreatedWorktree,
+    WorktreeBranchChanged,
+    WorktreeBranchCheckedOut,
+    WorktreeBranchConflict,
+    WorktreeConfigUnavailable,
+    WorktreeIncludePathChanged,
+    WorktreeIncludeTooLarge,
+    WorktreeLocked,
+    WorktreeManagementUnavailable,
+    WorktreeOperationFailed,
+    WorktreeSetupCheckoutChanged,
+    WorktreeSetupHostEscalationDisallowed,
+    WorktreeSetupLaunchFailed,
+    WorktreeSetupPolicyChanged,
+    WorktreeSetupSandboxUnavailable,
+    WorktreeStateBusy,
+    WorkspaceUnavailable,
+    Unknown(String),
+}
+impl WorktreeCreateResultSetupCommandReason {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ActiveWorktree => "active_worktree",
+            Self::AmbiguousWorktreeTarget => "ambiguous_worktree_target",
+            Self::DirtyWorktree => "dirty_worktree",
+            Self::GitCallbackConfig => "git_callback_config",
+            Self::GitFailed => "git_failed",
+            Self::GitUnavailable => "git_unavailable",
+            Self::InvalidCommit => "invalid_commit",
+            Self::InvalidWorktreeName => "invalid_worktree_name",
+            Self::InvalidWorktreePid => "invalid_worktree_pid",
+            Self::InvalidWorktreeState => "invalid_worktree_state",
+            Self::InvalidWorktreeTopology => "invalid_worktree_topology",
+            Self::MissingWorktreeState => "missing_worktree_state",
+            Self::NestedWorktreeStorage => "nested_worktree_storage",
+            Self::NotGitRepo => "not_git_repo",
+            Self::OverlappingWorktreeStorage => "overlapping_worktree_storage",
+            Self::RuntimeBusy => "runtime_busy",
+            Self::UnmanagedWorktree => "unmanaged_worktree",
+            Self::UnsafeWorktreeContainer => "unsafe_worktree_container",
+            Self::UnsafeWorktreeState => "unsafe_worktree_state",
+            Self::UnsupportedWorktreeRepository => "unsupported_worktree_repository",
+            Self::UnverifiedCreatedWorktree => "unverified_created_worktree",
+            Self::WorktreeBranchChanged => "worktree_branch_changed",
+            Self::WorktreeBranchCheckedOut => "worktree_branch_checked_out",
+            Self::WorktreeBranchConflict => "worktree_branch_conflict",
+            Self::WorktreeConfigUnavailable => "worktree_config_unavailable",
+            Self::WorktreeIncludePathChanged => "worktree_include_path_changed",
+            Self::WorktreeIncludeTooLarge => "worktree_include_too_large",
+            Self::WorktreeLocked => "worktree_locked",
+            Self::WorktreeManagementUnavailable => "worktree_management_unavailable",
+            Self::WorktreeOperationFailed => "worktree_operation_failed",
+            Self::WorktreeSetupCheckoutChanged => "worktree_setup_checkout_changed",
+            Self::WorktreeSetupHostEscalationDisallowed => "worktree_setup_host_escalation_disallowed",
+            Self::WorktreeSetupLaunchFailed => "worktree_setup_launch_failed",
+            Self::WorktreeSetupPolicyChanged => "worktree_setup_policy_changed",
+            Self::WorktreeSetupSandboxUnavailable => "worktree_setup_sandbox_unavailable",
+            Self::WorktreeStateBusy => "worktree_state_busy",
+            Self::WorkspaceUnavailable => "workspace_unavailable",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for WorktreeCreateResultSetupCommandReason {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "active_worktree" => Self::ActiveWorktree,
+            "ambiguous_worktree_target" => Self::AmbiguousWorktreeTarget,
+            "dirty_worktree" => Self::DirtyWorktree,
+            "git_callback_config" => Self::GitCallbackConfig,
+            "git_failed" => Self::GitFailed,
+            "git_unavailable" => Self::GitUnavailable,
+            "invalid_commit" => Self::InvalidCommit,
+            "invalid_worktree_name" => Self::InvalidWorktreeName,
+            "invalid_worktree_pid" => Self::InvalidWorktreePid,
+            "invalid_worktree_state" => Self::InvalidWorktreeState,
+            "invalid_worktree_topology" => Self::InvalidWorktreeTopology,
+            "missing_worktree_state" => Self::MissingWorktreeState,
+            "nested_worktree_storage" => Self::NestedWorktreeStorage,
+            "not_git_repo" => Self::NotGitRepo,
+            "overlapping_worktree_storage" => Self::OverlappingWorktreeStorage,
+            "runtime_busy" => Self::RuntimeBusy,
+            "unmanaged_worktree" => Self::UnmanagedWorktree,
+            "unsafe_worktree_container" => Self::UnsafeWorktreeContainer,
+            "unsafe_worktree_state" => Self::UnsafeWorktreeState,
+            "unsupported_worktree_repository" => Self::UnsupportedWorktreeRepository,
+            "unverified_created_worktree" => Self::UnverifiedCreatedWorktree,
+            "worktree_branch_changed" => Self::WorktreeBranchChanged,
+            "worktree_branch_checked_out" => Self::WorktreeBranchCheckedOut,
+            "worktree_branch_conflict" => Self::WorktreeBranchConflict,
+            "worktree_config_unavailable" => Self::WorktreeConfigUnavailable,
+            "worktree_include_path_changed" => Self::WorktreeIncludePathChanged,
+            "worktree_include_too_large" => Self::WorktreeIncludeTooLarge,
+            "worktree_locked" => Self::WorktreeLocked,
+            "worktree_management_unavailable" => Self::WorktreeManagementUnavailable,
+            "worktree_operation_failed" => Self::WorktreeOperationFailed,
+            "worktree_setup_checkout_changed" => Self::WorktreeSetupCheckoutChanged,
+            "worktree_setup_host_escalation_disallowed" => Self::WorktreeSetupHostEscalationDisallowed,
+            "worktree_setup_launch_failed" => Self::WorktreeSetupLaunchFailed,
+            "worktree_setup_policy_changed" => Self::WorktreeSetupPolicyChanged,
+            "worktree_setup_sandbox_unavailable" => Self::WorktreeSetupSandboxUnavailable,
+            "worktree_state_busy" => Self::WorktreeStateBusy,
+            "workspace_unavailable" => Self::WorkspaceUnavailable,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<WorktreeCreateResultSetupCommandReason> for String {
+    fn from(value: WorktreeCreateResultSetupCommandReason) -> Self {
+        match value {
+            WorktreeCreateResultSetupCommandReason::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum WorktreeCreateResultSetupCommandStatus {
+    Skipped,
+    Completed,
+    Failed,
+    Cancelled,
+    Unknown(String),
+}
+impl WorktreeCreateResultSetupCommandStatus {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Skipped => "skipped",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for WorktreeCreateResultSetupCommandStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "skipped" => Self::Skipped,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<WorktreeCreateResultSetupCommandStatus> for String {
+    fn from(value: WorktreeCreateResultSetupCommandStatus) -> Self {
+        match value {
+            WorktreeCreateResultSetupCommandStatus::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeCreateResultSkippedFilesItem {
+    pub path: String,
+    pub reason: String,
+}
+impl_object_serde!(WorktreeCreateResultSkippedFilesItem);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeEntry {
+    pub path: String,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub head_sha: Option<String>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub is_main: bool,
+    pub is_current: bool,
+    pub managed: bool,
+    pub active: bool,
+    #[serde(deserialize_with = "deserialize_int_nullable")]
+    pub pid: Option<i64>,
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub lock_reason: Option<String>,
+    pub prunable: bool,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub dirty: Option<bool>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub base_sha: Option<String>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub created_branch: Option<String>,
+}
+impl_object_serde!(WorktreeEntry);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeErrorData {
+    pub reason: WorktreeErrorDataReason,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub matching_targets: Option<Vec<String>>,
+}
+impl_object_serde!(WorktreeErrorData);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum WorktreeErrorDataReason {
+    ActiveWorktree,
+    AmbiguousWorktreeTarget,
+    DirtyWorktree,
+    GitCallbackConfig,
+    GitFailed,
+    GitUnavailable,
+    InvalidCommit,
+    InvalidWorktreeName,
+    InvalidWorktreePid,
+    InvalidWorktreeState,
+    InvalidWorktreeTopology,
+    MissingWorktreeState,
+    NestedWorktreeStorage,
+    NotGitRepo,
+    OverlappingWorktreeStorage,
+    RuntimeBusy,
+    UnmanagedWorktree,
+    UnsafeWorktreeContainer,
+    UnsafeWorktreeState,
+    UnsupportedWorktreeRepository,
+    UnverifiedCreatedWorktree,
+    WorktreeBranchChanged,
+    WorktreeBranchCheckedOut,
+    WorktreeBranchConflict,
+    WorktreeConfigUnavailable,
+    WorktreeIncludePathChanged,
+    WorktreeIncludeTooLarge,
+    WorktreeLocked,
+    WorktreeManagementUnavailable,
+    WorktreeOperationFailed,
+    WorktreeSetupCheckoutChanged,
+    WorktreeSetupHostEscalationDisallowed,
+    WorktreeSetupLaunchFailed,
+    WorktreeSetupPolicyChanged,
+    WorktreeSetupSandboxUnavailable,
+    WorktreeStateBusy,
+    WorkspaceUnavailable,
+    Unknown(String),
+}
+impl WorktreeErrorDataReason {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ActiveWorktree => "active_worktree",
+            Self::AmbiguousWorktreeTarget => "ambiguous_worktree_target",
+            Self::DirtyWorktree => "dirty_worktree",
+            Self::GitCallbackConfig => "git_callback_config",
+            Self::GitFailed => "git_failed",
+            Self::GitUnavailable => "git_unavailable",
+            Self::InvalidCommit => "invalid_commit",
+            Self::InvalidWorktreeName => "invalid_worktree_name",
+            Self::InvalidWorktreePid => "invalid_worktree_pid",
+            Self::InvalidWorktreeState => "invalid_worktree_state",
+            Self::InvalidWorktreeTopology => "invalid_worktree_topology",
+            Self::MissingWorktreeState => "missing_worktree_state",
+            Self::NestedWorktreeStorage => "nested_worktree_storage",
+            Self::NotGitRepo => "not_git_repo",
+            Self::OverlappingWorktreeStorage => "overlapping_worktree_storage",
+            Self::RuntimeBusy => "runtime_busy",
+            Self::UnmanagedWorktree => "unmanaged_worktree",
+            Self::UnsafeWorktreeContainer => "unsafe_worktree_container",
+            Self::UnsafeWorktreeState => "unsafe_worktree_state",
+            Self::UnsupportedWorktreeRepository => "unsupported_worktree_repository",
+            Self::UnverifiedCreatedWorktree => "unverified_created_worktree",
+            Self::WorktreeBranchChanged => "worktree_branch_changed",
+            Self::WorktreeBranchCheckedOut => "worktree_branch_checked_out",
+            Self::WorktreeBranchConflict => "worktree_branch_conflict",
+            Self::WorktreeConfigUnavailable => "worktree_config_unavailable",
+            Self::WorktreeIncludePathChanged => "worktree_include_path_changed",
+            Self::WorktreeIncludeTooLarge => "worktree_include_too_large",
+            Self::WorktreeLocked => "worktree_locked",
+            Self::WorktreeManagementUnavailable => "worktree_management_unavailable",
+            Self::WorktreeOperationFailed => "worktree_operation_failed",
+            Self::WorktreeSetupCheckoutChanged => "worktree_setup_checkout_changed",
+            Self::WorktreeSetupHostEscalationDisallowed => "worktree_setup_host_escalation_disallowed",
+            Self::WorktreeSetupLaunchFailed => "worktree_setup_launch_failed",
+            Self::WorktreeSetupPolicyChanged => "worktree_setup_policy_changed",
+            Self::WorktreeSetupSandboxUnavailable => "worktree_setup_sandbox_unavailable",
+            Self::WorktreeStateBusy => "worktree_state_busy",
+            Self::WorkspaceUnavailable => "workspace_unavailable",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for WorktreeErrorDataReason {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "active_worktree" => Self::ActiveWorktree,
+            "ambiguous_worktree_target" => Self::AmbiguousWorktreeTarget,
+            "dirty_worktree" => Self::DirtyWorktree,
+            "git_callback_config" => Self::GitCallbackConfig,
+            "git_failed" => Self::GitFailed,
+            "git_unavailable" => Self::GitUnavailable,
+            "invalid_commit" => Self::InvalidCommit,
+            "invalid_worktree_name" => Self::InvalidWorktreeName,
+            "invalid_worktree_pid" => Self::InvalidWorktreePid,
+            "invalid_worktree_state" => Self::InvalidWorktreeState,
+            "invalid_worktree_topology" => Self::InvalidWorktreeTopology,
+            "missing_worktree_state" => Self::MissingWorktreeState,
+            "nested_worktree_storage" => Self::NestedWorktreeStorage,
+            "not_git_repo" => Self::NotGitRepo,
+            "overlapping_worktree_storage" => Self::OverlappingWorktreeStorage,
+            "runtime_busy" => Self::RuntimeBusy,
+            "unmanaged_worktree" => Self::UnmanagedWorktree,
+            "unsafe_worktree_container" => Self::UnsafeWorktreeContainer,
+            "unsafe_worktree_state" => Self::UnsafeWorktreeState,
+            "unsupported_worktree_repository" => Self::UnsupportedWorktreeRepository,
+            "unverified_created_worktree" => Self::UnverifiedCreatedWorktree,
+            "worktree_branch_changed" => Self::WorktreeBranchChanged,
+            "worktree_branch_checked_out" => Self::WorktreeBranchCheckedOut,
+            "worktree_branch_conflict" => Self::WorktreeBranchConflict,
+            "worktree_config_unavailable" => Self::WorktreeConfigUnavailable,
+            "worktree_include_path_changed" => Self::WorktreeIncludePathChanged,
+            "worktree_include_too_large" => Self::WorktreeIncludeTooLarge,
+            "worktree_locked" => Self::WorktreeLocked,
+            "worktree_management_unavailable" => Self::WorktreeManagementUnavailable,
+            "worktree_operation_failed" => Self::WorktreeOperationFailed,
+            "worktree_setup_checkout_changed" => Self::WorktreeSetupCheckoutChanged,
+            "worktree_setup_host_escalation_disallowed" => Self::WorktreeSetupHostEscalationDisallowed,
+            "worktree_setup_launch_failed" => Self::WorktreeSetupLaunchFailed,
+            "worktree_setup_policy_changed" => Self::WorktreeSetupPolicyChanged,
+            "worktree_setup_sandbox_unavailable" => Self::WorktreeSetupSandboxUnavailable,
+            "worktree_state_busy" => Self::WorktreeStateBusy,
+            "workspace_unavailable" => Self::WorkspaceUnavailable,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<WorktreeErrorDataReason> for String {
+    fn from(value: WorktreeErrorDataReason) -> Self {
+        match value {
+            WorktreeErrorDataReason::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeListParams {
+}
+impl_object_serde!(WorktreeListParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeListResult {
+    pub worktrees: Vec<WorktreeEntry>,
+    pub current_workspace_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub primary_root: Option<String>,
+}
+impl_object_serde!(WorktreeListResult);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreePruneParams {
+}
+impl_object_serde!(WorktreePruneParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreePruneResult {
+    #[serde(deserialize_with = "deserialize_int")]
+    pub pruned_state_count: i64,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub cleared_pid_count: i64,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub removed_empty_containers: i64,
+}
+impl_object_serde!(WorktreePruneResult);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeRemoveParams {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub force: Option<bool>,
+}
+impl_object_serde!(WorktreeRemoveParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct WorktreeRemoveResult {
+    pub removed_path: String,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub deleted_branch: Option<String>,
+}
+impl_object_serde!(WorktreeRemoveResult);
+
 /// Request sent by this client (UI -> runtime).
 pub trait ClientRequest {
     const METHOD: &'static str;
@@ -8395,6 +8911,42 @@ pub mod methods {
         const UI_CAPABILITY: Option<&'static str> = Some("supports_prompt");
         type Result = UiPromptResult;
     }
+
+    /// `worktree.create` request (UI -> runtime).
+    pub struct WorktreeCreate;
+    impl ClientRequest for WorktreeCreate {
+        const METHOD: &'static str = "worktree.create";
+        const CAPABILITY: Option<&'static str> = Some("supports_worktree_management");
+        type Params = WorktreeCreateParams;
+        type Result = WorktreeCreateResult;
+    }
+
+    /// `worktree.list` request (UI -> runtime).
+    pub struct WorktreeList;
+    impl ClientRequest for WorktreeList {
+        const METHOD: &'static str = "worktree.list";
+        const CAPABILITY: Option<&'static str> = Some("supports_worktree_management");
+        type Params = WorktreeListParams;
+        type Result = WorktreeListResult;
+    }
+
+    /// `worktree.prune` request (UI -> runtime).
+    pub struct WorktreePrune;
+    impl ClientRequest for WorktreePrune {
+        const METHOD: &'static str = "worktree.prune";
+        const CAPABILITY: Option<&'static str> = Some("supports_worktree_management");
+        type Params = WorktreePruneParams;
+        type Result = WorktreePruneResult;
+    }
+
+    /// `worktree.remove` request (UI -> runtime).
+    pub struct WorktreeRemove;
+    impl ClientRequest for WorktreeRemove {
+        const METHOD: &'static str = "worktree.remove";
+        const CAPABILITY: Option<&'static str> = Some("supports_worktree_management");
+        type Params = WorktreeRemoveParams;
+        type Result = WorktreeRemoveResult;
+    }
 }
 
 /// Runtime -> UI notification, decoded by method name.
@@ -8577,6 +9129,10 @@ pub mod fixture_support {
             "theme.set" => roundtrip::<ThemeSetParams>(value),
             "tool.call" => roundtrip::<ToolCallParams>(value),
             "ui.context.update" => roundtrip::<UiContextUpdateParams>(value),
+            "worktree.create" => roundtrip::<WorktreeCreateParams>(value),
+            "worktree.list" => roundtrip::<WorktreeListParams>(value),
+            "worktree.prune" => roundtrip::<WorktreePruneParams>(value),
+            "worktree.remove" => roundtrip::<WorktreeRemoveParams>(value),
             _ => return None,
         })
     }
@@ -8641,6 +9197,10 @@ pub mod fixture_support {
             "telemetry.get" => roundtrip::<TelemetryGetResult>(value),
             "theme.set" => roundtrip::<ThemeSetResult>(value),
             "tool.call" => roundtrip::<ToolCallResult>(value),
+            "worktree.create" => roundtrip::<WorktreeCreateResult>(value),
+            "worktree.list" => roundtrip::<WorktreeListResult>(value),
+            "worktree.prune" => roundtrip::<WorktreePruneResult>(value),
+            "worktree.remove" => roundtrip::<WorktreeRemoveResult>(value),
             _ => return None,
         })
     }

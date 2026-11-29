@@ -29,6 +29,7 @@ import { RuntimeState } from "../src/runtime-state";
 import { createSandboxKey, SandboxContext } from "../src/sandbox/context";
 import { resolveRuntimeSandboxMode } from "../src/sandbox/mode";
 import { createWriteTool } from "../src/tools/write";
+import { workspaceBinding } from "./fixtures/subagent-worktree";
 
 const withWorkspace = async (
 	run: (workspace: string, root: string) => Promise<void>,
@@ -238,6 +239,11 @@ test
 					{
 						cwd: workspace,
 						origin: "child_agent",
+						childWorkspace: workspaceBinding(
+							"child",
+							workspace,
+							"live_workspace",
+						),
 						owner: state.sessionId,
 						source: "bun test",
 					},
@@ -248,6 +254,11 @@ test
 					{
 						cwd: workspace,
 						origin: "child_agent",
+						childWorkspace: workspaceBinding(
+							"child",
+							workspace,
+							"live_workspace",
+						),
 						owner: state.sessionId,
 						childSandboxCeiling: "readonly",
 						source: "bun test",

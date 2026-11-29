@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import type {
 	SessionStateStore,
 	Tool,
@@ -62,6 +63,7 @@ import {
 import { createRuntimeModel } from "./model-factory";
 import { buildModelRegistry } from "./model-registry";
 import { createChildFileReadAdmission } from "./permissions/child-file-read";
+import type { VerifyWorktreeLease } from "./permissions/child-workspace";
 import { getOperatorContext } from "./permissions/operator-context";
 import {
 	authorizeRuntimeShell,
@@ -83,13 +85,14 @@ import { sendRunStatus } from "./rpc/transport";
 import { requestUiConfirm, requestUiPrompt } from "./rpc/ui-requests";
 import type { RuntimeState } from "./runtime-state";
 import { createSandboxKey, SandboxContext } from "./sandbox/context";
+import { runtimeSandboxModeSnapshot } from "./sandbox/mode";
 import {
 	appendInitialSkillsCatalog,
 	createSkillsResolverKey,
 	SkillsResolver,
 } from "./skills";
 import type { AgentTreeCoordinator } from "./subagents/coordinator";
-import { subagentSpawnSchema } from "./subagents/coordinator";
+import { subagentSpawnSchema } from "./subagents/spawn-input";
 import { formatAgentMessages } from "./subagents/mailbox";
 import type { TaskManager } from "./tasks";
 import { composeRuntimeTools, loadRuntimeHostTools } from "./tool-composition";
@@ -216,25 +219,44 @@ export const createAgentFactory = (
 			let skillsResolver: SkillsResolver | null = null;
 			const sandboxRoot = workspaceRoot ?? process.cwd();
 			if (localRuntimeEnabled) {
-				const resources = await runtimeResourcePolicy(state, sandboxRoot);
-				const sandboxMode = state.sandboxMode.value;
-				ctx = await SandboxContext.create(sandboxRoot, {
-					sandboxMode,
-					protectResources: true,
-					mutations: (root) => runtimeFileMutations(state, root, sandboxMode),
-					extraProtectedPaths: resources.protectedPaths,
-					extraReadOnlyPaths: resources.readOnlyPaths,
-				});
-				log(`sandbox created at ${ctx.rootDir} sandbox_mode=${sandboxMode}`);
+				const createWorkspaceSandbox = async (
+					root: string,
+					sessionId?: string,
+				) => {
+					const configuredMode = state.sandboxMode;
+					const mode = await runtimeSandboxModeSnapshot(configuredMode, root);
+					const resources = await runtimeResourcePolicy(state, root);
+					if (state.sandboxMode !== configuredMode || !mode.current())
+						throw new Error("approval_expired");
+					const sandboxMode = mode.value;
+					return SandboxContext.create(root, {
+						sandboxMode,
+						sessionId,
+						protectResources: true,
+						mutations: (directory) =>
+							runtimeFileMutations(state, directory, sandboxMode),
+						extraProtectedPaths: resources.protectedPaths,
+						extraReadOnlyPaths: resources.readOnlyPaths,
+					});
+				};
+				const initial = await createWorkspaceSandbox(sandboxRoot);
+				ctx = initial;
+				log(
+					`sandbox created at ${ctx.rootDir} sandbox_mode=${initial.sandboxMode}`,
+				);
 				state.runtimeWorkingDir = ctx.workingDir;
 				state.runtimeSandboxRoot = ctx.rootDir;
-				sandboxKey = createSandboxKey(ctx);
+				sandboxKey = createSandboxKey(async () => {
+					if ((await realpath(initial.rootDir)) !== initial.rootDir)
+						throw new Error("workspace_changed");
+					return createWorkspaceSandbox(initial.rootDir, initial.sessionId);
+				});
 			}
 			const reader =
 				workspaceRoot &&
 				(environment.context.projectInstructions === "from-workspace" ||
 					environment.context.skills === "from-config")
-					? await runtimeResourceReader(state, workspaceRoot, ctx)
+					? await runtimeResourceReader(state, workspaceRoot)
 					: undefined;
 
 			const initPhases: Array<{ name: string; duration_ms: number }> = [];
@@ -639,11 +661,14 @@ export const createAgentFactory = (
 				...imageTools.filter((tool) => tool.name !== "image_inspect"),
 				...(decisionTool ? [decisionTool] : []),
 			]);
+			const verifyWorktreeLease: VerifyWorktreeLease = (owner, lease) =>
+				options.subagents?.hasActiveWorktreeLease(owner, lease) === true;
 			const authorize = createRuntimeToolApproval({
 				state,
 				builtinNames: new Set([...builtinTools].map((tool) => tool.name)),
 				deny: permissionsConfig?.deny,
 				sandboxKey,
+				verifyWorktreeLease,
 			});
 			const canExecuteTool: ToolPermissionHook = (call, raw, ctx) =>
 				authorize(
@@ -675,19 +700,26 @@ export const createAgentFactory = (
 						await coordinator.mailbox.receive(sessionId, "parent", 0, signal),
 					);
 				coordinator.setFileAdmission({
-					mutations: await runtimeFileMutations(
-						state,
-						workspaceRoot,
-						state.sandboxMode.value === "full-access"
-							? "workspace-write"
-							: state.sandboxMode.value,
-					),
+					mutations: (targetRoot) =>
+						runtimeFileMutations(
+							state,
+							targetRoot,
+							state.sandboxMode.value === "full-access"
+								? "workspace-write"
+								: state.sandboxMode.value,
+						),
 					readOnlyPaths: resources.readOnlyPaths,
-					read: createChildFileReadAdmission(state, authorize.readAuthority),
+					read: createChildFileReadAdmission(
+						state,
+						authorize.readAuthority,
+						verifyWorktreeLease,
+					),
 					dispatch: (request, execute) => {
 						if (state.sessionId !== request.owner || request.signal?.aborted)
 							throw new Error("owner_mismatch");
 						return authorize.dispatchChildFile(
+							request.owner,
+							request.workspace,
 							request.operation,
 							request.rawArgs,
 							{ ...createToolContext(), signal: request.signal },
@@ -701,6 +733,7 @@ export const createAgentFactory = (
 				coordinator.configure({
 					subagent: subagentConfig,
 					workspace_root: workspaceRoot,
+					read_local_worktree_policy: environment.sourcePreset === "tui-local",
 					protected_paths: [...resources.protectedPaths],
 					model: {
 						providers: modelConfig.providers,

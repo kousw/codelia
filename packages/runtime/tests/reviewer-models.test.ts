@@ -271,7 +271,10 @@ test.skipIf(typeof process.geteuid !== "function")(
 			await expect(propose()).rejects.toThrow("user_denied");
 
 			save({});
-			expect(gates.status(workspace)).toMatchObject({ state: "active", provider: "openai" });
+			expect(gates.status(workspace)).toMatchObject({
+				state: "active",
+				provider: "openai",
+			});
 			const waiting = propose().then(
 				(result) => ({ result }),
 				(error: unknown) => ({ error }),
@@ -286,7 +289,10 @@ test.skipIf(typeof process.geteuid !== "function")(
 				"user_denied",
 			);
 			expect([openAiSends, fixtureSends, launches]).toEqual([1, 0, 0]);
-			expect(gates.status(workspace)).toMatchObject({ state: "active", provider: alternate.provider });
+			expect(gates.status(workspace)).toMatchObject({
+				state: "active",
+				provider: alternate.provider,
+			});
 			await expect(propose()).rejects.toThrow("user_denied");
 			expect(await propose()).toBe(1);
 			await new AuthStore().update((auth) => {
@@ -304,7 +310,9 @@ test.skipIf(typeof process.geteuid !== "function")(
 			});
 			expect(await propose()).toBe(2);
 			expect([openAiSends, fixtureSends, launches]).toEqual([1, 3, 2]);
-			await expect(propose(() => gates.revokeAuth(alternate.provider))).rejects.toThrow("approval_expired");
+			await expect(
+				propose(() => gates.revokeAuth(alternate.provider)),
+			).rejects.toThrow("approval_expired");
 			expect(launches).toBe(2);
 		} finally {
 			finishOpenAi?.();

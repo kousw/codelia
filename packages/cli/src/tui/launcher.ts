@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import fsSync from "node:fs";
 import { createRequire } from "node:module";
+import { constants } from "node:os";
 import path from "node:path";
 import { ensureStorageDirs, resolveStoragePaths } from "@codelia/storage";
+import { TUI_VALUE_FLAGS } from "../basic-options";
 import {
 	resolveCliPackageRoot,
 	resolveLoadedCliPackageRoot,
@@ -130,6 +132,9 @@ export const resolveBundledRuntimeLaunch = (
 /** Private launcher -> TUI handoff; never read from the environment. */
 export const TUI_LAUNCH_CONTEXT_FLAG = "--internal-launch-context";
 
+const MAX_STARTUP_NOTICES = 8;
+const MAX_STARTUP_NOTICE_CHARS = 300;
+
 export type TuiLaunchContext = {
 	cli_version?: string;
 	cli_build?: string;
@@ -137,6 +142,19 @@ export type TuiLaunchContext = {
 	update_notice_file?: string;
 	update_control?: { node: string; entry: string };
 	startup_confirmations?: readonly StartupConfirmationId[];
+	startup_notices?: readonly string[];
+};
+
+const normalizeStartupNotices = (
+	notices?: readonly string[],
+): string[] | undefined => {
+	if (!notices?.length) return undefined;
+	const cleaned = notices
+		.map((line) => line.replace(/\p{Cc}/gu, " ").trim())
+		.filter((line) => line.length > 0)
+		.slice(0, MAX_STARTUP_NOTICES)
+		.map((line) => line.slice(0, MAX_STARTUP_NOTICE_CHARS));
+	return cleaned.length ? cleaned : undefined;
 };
 
 export const buildTuiLaunchContext = ({
@@ -145,6 +163,7 @@ export const buildTuiLaunchContext = ({
 	cliBuild = CLI_BUILD,
 	update = NOOP_LAUNCH_UPDATE_SESSION,
 	launcherEntry,
+	startupNotices,
 	resolveRuntimeEntry = resolveBundledRuntimeEntry,
 }: {
 	env: NodeJS.ProcessEnv;
@@ -152,11 +171,13 @@ export const buildTuiLaunchContext = ({
 	cliBuild?: string;
 	update?: LaunchUpdateSession;
 	launcherEntry?: string;
+	startupNotices?: readonly string[];
 	resolveRuntimeEntry?: () => string | null;
 }): TuiLaunchContext => {
 	const runtime = resolveBundledRuntimeLaunch(env, resolveRuntimeEntry);
 	const version = cliVersion.trim();
 	const build = cliBuild?.trim();
+	const notices = normalizeStartupNotices(startupNotices);
 	return {
 		...(version ? { cli_version: version } : {}),
 		...(build ? { cli_build: build } : {}),
@@ -174,17 +195,9 @@ export const buildTuiLaunchContext = ({
 		...(update.startupConfirmations?.length
 			? { startup_confirmations: update.startupConfirmations }
 			: {}),
+		...(notices ? { startup_notices: notices } : {}),
 	};
 };
-
-const TUI_VALUE_FLAGS = new Set([
-	"--initial-message",
-	"--initial-user-message",
-	"--tui-mode",
-	"--color-scheme",
-	"--image-protocol",
-	"--sandbox-mode",
-]);
 
 const isLaunchContextOption = (arg: string): boolean =>
 	arg.startsWith(`${TUI_LAUNCH_CONTEXT_FLAG}=`);
@@ -328,13 +341,24 @@ export const resolveTuiCommand = (
 	return tuiBinaryName;
 };
 
-export const runTui = (
+export type TuiRunOptions = {
+	cwd?: string;
+	signal?: AbortSignal;
+	startupNotices?: readonly string[];
+};
+
+export const runTui = async (
 	args: string[],
 	update: LaunchUpdateSession = NOOP_LAUNCH_UPDATE_SESSION,
 	cliPackageRoot: string | null = resolveLoadedCliPackageRoot(),
-): void => {
-	void initStorage();
-	const tuiCmd = resolveTuiCommand({ cliPackageRoot });
+	{ cwd, signal, startupNotices }: TuiRunOptions = {},
+): Promise<number> => {
+	const tuiCommand = resolveTuiCommand({ cliPackageRoot });
+	// Explicit relative command paths are relative to the caller's checkout.
+	const tuiCmd =
+		cwd && tuiCommand !== path.basename(tuiCommand)
+			? path.resolve(tuiCommand)
+			: tuiCommand;
 	const tuiArgs = process.env.CODELIA_TUI_ARGS
 		? splitArgs(process.env.CODELIA_TUI_ARGS)
 		: [];
@@ -342,24 +366,45 @@ export const runTui = (
 		env: process.env,
 		update,
 		launcherEntry: process.argv[1],
+		startupNotices,
 	});
 	const tuiEnv = { ...process.env };
 	// The re-exec marker is for this launcher only; nested launches make their own decision.
 	delete tuiEnv[UPDATE_REEXEC_ENV];
-	const child = spawn(tuiCmd, buildTuiArgs(context, args, tuiArgs), {
-		stdio: "inherit",
-		env: tuiEnv,
-	});
-	process.once("exit", () => update.dispose());
-	child.once("spawn", () => {
-		void update.startBackground();
-	});
-	child.on("exit", (code) => {
-		update.dispose();
-		process.exitCode = code ?? 0;
-	});
-	child.on("error", (error) => {
-		update.dispose();
+	const abortSignal = (): "SIGINT" | "SIGTERM" | "SIGHUP" => {
+		const reason = signal?.reason;
+		return reason === "SIGINT" || reason === "SIGHUP" ? reason : "SIGTERM";
+	};
+	try {
+		if (signal?.aborted) return 128 + constants.signals[abortSignal()];
+		void initStorage();
+		const child = spawn(tuiCmd, buildTuiArgs(context, args, tuiArgs), {
+			stdio: "inherit",
+			env: tuiEnv,
+			cwd,
+		});
+		const abort = () => child.kill(abortSignal());
+		const dispose = () => update.dispose();
+		process.once("exit", dispose);
+		signal?.addEventListener("abort", abort, { once: true });
+		child.once("spawn", () => {
+			void update.startBackground().catch((error: unknown) => {
+				console.warn(`Failed to check for updates: ${describeError(error)}`);
+			});
+		});
+		try {
+			return await new Promise<number>((resolve, reject) => {
+				child.once("error", reject);
+				child.once("close", (code, childSignal) => {
+					const endedBy = signal?.aborted ? abortSignal() : childSignal;
+					resolve(endedBy ? 128 + constants.signals[endedBy] : (code ?? 0));
+				});
+			});
+		} finally {
+			signal?.removeEventListener("abort", abort);
+			process.off("exit", dispose);
+		}
+	} catch (error) {
 		const code =
 			typeof error === "object" && error !== null && "code" in error
 				? String((error as { code?: string }).code ?? "")
@@ -380,6 +425,8 @@ export const runTui = (
 		console.error(
 			"Set CODELIA_TUI_CMD/CODELIA_TUI_ARGS to use a custom TUI command.",
 		);
-		process.exitCode = 1;
-	});
+		return 1;
+	} finally {
+		update.dispose();
+	}
 };

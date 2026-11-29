@@ -37,6 +37,8 @@ export const ServerCapabilitiesSchema = z
 		supports_auth_management: flag(),
 		/** `session.open` binds the runtime to an existing session. */
 		supports_session_open: flag(),
+		supports_session_list_repository: flag(),
+		supports_worktree_management: flag(),
 		supports_image_generation: flag(),
 		supports_run_cancel: flag(),
 		supports_run_steer: flag(),

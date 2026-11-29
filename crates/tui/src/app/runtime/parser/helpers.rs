@@ -3,14 +3,13 @@ use serde_json::Value;
 
 use super::agents::tool_result_lines as agents_resolve_tool_result_lines;
 use super::common::{
-    detail_line, prefix_block, redact_ref_markers, relative_or_basename, short_id, split_lines,
-    summary_line, truncate_line, ToolCallSummary, DETAIL_INDENT,
+    detail_line, prefix_block, redact_ref_markers, relative_or_basename, split_lines, summary_line,
+    truncate_line, ToolCallSummary, DETAIL_INDENT,
 };
 use super::diff::{
     language_from_path, limited_edit_diff_lines_with_hint, looks_like_unified_diff,
     normalize_diff_fingerprint, normalize_language_hint, MAX_DIFF_LINES,
 };
-use super::lane::tool_result_lines as lane_tool_result_lines;
 use super::shell::{
     result_is_error as shell_result_is_error, summarize_tool_call as summarize_shell_tool_call,
     tool_result_lines as shell_tool_result_lines,
@@ -98,11 +97,6 @@ fn is_builtin_tool(tool: &str) -> bool {
             | "skill_load"
             | "tool_output_cache"
             | "tool_output_cache_grep"
-            | "lane_create"
-            | "lane_list"
-            | "lane_status"
-            | "lane_close"
-            | "lane_gc"
             | "search"
             | "web_search"
     )
@@ -128,11 +122,6 @@ fn tool_display_name(tool: &str) -> String {
             "skill_load" => "SkillLoad".to_string(),
             "tool_output_cache" => "ToolOutputCache".to_string(),
             "tool_output_cache_grep" => "ToolOutputCacheGrep".to_string(),
-            "lane_create" => "LaneCreate".to_string(),
-            "lane_list" => "LaneList".to_string(),
-            "lane_status" => "LaneStatus".to_string(),
-            "lane_close" => "LaneClose".to_string(),
-            "lane_gc" => "LaneGc".to_string(),
             _ => {
                 let mut chars = tool.chars();
                 if let Some(first) = chars.next() {
@@ -221,63 +210,6 @@ pub(super) fn summarize_tool_call(tool: &str, args: &Value) -> ToolCallSummary {
         return ToolCallSummary {
             label: "TODO:".to_string(),
             detail,
-        };
-    }
-    if tool == "lane_create" {
-        let task_id = obj
-            .and_then(|value| value.get("task_id"))
-            .and_then(|value| value.as_str())
-            .unwrap_or("(no task)");
-        let backend = obj
-            .and_then(|value| value.get("mux_backend"))
-            .and_then(|value| value.as_str())
-            .unwrap_or("tmux");
-        let has_seed = obj
-            .and_then(|value| value.get("seed_context"))
-            .and_then(|value| value.as_str())
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false);
-        let seed_suffix = if has_seed { " +seed" } else { "" };
-        return ToolCallSummary {
-            label: "LaneCreate:".to_string(),
-            detail: format!("task={task_id} backend={backend}{seed_suffix}"),
-        };
-    }
-    if tool == "lane_status" {
-        let lane_id = obj
-            .and_then(|value| value.get("lane_id"))
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        return ToolCallSummary {
-            label: "LaneStatus:".to_string(),
-            detail: format!("lane={}", short_id(lane_id)),
-        };
-    }
-    if tool == "lane_close" {
-        let lane_id = obj
-            .and_then(|value| value.get("lane_id"))
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        return ToolCallSummary {
-            label: "LaneClose:".to_string(),
-            detail: format!("lane={}", short_id(lane_id)),
-        };
-    }
-    if tool == "lane_list" {
-        return ToolCallSummary {
-            label: "LaneList:".to_string(),
-            detail: String::new(),
-        };
-    }
-    if tool == "lane_gc" {
-        let ttl = obj
-            .and_then(|value| value.get("idle_ttl_minutes"))
-            .and_then(|value| value.as_u64())
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "?".to_string());
-        return ToolCallSummary {
-            label: "LaneGc:".to_string(),
-            detail: format!("ttl={ttl}m"),
         };
     }
     if tool == "agents_resolve" {
@@ -453,13 +385,6 @@ pub(super) fn tool_result_lines(tool: &str, raw: &str, is_error: bool) -> ToolRe
     }
 
     if let Some(lines) = agents_resolve_tool_result_lines(tool, cleaned_trim, icon, kind, error) {
-        return ToolResultRender {
-            lines,
-            edit_diff_fingerprint: None,
-        };
-    }
-
-    if let Some(lines) = lane_tool_result_lines(tool, raw, icon, kind, error) {
         return ToolResultRender {
             lines,
             edit_diff_fingerprint: None,

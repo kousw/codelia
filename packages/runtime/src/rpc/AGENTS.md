@@ -7,7 +7,7 @@ Spec: `dev-docs/specs/ui-protocol.md` & `dev-docs/specs/protocol-codegen.md`.
 - Validate envelopes and object-shaped params against `@codelia/protocol` `protocolMethods` via `parseRequestParams` *after* handler gates (`INVALID_PARAMS` returns bounded `data.issues` without echoing input values; pass original raw params to local unknown-key checks on stripping schemas; preserve v0 reasoning normalization before `model.set` parse). Outgoing payloads emit unchanged and assert only when `CODELIA_TEST_PROTOCOL_ASSERT=1` (set by root test preload). `parseUiResult` contract violations fail closed as declined dialogs.
 - Each request emits at most one response (send a generic internal error only if no response has been sent yet). `run.start` client tools and goal tools fail admission (and release any goal reservation) unless approval registration succeeds.
 - Failed pre-response `run.start` setup must release admitted runs without auto-replaying uncertain requests. Request receipts (`tool.call` vs dispatcher shell/task starts) prevent in-connection replay.
-- `RuntimeState.withAdmissionLock()` serializes idle-only management writes (`config.set`, `permissions.remove`, API-key `auth.login`, `auth.storage.resolve_conflict`, `sandbox.set`, `auto_review.configure` writes) with `run.start` admission through `beginRun`.
+- `RuntimeState.withAdmissionLock()` serializes idle-only management writes (including `worktree.create`, `worktree.remove`, and `worktree.prune`) with `run.start` admission through `beginRun`.
 
 ## Handler Invariants
 

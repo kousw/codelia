@@ -2274,89 +2274,6 @@ fn startup_update_picker_yields_and_reopens_after_runtime_pick() {
 }
 
 #[test]
-fn delayed_lane_list_response_preserves_live_runtime_prompt_and_pick_behind_confirm() {
-    use crate::app::handlers::confirm::activate_pending_confirm_dialog;
-    use crate::event_loop::input::handle_non_main_key;
-    use crossterm::event::{KeyCode, KeyModifiers};
-
-    let mut app = AppState::default();
-    let mut tx = MockRuntimeTx::default();
-
-    for raw in [
-        json!({
-            "jsonrpc": "2.0",
-            "id": "pick-live",
-            "method": "ui.pick.request",
-            "params": { "title": "Pick", "items": [{"id": "opt-a", "label": "Option A"}] }
-        }),
-        json!({
-            "jsonrpc": "2.0",
-            "id": "prompt-live",
-            "method": "ui.prompt.request",
-            "params": { "title": "Prompt", "message": "Value", "default_value": "keep-me" }
-        }),
-        json!({
-            "jsonrpc": "2.0",
-            "id": "confirm-live",
-            "method": "ui.confirm.request",
-            "params": { "title": "Confirm", "message": "Proceed?" }
-        }),
-    ] {
-        let msg = parse_runtime_output(&raw.to_string());
-        apply_runtime_msg(&mut app, msg, &mut tx);
-    }
-
-    // Async /lane response arrives while runtime dialogs are open.
-    super::lane::apply_lane_list_result(&mut app, &json!({"lanes": []}));
-    assert!(matches!(
-        app.overlays.local_panel,
-        Some(crate::app::LocalPanel::LaneList(_))
-    ));
-    assert!(app.overlays.runtime_dialogs.prompt.is_some());
-    assert!(app.overlays.runtime_dialogs.pick.is_some());
-
-    // Confirm -> Prompt -> Pick all still resolve with their original IDs and input.
-    assert!(activate_pending_confirm_dialog(&mut app));
-    assert_eq!(
-        handle_non_main_key(
-            &mut app,
-            KeyCode::Char('y'),
-            KeyModifiers::NONE,
-            &mut tx,
-            &mut Vec::new()
-        ),
-        Some(true)
-    );
-    assert_eq!(
-        handle_non_main_key(
-            &mut app,
-            KeyCode::Enter,
-            KeyModifiers::NONE,
-            &mut tx,
-            &mut Vec::new()
-        ),
-        Some(true)
-    );
-    assert_eq!(
-        handle_non_main_key(
-            &mut app,
-            KeyCode::Enter,
-            KeyModifiers::NONE,
-            &mut tx,
-            &mut Vec::new()
-        ),
-        Some(true)
-    );
-
-    assert_eq!(tx.sent.len(), 3);
-    assert_eq!(tx.sent[0]["id"], "confirm-live");
-    assert_eq!(tx.sent[1]["id"], "prompt-live");
-    assert_eq!(tx.sent[1]["result"]["value"], "keep-me");
-    assert_eq!(tx.sent[2]["id"], "pick-live");
-    assert_eq!(tx.sent[2]["result"]["ids"], json!(["opt-a"]));
-}
-
-#[test]
 fn text_paste_targets_prompt_above_pick_even_during_startup() {
     let mut app = AppState::default();
     let mut tx = MockRuntimeTx::default();
@@ -2558,7 +2475,9 @@ fn onboarding_model_pick_survives_local_panel_replacements_and_replies_once() {
 
     app.rpc_pending.insert(
         "sess-list".to_owned(),
-        PendingRpc::SessionList { show_all: false },
+        PendingRpc::SessionList {
+            scope: crate::protocol::SessionListScope::CurrentWorkspace,
+        },
     );
     let session_list =
         parse_runtime_output(r#"{"jsonrpc":"2.0","id":"sess-list","result":{"sessions":[]}}"#);
@@ -2880,74 +2799,6 @@ fn overlapping_ui_pick_request_keeps_first_open_and_declines_second() {
     assert_eq!(tx.sent.len(), 2);
     assert_eq!(tx.sent[1]["id"], "pick-1");
     assert_eq!(tx.sent[1]["result"]["ids"], json!(["one"]));
-}
-
-#[test]
-fn local_lane_action_picker_esc_sends_no_rpc_and_survives_runtime_dialog_preemption() {
-    use crate::app::state::{LaneActionPickerState, PickDialogItem};
-    use crate::event_loop::input::handle_non_main_key;
-    use crossterm::event::{KeyCode, KeyModifiers};
-
-    let mut app = AppState::default();
-    let mut tx = MockRuntimeTx::default();
-    app.overlays.local_panel = Some(LocalPanel::LaneActionPicker(LaneActionPickerState {
-        lane_id: "lane-1".into(),
-        title: "Lane: lane-1".into(),
-        items: vec![PickDialogItem {
-            id: "focus".into(),
-            label: "Focus".into(),
-            detail: None,
-        }],
-        selected: 0,
-    }));
-
-    // A runtime prompt preempts without clobbering the local lane action picker.
-    let prompt = parse_runtime_output(
-        &json!({
-            "jsonrpc": "2.0",
-            "id": "prompt-1",
-            "method": "ui.prompt.request",
-            "params": { "title": "Token", "message": "Enter token" }
-        })
-        .to_string(),
-    );
-    assert!(apply_runtime_msg(&mut app, prompt, &mut tx));
-    assert!(matches!(
-        app.overlays.local_panel,
-        Some(LocalPanel::LaneActionPicker(_))
-    ));
-
-    // Dismissing the runtime prompt reveals the local lane action picker again.
-    assert_eq!(
-        handle_non_main_key(
-            &mut app,
-            KeyCode::Esc,
-            KeyModifiers::NONE,
-            &mut tx,
-            &mut Vec::new()
-        ),
-        Some(true)
-    );
-    assert_eq!(tx.sent.len(), 1);
-    assert_eq!(tx.sent[0]["id"], "prompt-1");
-    assert!(matches!(
-        app.overlays.local_panel,
-        Some(LocalPanel::LaneActionPicker(_))
-    ));
-
-    // Esc on local LaneActionPicker closes it without sending any RPC.
-    assert_eq!(
-        handle_non_main_key(
-            &mut app,
-            KeyCode::Esc,
-            KeyModifiers::NONE,
-            &mut tx,
-            &mut Vec::new()
-        ),
-        Some(true)
-    );
-    assert!(app.overlays.local_panel.is_none());
-    assert_eq!(tx.sent.len(), 1);
 }
 
 #[test]

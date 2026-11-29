@@ -1,6 +1,7 @@
 use super::formatters::truncate_text;
 use crate::app::runtime::UiPickRequest;
 use crate::app::{ModelListPanelState, ModelListViewMode, SessionListPanelState};
+use crate::protocol::SessionListScope;
 
 pub(super) fn parse_onboarding_model_provider(title: &str) -> Option<String> {
     let prefix = "Select model (";
@@ -111,7 +112,7 @@ pub(super) fn format_session_updated(value: &str) -> String {
 
 pub(super) fn build_session_list_panel(
     sessions: &[crate::protocol::SessionStateSummary],
-    show_all: bool,
+    scope: SessionListScope,
     current_workspace_root: Option<&str>,
 ) -> SessionListPanelState {
     let mut rows = Vec::new();
@@ -140,8 +141,15 @@ pub(super) fn build_session_list_panel(
             if pinned { "[pinned] " } else { "" },
             if archived { "[archived] " } else { "" }
         );
+        let worktree = session
+            .workspace_root
+            .as_deref()
+            .filter(|_| scope == SessionListScope::Repository)
+            .and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty()))
+            .map(|name| format!("[{name}] "))
+            .unwrap_or_default();
         rows.push(format!(
-            "{updated} | {count:>4} | {short_id} | {flags}{preview}"
+            "{updated} | {count:>4} | {short_id} | {worktree}{flags}{preview}"
         ));
         session_ids.push(session_id);
     }
@@ -149,20 +157,12 @@ pub(super) fn build_session_list_panel(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| truncate_text(value, 96));
-    let title = if show_all {
-        match workspace_label {
-            Some(workspace) => format!(
-                "Resume session — All sessions (current workspace: {workspace}; A: current workspace only)"
-            ),
-            None => "Resume session — All sessions (A: current workspace only)".to_string(),
+    let scope_label = SessionListPanelState::scope_label(&scope);
+    let title = match workspace_label {
+        Some(workspace) if scope == SessionListScope::CurrentWorkspace => {
+            format!("Resume session — {scope_label}: {workspace}")
         }
-    } else {
-        match workspace_label {
-            Some(workspace) => {
-                format!("Resume session — Current workspace: {workspace} (A: show all sessions)")
-            }
-            None => "Resume session — Current workspace only (A: show all sessions)".to_string(),
-        }
+        _ => format!("Resume session — {scope_label}"),
     };
     SessionListPanelState {
         title,
@@ -170,7 +170,7 @@ pub(super) fn build_session_list_panel(
         rows,
         session_ids,
         selected: 0,
-        show_all,
+        scope,
     }
 }
 

@@ -7,6 +7,7 @@ import {
 	validatePromptText,
 } from "./basic-options";
 import { resolveLoadedCliPackageRoot } from "./package-root";
+import { parseWorktreeLaunchArgs } from "./tui/worktree-options";
 import { CLI_VERSION, CLI_VERSION_DISPLAY } from "./version";
 
 const args = process.argv.slice(2);
@@ -40,7 +41,13 @@ const main = async (): Promise<void> => {
 			process.exitCode = await runUpdateCommand(args.slice(1), { packageRoot });
 			return;
 		}
+		case "worktree": {
+			const { runWorktreeCommand } = await import("./commands/worktree");
+			process.exitCode = await runWorktreeCommand(args.slice(1));
+			return;
+		}
 		case "prompt": {
+			parseWorktreeLaunchArgs(args);
 			const prompt = validatePromptText(resolvePromptText(args));
 			const sandboxMode = resolvePromptModeSandbox(args);
 			const { runPromptMode } = await import("./prompt-mode");
@@ -52,6 +59,16 @@ const main = async (): Promise<void> => {
 			return;
 		}
 		case "tui": {
+			const { worktree, forwardedArgs } = parseWorktreeLaunchArgs(args);
+			if (worktree) {
+				const action = resolveTopLevelAction(forwardedArgs);
+				if (action === "help" || action === "version") {
+					console.log(
+						action === "help" ? TOP_LEVEL_HELP_TEXT : CLI_VERSION_DISPLAY,
+					);
+					return;
+				}
+			}
 			const { prepareTuiLaunch } = await import("./update/launch");
 			const prepared = await prepareTuiLaunch({
 				args,
@@ -62,19 +79,43 @@ const main = async (): Promise<void> => {
 				process.exitCode = prepared.exitCode;
 				return;
 			}
+			let tuiStarted = false;
 			try {
 				const { runTui } = await import("./tui/launcher");
-				runTui(args, prepared.session, packageRoot);
+				const launch = (
+					tuiArgs: string[],
+					options?: Parameters<typeof runTui>[3],
+				) => {
+					tuiStarted = true;
+					return runTui(tuiArgs, prepared.session, packageRoot, options);
+				};
+				const { launchManagedWorktree, launchWithWorktreeOwnership } =
+					await import("./tui/worktree-launch");
+				if (worktree) {
+					process.exitCode = await launchManagedWorktree(
+						worktree,
+						forwardedArgs,
+						launch,
+					);
+				} else {
+					process.exitCode = await launchWithWorktreeOwnership(
+						forwardedArgs,
+						launch,
+					);
+				}
 			} catch (error) {
-				prepared.session.dispose();
+				if (tuiStarted) prepared.session.dispose();
 				throw error;
+			} finally {
+				if (!tuiStarted) prepared.session.dispose();
 			}
 			return;
 		}
 	}
 };
 
-void main().catch((error: unknown) => {
-	console.error(error instanceof Error ? error.message : String(error));
+void main().catch(async (error: unknown) => {
+	const { formatWorktreeError } = await import("./worktree-errors");
+	console.error(formatWorktreeError(error));
 	process.exitCode = 1;
 });

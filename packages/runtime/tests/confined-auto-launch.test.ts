@@ -21,6 +21,7 @@ import { createSandboxKey, SandboxContext } from "../src/sandbox/context";
 import { TaskManager } from "../src/tasks";
 import { createShellTool } from "../src/tools/shell";
 import { fixtureShellBackend } from "./fixtures/approval";
+import { workspaceBinding } from "./fixtures/subagent-worktree";
 
 const context: ToolContext = {
 	deps: {},
@@ -341,6 +342,11 @@ test.skipIf(typeof process.geteuid !== "function")(
 				{
 					...parent,
 					origin: "child_agent",
+					childWorkspace: workspaceBinding(
+						"child",
+						workspace,
+						"live_workspace",
+					),
 					owner: state.sessionId ?? undefined,
 					childSandboxCeiling: "readonly",
 				},

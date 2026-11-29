@@ -8,7 +8,7 @@ Deferred work inventory organized by topic. New items do not use numeric `B-NNN`
 
 - **Hosted Linux workers with gVisor** (legacy `B-043`): Evaluate gVisor (`runsc`) for hosted Linux workers, reusing Codelia's sandbox permission contract and acceptance tests when hosted workers are in scope. [Local sandbox design](./command-approval-reference.ja.md#mxc-evaluation)
 
-- **Subagent orchestration follow-ups** (legacy `B-030`): Core shared-workspace children, bounded concurrency/steps, deadlines, delegated permission caps, session-owned lifetime, and parent-mediated collaboration are implemented (`packages/runtime/src/subagents/`, [`subagent-collaboration.md`](./subagent-collaboration.md)). Remaining: aggregate token/cost enforcement, recursive children, and worktree leases ([`task-orchestration.md`](./task-orchestration.md)).
+- **Subagent orchestration follow-ups** (legacy `B-030`): Shared-workspace and worktree children with bounded execution and parent-mediated collaboration are implemented. Aggregate token/cost enforcement and recursive children remain planned. [Task orchestration](./task-orchestration.md)
 
 - **Opt-in heavy CPU/heap profiler snapshots and issue-report export**: Lightweight live Telemetry + TUI Perf (`Alt+P`/`/perf`), `/stats` (`/diag`), and `telemetry.get` runtime memory/phase telemetry are implemented. Remaining: opt-in deep CPU/heap snapshot triggers and export bundles for investigating sustained spikes/leaks.
 

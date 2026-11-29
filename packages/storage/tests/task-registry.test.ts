@@ -120,4 +120,44 @@ describe("TaskRegistryStore", () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
+
+	test("worktree result metadata round trips and rejects mistyped fields", async () => {
+		const root = await fs.mkdtemp(
+			path.join(os.tmpdir(), "codelia-task-worktree-"),
+		);
+		try {
+			const store = new TaskRegistryStore(root);
+			const task = makeTask({
+				kind: "subagent",
+				workspace_mode: "worktree",
+				state: "completed",
+				result: {
+					worktree_path: "/checkout",
+					branch: null,
+					base_sha: "a".repeat(40),
+					head_sha: null,
+					has_changes: false,
+				},
+			});
+			await store.upsert(task);
+			expect(await store.get(task.task_id)).toEqual(task);
+			for (const [field, value] of Object.entries({
+				worktree_path: null,
+				branch: false,
+				base_sha: null,
+				head_sha: 42,
+				has_changes: "false",
+			})) {
+				const invalid = {
+					...task,
+					task_id: field,
+					result: { ...task.result, [field]: value },
+				};
+				await store.upsert(invalid);
+				expect(await store.get(field)).toBeNull();
+			}
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
 });

@@ -14,6 +14,7 @@ import {
 } from "./process-control";
 import {
 	isTerminalTaskState,
+	type RecordWorktreeFinalization,
 	type TaskExecutionHandle,
 	type TaskExecutionInputResult,
 	type TaskExecutionMetadata,
@@ -120,6 +121,15 @@ type ActiveTaskExecution = {
 };
 
 type TaskManagerOptions = {
+	reconcileOrphanedWorktree?: (
+		task: TaskRecord,
+		recordWorktree: RecordWorktreeFinalization,
+		options?: { preserveReason?: string },
+	) => Promise<
+		| { result: Partial<TaskResult>; cleanupReason?: string }
+		| Partial<TaskResult>
+		| undefined
+	>;
 	registry?: TaskRegistryStore;
 	runtimeId?: string;
 	ownerPid?: number;
@@ -141,6 +151,11 @@ export class TaskManager {
 	private readonly pollIntervalMs: number;
 	private readonly gracePeriodMs: number;
 	private readonly processController: TaskProcessController;
+	private readonly reconcileOrphanedWorktree: TaskManagerOptions["reconcileOrphanedWorktree"];
+	private readonly orphanReconciliations = new Map<
+		string,
+		Promise<TaskRecord>
+	>();
 	private readonly activeTasks = new Map<string, ActiveTaskExecution>();
 	private mutationQueue = Promise.resolve();
 	private shuttingDown = false;
@@ -150,6 +165,7 @@ export class TaskManager {
 	private readonly terminalTaskIds = new Set<string>();
 
 	constructor(options: TaskManagerOptions = {}) {
+		this.reconcileOrphanedWorktree = options.reconcileOrphanedWorktree;
 		this.registry = options.registry ?? new TaskRegistryStore();
 		this.runtimeId = options.runtimeId ?? crypto.randomUUID();
 		this.ownerPid = options.ownerPid ?? process.pid;
@@ -229,8 +245,10 @@ export class TaskManager {
 				);
 			}
 			const next = updater(current);
-			await this.registry.upsert(next);
-			if (next !== current) this.notifyUpdate(next);
+			if (next !== current) {
+				await this.registry.upsert(next);
+				this.notifyUpdate(next);
+			}
 			return next;
 		});
 	}
@@ -241,7 +259,27 @@ export class TaskManager {
 	): Promise<TaskRecord> {
 		return this.updateTask(taskId, (current) => {
 			if (isTerminalTaskState(current.state)) {
-				return current;
+				const { worktree_path, branch, base_sha, head_sha, has_changes } =
+					outcome.result ?? {};
+				if (
+					current.workspace_mode !== "worktree" ||
+					current.result?.has_changes !== undefined ||
+					worktree_path !== current.result?.worktree_path ||
+					has_changes === undefined
+				)
+					return current;
+				return {
+					...current,
+					updated_at: this.now(),
+					result: {
+						...current.result,
+						worktree_path,
+						branch,
+						base_sha,
+						head_sha,
+						has_changes,
+					},
+				};
 			}
 			const endedAt = this.now();
 			return {
@@ -256,6 +294,29 @@ export class TaskManager {
 				cleanup_reason: outcome.cleanup_reason ?? current.cleanup_reason,
 			};
 		});
+	}
+
+	/** Save evidence before cleanup can remove the checkout, including across a runtime crash. */
+	private worktreeRecorder(taskId: string): RecordWorktreeFinalization {
+		return async (result) => {
+			await this.updateTask(taskId, (current) => {
+				if (
+					current.workspace_mode !== "worktree" ||
+					current.result?.worktree_path !== result.worktree_path
+				)
+					throw new Error("Worktree finalization does not match the task");
+				if (
+					current.result.head_sha === result.head_sha &&
+					current.result.has_changes === result.has_changes
+				)
+					return current;
+				return {
+					...current,
+					updated_at: this.now(),
+					result: { ...current.result, ...result },
+				};
+			});
+		};
 	}
 
 	private async markRunning(taskId: string): Promise<TaskRecord> {
@@ -307,19 +368,103 @@ export class TaskManager {
 
 	private async settleExecution(
 		taskId: string,
-		handle: TaskExecutionHandle,
+		handle: TaskExecutionHandle & Pick<PreparedTaskExecution, "finalize">,
 	): Promise<TaskRecord> {
 		try {
-			const outcome = await handle.wait;
+			let outcome = await handle.wait.catch(
+				(error): TaskExecutionResult => ({
+					state: "failed",
+					failure_message: toErrorMessage(error),
+				}),
+			);
+			if (handle.finalize)
+				outcome = await handle.finalize(outcome, this.worktreeRecorder(taskId));
 			return await this.finalizeTask(taskId, outcome);
-		} catch (error) {
-			return await this.finalizeTask(taskId, {
-				state: "failed",
-				failure_message: toErrorMessage(error),
-			});
 		} finally {
 			this.activeTasks.delete(taskId);
 		}
+	}
+
+	private reconcileOrphan(task: TaskRecord): Promise<TaskRecord> {
+		const pending = this.orphanReconciliations.get(task.task_id);
+		if (pending) return pending;
+		const work = (async () => {
+			const latest = await this.registry.get(task.task_id);
+			if (!latest)
+				throw new TaskManagerError("task_not_found", "Orphaned task missing");
+			if (isTerminalTaskState(latest.state)) return latest;
+			const worktreeTask = latest.workspace_mode === "worktree";
+			if (worktreeTask && !this.reconcileOrphanedWorktree) return latest;
+
+			await this.terminatePersistedTask(latest, "SIGTERM");
+			const isAlive = () => this.persistedExecutorIsAlive(latest);
+			await this.forceTerminateIfStillAlive(latest, isAlive);
+			if ((worktreeTask || latest.kind === "shell") && (await isAlive())) {
+				await this.sleep(this.pollIntervalMs);
+				if (await isAlive())
+					throw new Error("Orphaned task executor exit could not be confirmed");
+			}
+			let worktree: Partial<TaskResult> | undefined;
+			let worktreeCleanupReason: string | undefined;
+			if (worktreeTask && this.reconcileOrphanedWorktree) {
+				let preserveReason: string | undefined;
+				for (const shell of await this.registry.list()) {
+					if (
+						shell.kind !== "shell" ||
+						shell.parent_tool_call_id !== latest.task_id ||
+						shell.parent_session_id !== latest.parent_session_id
+					)
+						continue;
+					if (isTerminalTaskState(shell.state)) {
+						if (
+							shell.cancellation_reason === OWNER_EXIT_REASON &&
+							shell.executor_pid === undefined &&
+							shell.executor_pgid === undefined
+						) {
+							preserveReason =
+								"Delegated shell process exit could not be verified (missing executor PID); worktree preserved on disk.";
+						}
+						continue;
+					}
+					if (this.activeTasks.has(shell.task_id)) {
+						await this.cancel(shell.task_id, { reason: OWNER_EXIT_REASON });
+					} else {
+						if (await this.processController.isProcessAlive(shell.owner_pid))
+							throw new Error("Delegated shell is owned by a live runtime");
+						if (
+							shell.executor_pid === undefined &&
+							shell.executor_pgid === undefined
+						) {
+							preserveReason =
+								"Delegated shell process exit could not be verified (missing executor PID); worktree preserved on disk.";
+						}
+						await this.reconcileOrphan(shell);
+					}
+				}
+				const reconciled = await this.reconcileOrphanedWorktree(
+					latest,
+					this.worktreeRecorder(latest.task_id),
+					preserveReason ? { preserveReason } : undefined,
+				);
+				if (reconciled && "result" in reconciled && reconciled.result) {
+					worktree = reconciled.result;
+					worktreeCleanupReason = reconciled.cleanupReason;
+				} else if (reconciled) {
+					worktree = reconciled as Partial<TaskResult>;
+				}
+			}
+			const cleanupReason = worktreeCleanupReason
+				? `${OWNER_EXIT_REASON}; ${worktreeCleanupReason}`
+				: OWNER_EXIT_REASON;
+			return this.finalizeTask(latest.task_id, {
+				state: "cancelled",
+				cancellation_reason: OWNER_EXIT_REASON,
+				cleanup_reason: cleanupReason,
+				result: worktree && { ...worktree, termination_reason: "cancelled" },
+			});
+		})().finally(() => this.orphanReconciliations.delete(task.task_id));
+		this.orphanReconciliations.set(task.task_id, work);
+		return work;
 	}
 
 	private async reconcileObservedTask(task: TaskRecord): Promise<TaskRecord> {
@@ -336,13 +481,7 @@ export class TaskManager {
 			if (ownerAlive) {
 				return task;
 			}
-			await this.terminatePersistedTask(task, "SIGTERM");
-			await this.forceTerminateIfStillAlive(task);
-			return this.finalizeTask(task.task_id, {
-				state: "cancelled",
-				cancellation_reason: OWNER_EXIT_REASON,
-				cleanup_reason: OWNER_EXIT_REASON,
-			});
+			return this.reconcileOrphan(task);
 		}
 		if (task.state !== "running") {
 			return task;
@@ -355,6 +494,7 @@ export class TaskManager {
 				return task;
 			}
 		}
+		if (task.workspace_mode === "worktree") return this.reconcileOrphan(task);
 		const cleanupReason = "task executor exited without reporting final state";
 		return this.finalizeTask(task.task_id, {
 			state: "failed",
@@ -409,24 +549,26 @@ export class TaskManager {
 		}
 	}
 
-	private async forceTerminateIfStillAlive(task: TaskRecord): Promise<void> {
-		if (typeof task.executor_pid !== "number") {
-			return;
-		}
-		const alive = await this.processController.isProcessAlive(
-			task.executor_pid,
+	private async persistedExecutorIsAlive(task: TaskRecord): Promise<boolean> {
+		if (
+			task.kind === "shell" &&
+			task.executor_pgid !== undefined &&
+			this.processController.isProcessGroupAlive
+		)
+			return this.processController.isProcessGroupAlive(task.executor_pgid);
+		return (
+			task.executor_pid !== undefined &&
+			this.processController.isProcessAlive(task.executor_pid)
 		);
-		if (!alive) {
-			return;
-		}
+	}
+
+	private async forceTerminateIfStillAlive(
+		task: TaskRecord,
+		isAlive = () => this.persistedExecutorIsAlive(task),
+	): Promise<void> {
+		if (!(await isAlive())) return;
 		await this.sleep(this.gracePeriodMs);
-		const stillAlive = await this.processController.isProcessAlive(
-			task.executor_pid,
-		);
-		if (!stillAlive) {
-			return;
-		}
-		await this.terminatePersistedTask(task, "SIGKILL");
+		if (await isAlive()) await this.terminatePersistedTask(task, "SIGKILL");
 	}
 
 	private async cancelWithoutLocalHandle(
@@ -442,6 +584,7 @@ export class TaskManager {
 				`Task ${task.task_id} is owned by another live runtime.`,
 			);
 		}
+		if (task.workspace_mode === "worktree") return this.reconcileOrphan(task);
 		await this.terminatePersistedTask(task, "SIGTERM");
 		await this.forceTerminateIfStillAlive(task);
 		return this.finalizeTask(task.task_id, {
@@ -526,18 +669,25 @@ export class TaskManager {
 
 	/** Admit a prepared executor atomically with respect to shutdown and cancellation. */
 	async spawnPrepared(
-		input: TaskSpawnInput,
+		input: TaskSpawnInput & { result?: TaskResult },
 		handle: PreparedTaskExecution,
 		signal?: AbortSignal,
 	): Promise<TaskRecord> {
 		let accepted = false;
 		try {
+			if (input.workspace_mode === "worktree" && input.kind !== "subagent")
+				throw new TaskManagerError(
+					"unsupported_workspace_mode",
+					"workspace_mode=worktree requires a prepared subagent.",
+				);
 			return await this.enqueueMutation(async () => {
 				if (this.shuttingDown || signal?.aborted)
 					throw new Error("task admission stopped");
 				const taskId = input.task_id ?? this.randomId();
 				if (await this.registry.get(taskId))
 					throw new Error("task id already exists");
+				if (this.shuttingDown || signal?.aborted)
+					throw new Error("task admission stopped");
 				const timestamp = this.now();
 				const task: TaskRecord = {
 					...input,
@@ -748,14 +898,8 @@ export class TaskManager {
 				continue;
 			}
 			try {
-				await this.terminatePersistedTask(task, "SIGTERM");
-				await this.forceTerminateIfStillAlive(task);
-				await this.finalizeTask(task.task_id, {
-					state: "cancelled",
-					cancellation_reason: OWNER_EXIT_REASON,
-					cleanup_reason: OWNER_EXIT_REASON,
-				});
-				recovered += 1;
+				const record = await this.reconcileOrphan(task);
+				if (isTerminalTaskState(record.state)) recovered += 1;
 			} catch (error) {
 				errors.push({ task_id: task.task_id, error: toErrorMessage(error) });
 			}
@@ -778,31 +922,46 @@ export class TaskManager {
 		const errors: Array<{ task_id: string; error: string }> = [];
 		for (const task of tasks) {
 			try {
-				const result = await Promise.race([
-					this.cancel(task.task_id, { reason: OWNER_SHUTDOWN_REASON }).then(
-						(record) => ({ timedOut: false as const, record }),
-					),
-					this.sleep(this.gracePeriodMs).then(() => ({
-						timedOut: true as const,
-						record: null,
-					})),
-				]);
-				if (result.timedOut) {
+				const worktree =
+					task.workspace_mode === "worktree"
+						? this.activeTasks.get(task.task_id)
+						: undefined;
+				const cancellation = this.cancel(task.task_id, {
+					reason: OWNER_SHUTDOWN_REASON,
+				});
+				const beforeGrace = [
+					cancellation.then(() => true),
+					this.sleep(this.gracePeriodMs).then(() => false),
+				];
+				// Executor exit ends the grace period even if checkout finalization is slow.
+				const executorExited = worktree?.handle.wait.then(
+					() => true,
+					() => true,
+				);
+				if (executorExited) beforeGrace.push(executorExited);
+				const exited = await Promise.race(beforeGrace);
+				if (!exited) {
 					const refreshed = await this.requireTask(task.task_id);
-					if (!isTerminalTaskState(refreshed.state)) {
+					if (!isTerminalTaskState(refreshed.state))
 						await this.terminatePersistedTask(refreshed, "SIGKILL");
-						await this.finalizeTask(task.task_id, {
+					if (!worktree) {
+						const record = await this.finalizeTask(task.task_id, {
 							state: "cancelled",
 							cancellation_reason: OWNER_SHUTDOWN_REASON,
 							cleanup_reason: OWNER_SHUTDOWN_REASON,
 						});
+						if (record.state === "cancelled") cancelled += 1;
+						continue;
 					}
-					cancelled += 1;
-					continue;
+					const killed = await Promise.race([
+						executorExited,
+						this.sleep(this.gracePeriodMs).then(() => false),
+					]);
+					if (!killed)
+						throw new Error("Worktree executor exit could not be confirmed");
 				}
-				if (result.record.state === "cancelled") {
-					cancelled += 1;
-				}
+				const record = await (worktree?.settled ?? cancellation);
+				if (record.state === "cancelled") cancelled += 1;
 			} catch (error) {
 				errors.push({ task_id: task.task_id, error: toErrorMessage(error) });
 			}

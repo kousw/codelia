@@ -16,16 +16,22 @@ import { isProcessEnabled, type RuntimeOptions } from "./environment";
 import { log } from "./logger";
 import { McpManager } from "./mcp";
 import { spawnRuntimeMcpStdio } from "./mcp/protected-stdio";
+import type { VerifyWorktreeLease } from "./permissions/child-workspace";
 import { authorizeRuntimeShell } from "./permissions/runtime-approval";
 import {
 	runtimeResourcePolicy,
 	runtimeResourceReader,
 } from "./permissions/runtime-resource-policy";
 import { createRuntimeHandlers } from "./rpc/handlers";
+import { supportsWorktreeManagement } from "./rpc/worktree";
 import { RuntimeState } from "./runtime-state";
 import { resolveRuntimeSandboxMode } from "./sandbox/mode";
 import { AgentTreeCoordinator } from "./subagents/coordinator";
 import { createProcessSubagentFactory } from "./subagents/process-executor";
+import {
+	provisionSubagentWorktree,
+	reconcileOrphanedSubagentWorktree,
+} from "./subagents/worktree";
 import { TaskManager } from "./tasks";
 import {
 	VolatileRunEventStoreFactory,
@@ -134,8 +140,14 @@ export const startRuntime = async (
 			.catch((error) => log(`session log cleanup failed: ${String(error)}`));
 	}
 
+	const localWorktrees = supportsWorktreeManagement(environment);
 	const taskManager = isProcessEnabled(environment)
-		? (environment.adapters.stores?.taskManager ?? new TaskManager())
+		? (environment.adapters.stores?.taskManager ??
+			new TaskManager({
+				reconcileOrphanedWorktree: localWorktrees
+					? reconcileOrphanedSubagentWorktree
+					: undefined,
+			}))
 		: undefined;
 	if (taskManager) {
 		const recoveredTasks = await taskManager.recoverOrphanedTasks();
@@ -190,6 +202,8 @@ export const startRuntime = async (
 			await shutdownPromise;
 			return;
 		}
+		// Closing the connection cancels pending setup consent and running setup.
+		state.setUiCapabilities();
 		shutdownPromise = (async () => {
 			const results = await Promise.allSettled([
 				(async () => {
@@ -254,12 +268,15 @@ export const startRuntime = async (
 		!environment.adapters.stores?.taskManager
 			? createProcessSubagentFactory()
 			: undefined);
+	const verifyWorktreeLease: VerifyWorktreeLease = (owner, lease) =>
+		subagents?.hasActiveWorktreeLease(owner, lease) === true;
 	const subagents =
 		taskManager && workingDir && factory?.isAvailable()
 			? new AgentTreeCoordinator(
 					taskManager,
 					factory,
-					authorizeRuntimeShell(state),
+					authorizeRuntimeShell(state, verifyWorktreeLease),
+					localWorktrees ? provisionSubagentWorktree : undefined,
 				)
 			: undefined;
 	const getAgent = createAgentFactory(state, {

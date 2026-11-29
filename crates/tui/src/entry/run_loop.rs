@@ -25,6 +25,38 @@ const DEBUG_PERF_MEMORY_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(50);
 const INPUT_THREAD_POLL_SLICE: Duration = Duration::from_millis(25);
 
+#[cfg(unix)]
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn request_shutdown(_: libc::c_int) {
+    SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn install_shutdown_signal_handlers() -> io::Result<()> {
+    #[cfg(unix)]
+    // The handler only stores to a lock-free atomic. Terminal and child I/O stay on the main thread.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = request_shutdown as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        for signal in [libc::SIGTERM, libc::SIGHUP] {
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn shutdown_requested() -> bool {
+    #[cfg(unix)]
+    return SHUTDOWN_REQUESTED.load(Ordering::Relaxed);
+    #[cfg(not(unix))]
+    false
+}
+
 enum WakeEvent {
     Terminal(io::Result<Event>),
     Runtime,
@@ -435,7 +467,7 @@ where
     app.last_ctrl_c_at = None;
     let mut state = LoopState::new(io.now(), app.debug_perf_enabled);
 
-    loop {
+    while !shutdown_requested() {
         let active_started = io.now();
         let mut active_work = false;
         io.before_runtime_drain();
@@ -557,6 +589,9 @@ where
             EVENT_POLL_TIMEOUT
         };
         if let Some(event) = io.poll_event(terminal, poll_timeout)? {
+            if shutdown_requested() {
+                break;
+            }
             post_poll_started = io.now();
             post_poll_work = true;
             if let Some(line) = format_debug_key_event(app, &event) {

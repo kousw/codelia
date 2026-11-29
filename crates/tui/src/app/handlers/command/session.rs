@@ -3,14 +3,21 @@ use crate::app::runtime::send_session_update;
 use crate::app::runtime::RuntimeTx;
 use crate::app::state::LogKind;
 use crate::app::{AppState, PendingRpc, PendingRpcSlot};
+use crate::protocol::SessionListScope;
 
 pub(super) fn handle(app: &mut AppState, tx: &mut dyn RuntimeTx, args: &str) {
     let parts: Vec<_> = args.split_whitespace().collect();
-    if parts.is_empty() || parts == ["list"] || parts == ["list", "--all"] {
-        request_session_list(app, tx, parts.len() == 2);
+    let scope = match parts.as_slice() {
+        [] | ["list"] => Some(SessionListScope::CurrentWorkspace),
+        ["list", "--repo" | "--worktrees"] => Some(SessionListScope::Repository),
+        ["list", "--all"] => Some(SessionListScope::All),
+        _ => None,
+    };
+    if let Some(scope) = scope {
+        request_session_list(app, tx, scope);
         return;
     }
-    let usage = "usage: /session [list [--all]|pin|unpin|archive|unarchive [session_id]]";
+    let usage = "usage: /session [list [--repo|--worktrees|--all]|pin|unpin|archive|unarchive [session_id]]";
     if parts.len() > 2 || !matches!(parts[0], "pin" | "unpin" | "archive" | "unarchive") {
         app.push_line(LogKind::Error, usage);
         return;

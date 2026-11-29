@@ -34,6 +34,7 @@ import { resolveEffectiveModelConfig } from "../effective-model";
 import { debugLog } from "../logger";
 import { getResponsesProvider } from "../responses-provider";
 import type { RuntimeState } from "../runtime-state";
+import { inspectWorktreeLinkage } from "../worktree/identity";
 import { approvalHistoryScope } from "./approval-history";
 import {
 	codexReviewEndpoint,
@@ -68,7 +69,11 @@ import {
 	selectFollowingReviewModel,
 	selectLocalReviewModel,
 } from "./reviewer-models";
-import { confinedAutoLaunchDirectoryName } from "./workspace-config-paths";
+import {
+	confinedAutoLaunchDirectoryName,
+	confinedWorkspaceConfigName,
+} from "./workspace-config-paths";
+export { confinedWorkspaceConfigName } from "./workspace-config-paths";
 
 export const localReviewConfigName = "auto-review.json";
 
@@ -371,9 +376,6 @@ const confinedWorkspaceIdentity = (workspace: string) => {
 	return `${dev}:${ino}`;
 };
 
-export const confinedWorkspaceConfigName = (workspace: string): string =>
-	`${createHash("sha256").update(workspace).digest("hex")}.json`;
-
 const requirePrivateConfigDirectory = (
 	directory: string,
 	checkAncestors = false,
@@ -646,6 +648,9 @@ export class LocalAutoReview {
 		return {
 			auto_review: status.state,
 			auto_review_confined_launch_enabled: status.confined_launch_enabled,
+			...(status.confined_launch_inherited
+				? { auto_review_confined_launch_inherited: true }
+				: {}),
 			...(status.confined_launch_issue
 				? { auto_review_confined_launch_issue: status.confined_launch_issue }
 				: {}),
@@ -663,6 +668,7 @@ export class LocalAutoReview {
 
 	private confinedLaunchStatus(workspace: string): {
 		revision?: string;
+		inherited?: true;
 		blocksLaunch: boolean;
 		hasIssue: boolean;
 	} {
@@ -683,6 +689,31 @@ export class LocalAutoReview {
 			}
 			if (config) this.enabledLaunchWorkspaces.delete(root);
 			const observed = this.enabledLaunchWorkspaces.has(root);
+			if (!config && !observed) {
+				const { verifiedParentRoot: parent, revision } =
+					inspectWorktreeLinkage(workspace);
+				if (parent) {
+					const selection = readConfinedSelection(parent);
+					const review = readConfig(parent);
+					if (
+						selection.config?.enabled &&
+						selection.config.workspace_identity ===
+							confinedWorkspaceIdentity(parent) &&
+						review.config?.version === 3 &&
+						review.config.enabled
+					)
+						return {
+							revision: JSON.stringify([
+								revision,
+								selection.version,
+								review.version,
+							]),
+							inherited: true,
+							blocksLaunch: false,
+							hasIssue: false,
+						};
+				}
+			}
 			return { blocksLaunch: observed, hasIssue: observed };
 		} catch (error) {
 			const observed = this.enabledLaunchWorkspaces.has(root);
@@ -785,6 +816,7 @@ export class LocalAutoReview {
 		const launch = this.confinedLaunchStatus(workspace);
 		const confinedStatus = {
 			confined_launch_enabled: launch.revision !== undefined,
+			...(launch.inherited ? { confined_launch_inherited: true } : {}),
 			...(launch.hasIssue
 				? {
 						confined_launch_issue:

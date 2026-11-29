@@ -35,6 +35,7 @@ export const createSubagentReadTools = (
 	const permits = options.permits ?? (() => true);
 	const resolveWorkspace = async () => {
 		const sandbox = await SandboxContext.create(await fs.realpath(root), {
+			sandboxMode: "readonly",
 			protectResources: true,
 			extraProtectedPaths: protectedPaths,
 		});

@@ -7,6 +7,7 @@ import { sessionSamples } from "./session";
 import { settingsSamples } from "./settings";
 import { notificationSamples } from "./notifications";
 import { taskSamples } from "./tasks";
+import { worktreeSamples } from "./worktree";
 
 export type { FixtureRoute, Sample } from "./helpers";
 
@@ -16,5 +17,6 @@ export const samples: Sample[] = [
 	...sessionSamples,
 	...settingsSamples,
 	...taskSamples,
+	...worktreeSamples,
 	...notificationSamples,
 ];

@@ -187,6 +187,7 @@ export const taskSamples: Sample[] = [
 			kind: "subagent",
 			name: "Mika",
 			prompt: "Review the parser",
+			workspace_mode: "worktree",
 			model: { provider: "openai", name: "gpt-6.1-sol", fast: true },
 			workspace_access: "read-only",
 			max_steps: 40,
@@ -227,6 +228,16 @@ export const taskSamples: Sample[] = [
 	...group("runtime_to_ui_response", "task.status", [
 		typed("task", task),
 		{
+			...typed("task with a detached worktree", {
+				...task,
+				workspace_mode: "worktree",
+				worktree_path: "/worktrees/project/example",
+				branch: null,
+			}),
+			// Rust collapses the optional nullable branch to None.
+			lossy: true,
+		},
+		{
 			// An unknown cost may be sent as `null`, which collapses in Rust.
 			case: "unknown cost",
 			value: { ...task, usage: { total_tokens: 5, total_cost_usd: null } },
@@ -239,14 +250,41 @@ export const taskSamples: Sample[] = [
 	...group("runtime_to_ui_response", "task.result", [
 		typed("not finished", null),
 		typed("finished", { ...task, state: "completed", summary: "Done" }),
+		typed("finished worktree", {
+			...task,
+			workspace_mode: "worktree",
+			state: "completed",
+			working_directory: "/worktrees/parser",
+			worktree_path: "/worktrees/parser",
+			branch: "codelia/parser",
+			base_sha: "a".repeat(40),
+			head_sha: "b".repeat(40),
+			has_changes: true,
+		}),
+		{
+			case: "finished detached worktree with unavailable HEAD",
+			value: {
+				...task,
+				workspace_mode: "worktree",
+				state: "failed",
+				worktree_path: "/worktrees/parser",
+				branch: null,
+				base_sha: "a".repeat(40),
+				head_sha: null,
+				has_changes: true,
+			},
+			expect: "typed",
+			ts: "valid",
+			lossy: true,
+		},
 		invalid("invalid task result", {}),
 	]),
 	...group("ui_to_runtime_request", "tool.call", [
-		typed("with arguments", { name: "lane_list", arguments: {} }),
-		invalid("array arguments", { name: "lane_list", arguments: [] }),
+		typed("with arguments", { name: "todo_read", arguments: {} }),
+		invalid("array arguments", { name: "todo_read", arguments: [] }),
 	]),
 	...group("runtime_to_ui_response", "tool.call", [
-		typed("tool output", { ok: true, result: { lanes: [] } }),
+		typed("tool output", { ok: true, result: "Todo list is empty" }),
 		typed("failed with null output", { ok: false, result: null }),
 		invalid("result key missing", { ok: true }),
 	]),

@@ -1,7 +1,7 @@
 use crate::app::runtime::{
     send_auth_logout, send_context_inspect, send_mcp_list, send_model_set, send_run_start,
     send_skills_list, send_task_cancel, send_task_list, send_task_status, send_telemetry_get,
-    send_theme_set, send_tool_call, RuntimeTx,
+    send_theme_set, RuntimeTx,
 };
 use crate::app::state::{
     command_suggestion_rows, parse_theme_name, theme_options, LogKind, ThemeListPanelState,
@@ -656,42 +656,6 @@ pub(super) fn handle_errors_command<'a>(
         Some(_) => {
             app.push_line(LogKind::Error, "usage: /errors [summary|detail|show]");
         }
-    }
-}
-
-pub(super) fn handle_lane_command<'a>(
-    app: &mut AppState,
-    tx: &mut dyn RuntimeTx,
-    parts: &mut impl Iterator<Item = &'a str>,
-) {
-    if parts.next().is_some() {
-        app.push_line(LogKind::Error, "usage: /lane");
-        return;
-    }
-    if !app.runtime_info.supports_tool_call {
-        app.push_line(LogKind::Status, "Lane commands unavailable");
-        return;
-    }
-    if matches!(
-        app.overlays.local_panel,
-        Some(
-            LocalPanel::ModelList { .. }
-                | LocalPanel::ReasoningPicker(_)
-                | LocalPanel::SessionList(_)
-                | LocalPanel::Context(_)
-                | LocalPanel::SkillsList(_)
-                | LocalPanel::LaneList(_)
-                | LocalPanel::ThemeList(_)
-        )
-    ) {
-        app.overlays.local_panel = None;
-    }
-
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::LaneList);
-    if let Err(error) = send_tool_call(tx, &id, "lane_list", json!({})) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::LaneList);
-        app.push_error_report("send error", error.to_string());
     }
 }
 

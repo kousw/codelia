@@ -42,6 +42,23 @@ A session explicitly started in `full-access` follows its existing startup appro
 | I6 | Workspace edits are live. An agent can destroy uncommitted changes. A confined development shell can move or delete refs; committed objects stay recoverable through reflogs until pruned, and history-rewriting commands rely on the generic destructive classification rather than the OS boundary. |
 | I7 | A failed or timed-out review cannot start the command. Return the diagnostic and use human confirmation where available. |
 
+### Linked worktree policy
+
+- Resolve inherited sandbox mode, project trust, remembered tool allowances, and
+  confined Auto approve only after verifying the managed checkout's containment
+  and live Git linkage. Explicit local settings take precedence where supported.
+  Parent `readonly` and protected paths apply restrictively to unverified linked
+  checkouts when their primary checkout can be identified.
+- Merge default, host, primary, and local `protected_paths`. Rules relative to the
+  primary checkout project onto corresponding paths in linked, child, and sibling
+  checkouts. An ancestor rule that covers the primary checkout covers those
+  entire checkouts. The original paths stay protected. Revalidate linkage and
+  effective policy before launch. Changing them during approval invalidates the
+  pending launch.
+- Confined Auto approve can be disabled in the worktree. Setup commands require
+  separate consent, independent of approval for project tool rules.
+  [Worktree policy and setup](./worktree.md#4-policy-inheritance--security-invariants)
+
 ## Request and retry sequence
 
 1. Start in the current sandbox after mandatory checks. In explicit confirmation mode, continue to honor the built-in read rules, active allows and human confirmation. Workspace Auto approve admits an eligible confined parent launch locally.
@@ -108,7 +125,7 @@ The design draws on Codex's sandbox-first launches and destination checks, and C
 
 ## Residual risks
 
-- Uncommitted and untracked content can be lost. A prior commit, `readonly` or a [separate worktree](./lane-multiplexer.md) changes the user's exposure. Snapshot rollback is future work.
+- Uncommitted and untracked content can be lost. A prior commit, `readonly` or a separate worktree changes the user's exposure. Snapshot rollback is future work. [Worktree management](./worktree.md)
 - Editable scripts, makefiles, `.envrc`, CI configurations and editor tasks can run later outside the sandbox.
 - A destination-limited proxy cannot inspect encrypted HTTPS content. A process allowed to fetch dependencies could send an upload to the same endpoint, potentially using credentials readable in the sandbox. Operators can designate private paths.
 - An existing writable hard-link alias may expose changes outside the workspace. The macOS shared-clone exception also applies to Git objects. [Current protections](./command-approval-and-auto-review.md#what-the-sandbox-protects)

@@ -1,8 +1,8 @@
 # TUI `/lane` Interactive Command Spec
 
-Status: `Implemented` — interactive `/lane` list, status, close, and create flow.
+Status: `Historical`. The active TUI surface is [`/worktree`](../specs/tui-operation-reference.md).
 
-Current code: `crates/tui/src/app/handlers/command/slash.rs`,
+Original implementation: `crates/tui/src/app/handlers/command/slash.rs`,
 `crates/tui/src/app/handlers/panels.rs`, `crates/tui/src/event_loop/input.rs`,
 and `crates/tui/src/app/handlers/runtime_response/lane.rs`.
 

@@ -106,16 +106,28 @@ Useful startup commands:
 
 ```sh
 codelia --resume
+codelia --resume --repo
 codelia --resume <session_id>
 codelia --initial-message "Review the latest changes"
 ```
 
 What these do:
-- `--resume` opens the built-in resume flow for the current worktree/workspace by default; press `A` in the picker to show all sessions.
+- `--resume` opens the picker for the current worktree. Press `A` to cycle **current worktree → repository worktrees → all sessions** on runtimes with repository listing.
+- `--resume --repo` starts in repository scope. In the TUI, use `/session list --repo`.
 - `--resume <session_id>` resumes a specific session.
 - `--initial-message` starts the first prompt automatically after startup.
 
-## 7. Optional: one-shot prompt mode
+## 7. Start in a separate Git worktree
+
+From a Git repository, run `codelia -w` to launch the TUI in a managed checkout.
+`codelia --worktree [name]` accepts an optional name. Add `--base <ref>` to start
+from a different commit, or `--detach` to use detached HEAD.
+
+Use `/worktree` in the TUI to manage checkouts, or run `codelia worktree list`,
+`codelia worktree remove <name|path>`, or `codelia worktree prune` from the
+terminal. [CLI worktree reference](./reference/cli.md#worktree-commands)
+
+## 8. Optional: one-shot prompt mode
 
 If you want a single non-interactive run instead of the full TUI, use prompt mode:
 

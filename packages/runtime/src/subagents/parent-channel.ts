@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ToolOutputCacheStore } from "@codelia/core";
 import { z } from "zod";
+import { childWorkspaceIdentityCurrent } from "../permissions/child-workspace";
 import {
 	createShellAuthorizer,
 	type ShellAuthorizer,
@@ -12,6 +13,7 @@ import type { TaskManager } from "../tasks";
 import { startShellTask } from "../tasks/shell-executor";
 import { VolatileToolOutputCacheStore } from "../volatile-stores";
 import type {
+	ChildWorkspaceBinding,
 	SubagentApproval,
 	SubagentChannel,
 	SubagentFileRead,
@@ -31,12 +33,15 @@ const shellInput = z
 	.strict();
 
 export type SubagentFileAdmission = {
-	mutations?: DirectoryMutationBroker;
+	mutations?: (
+		targetRoot: string,
+	) => Promise<DirectoryMutationBroker | undefined>;
 	readOnlyPaths?: readonly string[];
 	read?: SubagentFileReadAdmission;
 	dispatch: <T>(
 		input: {
 			owner: string;
+			workspace: ChildWorkspaceBinding;
 			operation: "write" | "edit";
 			rawArgs: string;
 			sandbox: SandboxContext;
@@ -49,7 +54,7 @@ export type SubagentFileAdmission = {
 
 export type SubagentFileReadAdmission = (request: {
 	owner: string;
-	workspace: string;
+	workspace: ChildWorkspaceBinding;
 	operation: SubagentFileRead;
 	rawArgs: string;
 	signal?: AbortSignal;
@@ -65,6 +70,7 @@ export const createParentChannel = ({
 	owner,
 	sender,
 	launch,
+	workspace,
 	approval,
 	authorizeShell,
 	parentRunId,
@@ -76,12 +82,23 @@ export const createParentChannel = ({
 	owner: string;
 	sender: string;
 	launch?: SubagentLaunchInput;
+	workspace?: ChildWorkspaceBinding;
 	approval?: SubagentApproval;
 	authorizeShell?: ShellAuthorizer;
 	parentRunId?: string;
 	fileAdmission?: SubagentFileAdmission;
 	outputCache?: ToolOutputCacheStore;
 }): SubagentChannel => {
+	const isolated = workspace?.mode === "worktree";
+	const checkWorkspace = () => {
+		if (
+			!workspace ||
+			workspace.taskId !== sender ||
+			!childWorkspaceIdentityCurrent(workspace)
+		)
+			throw new Error("unverified_child_workspace");
+		return workspace;
+	};
 	const authorize = async (
 		tool: string,
 		raw: string,
@@ -138,9 +155,11 @@ export const createParentChannel = ({
 					return info;
 				});
 			if (isSubagentFileRead(operation) && launch) {
+				const binding = checkWorkspace();
 				const rawArgs = JSON.stringify(raw);
 				if (
 					!rawArgs ||
+					(isolated && !fileAdmission?.read) ||
 					!launch.permission.tool_allowlist.includes(operation) ||
 					launch.permission.parent_permissions?.deny?.some(
 						(rule) =>
@@ -151,18 +170,23 @@ export const createParentChannel = ({
 					throw new Error("Delegated file permission denied");
 				const admission = await fileAdmission?.read?.({
 					owner,
-					workspace: launch.workspace_root,
+					workspace: binding,
 					operation,
 					rawArgs,
 					signal,
 				});
 				const tool = createSubagentReadTools(
-					launch.workspace_root,
+					binding.canonicalRoot,
 					[
 						...(launch.protected_paths ?? []),
 						...(admission?.protectedPaths ?? []),
 					],
-					{ permits: admission?.permits },
+					{
+						permits: (target) => {
+							checkWorkspace();
+							return admission?.permits(target) ?? true;
+						},
+					},
 				).find((tool) => tool.name === operation);
 				if (!tool) throw new Error("Unsupported file operation");
 				const result = await tool.executeRaw(rawArgs, {
@@ -172,25 +196,32 @@ export const createParentChannel = ({
 					resolve: (key) => Promise.resolve(key.create()),
 				});
 				signal?.throwIfAborted();
+				checkWorkspace();
 				admission?.checkCurrent();
 				if (result.type !== "text") throw new Error("Invalid file read result");
 				return result.text;
 			}
 			if ((operation === "edit" || operation === "write") && launch) {
+				const binding = checkWorkspace();
 				const rawArgs = JSON.stringify(raw);
 				if (Buffer.byteLength(rawArgs) > 240 * 1024)
 					throw new Error("Child file request too large");
 				if (
 					launch.permission.workspace_access !== "read-write" ||
-					!launch.permission.tool_allowlist.includes(operation)
+					!launch.permission.tool_allowlist.includes(operation) ||
+					(isolated && !fileAdmission) ||
+					launch.permission.parent_permissions?.deny?.some((rule) =>
+						matchToolRule(rule, operation, rawArgs),
+					)
 				)
 					throw new Error("Delegated file permission denied");
 				const execute = async (
 					protection?: Parameters<typeof createSubagentWriteTools>[2],
 				) => {
 					signal?.throwIfAborted();
+					checkWorkspace();
 					const tool = createSubagentWriteTools(
-						launch.workspace_root,
+						binding.canonicalRoot,
 						undefined,
 						protection,
 						launch.protected_paths,
@@ -209,9 +240,10 @@ export const createParentChannel = ({
 					const filePath = z
 						.object({ file_path: z.string().min(1) })
 						.parse(raw).file_path;
-					const sandbox = await SandboxContext.create(launch.workspace_root, {
+					const sandbox = await SandboxContext.create(binding.canonicalRoot, {
 						sandboxMode: launch.permission.sandbox_mode,
 						protectResources: true,
+						requireExistingRoot: isolated,
 						extraProtectedPaths: launch.protected_paths,
 						extraReadOnlyPaths: fileAdmission.readOnlyPaths,
 						mutations: fileAdmission.mutations,
@@ -219,7 +251,15 @@ export const createParentChannel = ({
 					const selected = sandbox.selectFile(filePath, "write");
 					const bound = sandbox.bindFiles([selected]);
 					return fileAdmission.dispatch(
-						{ owner, operation, rawArgs, sandbox: bound, selected, signal },
+						{
+							owner,
+							workspace: binding,
+							operation,
+							rawArgs,
+							sandbox: bound,
+							selected,
+							signal,
+						},
 						(consume) =>
 							execute({
 								paths: launch.protected_paths ?? [],
@@ -236,10 +276,12 @@ export const createParentChannel = ({
 			}
 			if (operation !== "shell" || !launch)
 				throw new Error("unsupported child operation");
+			const binding = checkWorkspace();
 			const params = shellInput.parse(raw);
 			if (
 				launch.permission.workspace_access !== "read-write" ||
-				!launch.permission.tool_allowlist.includes("shell")
+				!launch.permission.tool_allowlist.includes("shell") ||
+				(isolated && !authorizeShell)
 			)
 				throw new Error("Delegated shell permission denied");
 			signal?.throwIfAborted();
@@ -247,7 +289,7 @@ export const createParentChannel = ({
 			const shellApproval =
 				authorizeShell ??
 				createShellAuthorizer({
-					root: launch.workspace_root,
+					root: binding.canonicalRoot,
 					extraProtectedPaths: launch.protected_paths,
 					extraReadOnlyPaths: fileAdmission?.readOnlyPaths,
 				});
@@ -255,7 +297,9 @@ export const createParentChannel = ({
 			const task = await shellApproval(
 				{
 					source: params.command,
-					cwd: launch.workspace_root,
+					cwd: binding.canonicalRoot,
+					childWorkspace: binding,
+					childProtectedPaths: launch.protected_paths,
 					timeoutSeconds,
 					owner,
 					origin: "child_agent",
@@ -274,16 +318,19 @@ export const createParentChannel = ({
 							kind: "shell",
 							parent_session_id: owner,
 							parent_tool_call_id: sender,
-							working_directory: launch.workspace_root,
+							working_directory: binding.canonicalRoot,
 							title: `Subagent ${launch.lineage.name ?? sender}: ${params.command.slice(0, 120)}`,
 						},
 						({ task }) =>
 							startShellTask({
 								taskId: task.task_id,
 								command: params.command,
-								cwd: launch.workspace_root,
+								cwd: binding.canonicalRoot,
 								timeoutSeconds,
-								spawnProcess: () => admission(task.task_id),
+								spawnProcess: () => {
+									checkWorkspace();
+									return admission(task.task_id);
+								},
 								toolName: "shell",
 								outputCache,
 							}),

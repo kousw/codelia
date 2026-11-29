@@ -13,6 +13,9 @@ use crate::protocol::{
 };
 use crate::protocol::{ModelListParams, ModelReasoningLevel, ModelSelectionSource, ModelSetParams};
 use crate::protocol::{UiConfirmResult, UiPickResult, UiPromptResult};
+use crate::protocol::{
+    WorktreeCreateParams, WorktreeListParams, WorktreePruneParams, WorktreeRemoveParams,
+};
 use serde_json::{json, Value};
 use std::env;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -656,19 +659,39 @@ pub fn send_session_list(
     tx: &mut dyn RuntimeTx,
     id: &str,
     limit: Option<usize>,
-    show_all: bool,
+    scope: SessionListScope,
 ) -> std::io::Result<()> {
     let params = SessionListParams {
         limit: limit.map(|limit| limit as i64),
-        scope: Some(if show_all {
-            SessionListScope::All
-        } else {
-            SessionListScope::CurrentWorkspace
-        }),
+        include_archived: Some(scope == SessionListScope::All),
+        scope: Some(scope),
         workspace_root: None,
-        include_archived: Some(show_all),
     };
     send_request::<methods::SessionList>(tx, id, &params)
+}
+
+pub fn send_worktree_list(tx: &mut dyn RuntimeTx, id: &str) -> io::Result<()> {
+    send_request::<methods::WorktreeList>(tx, id, &WorktreeListParams {})
+}
+
+pub fn send_worktree_create(
+    tx: &mut dyn RuntimeTx,
+    id: &str,
+    params: &WorktreeCreateParams,
+) -> io::Result<()> {
+    send_request::<methods::WorktreeCreate>(tx, id, params)
+}
+
+pub fn send_worktree_remove(
+    tx: &mut dyn RuntimeTx,
+    id: &str,
+    params: &WorktreeRemoveParams,
+) -> io::Result<()> {
+    send_request::<methods::WorktreeRemove>(tx, id, params)
+}
+
+pub fn send_worktree_prune(tx: &mut dyn RuntimeTx, id: &str) -> io::Result<()> {
+    send_request::<methods::WorktreePrune>(tx, id, &WorktreePruneParams {})
 }
 
 pub fn send_session_update(
@@ -1082,7 +1105,7 @@ mod tests {
         use crate::protocol::methods::ToolCall;
 
         let params = crate::protocol::ToolCallParams {
-            name: "lane_list".to_owned(),
+            name: "todo_read".to_owned(),
             arguments: Some(serde_json::Map::new()),
         };
         let mut tx = MockRuntimeTx::with_id_prefix("id-");
@@ -1093,7 +1116,7 @@ mod tests {
         };
         assert_eq!(
             *value,
-            json!({"jsonrpc":"2.0","id":"id-1","method":"tool.call","params":{"name":"lane_list","arguments":{}}})
+            json!({"jsonrpc":"2.0","id":"id-1","method":"tool.call","params":{"name":"todo_read","arguments":{}}})
         );
         assert_eq!(
             format!("{value}\n"),

@@ -381,7 +381,7 @@ Project-level configuration can replace a server URL while retaining its ID. MCP
 
 ### 9.5 Interprocess locking, refresh timeout, atomic writes, and MCP `update()` / 401 refresh
 
-- Coordinate credential read-modify-write sequences across separate runtime processes (TUI, `/lane`, subagents, Desktop) using an owner-verified SQLite `BEGIN IMMEDIATE` lock at `<configDir>/credentials/.auth-store-lock.sqlite` (same locking primitive as `ProjectsPolicyStore`, but with an auth-specific wait budget — do **not** copy `projects-store.ts`'s 1-second deadline).
+- Coordinate credential read-modify-write sequences across separate runtime processes, including TUI sessions launched in different worktrees and subagents. Use an owner-verified SQLite `BEGIN IMMEDIATE` lock at `<configDir>/credentials/.auth-store-lock.sqlite`. It uses the same locking primitive as `ProjectsPolicyStore` with a separate, auth-specific wait budget.
 - Apply the interprocess lock to **both** Keychain and file backends so concurrent OAuth token refreshes, logins, and logouts cannot race or lose updates.
 - **Bounded refresh timeout and lock wait budget**:
   - Give OAuth token refresh HTTP requests (both OpenAI `refreshAccessToken()` and MCP OAuth refresh) a fixed internal timeout of **30 seconds** independent of caller `AbortSignal`, so a hung network request cannot stall all sibling processes while still allowing a started rotation to complete if the caller cancels.

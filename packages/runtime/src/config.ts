@@ -13,10 +13,12 @@ import type {
 	SubagentConfig,
 	TuiColorScheme,
 	TuiImageProtocol,
+	WorktreeConfig,
 } from "@codelia/config";
 import {
 	CONFIG_GROUP_DEFAULT_WRITE_SCOPE,
 	configRegistry,
+	parseConfig,
 } from "@codelia/config";
 import {
 	loadConfig,
@@ -34,6 +36,7 @@ import {
 import {
 	isSameConfigFilePath,
 	isTrustedGlobalConfigLocationSync,
+	ProjectsPolicyStore,
 	StoragePathServiceImpl,
 } from "@codelia/storage";
 
@@ -117,6 +120,64 @@ export const resolveConfigLayers = async (
 	globalConfig: CodeliaConfig | null;
 	projectConfig: CodeliaConfig | null;
 }> => loadConfigLayers(workingDir);
+
+export type ResolvedWorktreeConfig = Pick<
+	WorktreeConfig,
+	"include_files" | "use_worktreeinclude"
+> & {
+	setup_command?: { command: string; source: "project" | "global" };
+	ignoredProjectIncludePolicy?: true;
+	untrustedGlobalIncludePolicy?: true;
+};
+
+export async function resolveWorktreeConfig(
+	workingDir: string,
+): Promise<ResolvedWorktreeConfig> {
+	const { globalConfig, projectConfig } = await loadConfigLayers(workingDir);
+	const source = isTrustedGlobalConfigLocationSync(
+		workingDir,
+		resolveConfigPath(),
+	)
+		? "global"
+		: "project";
+	const global = globalConfig?.worktree;
+	const project = projectConfig?.worktree;
+	const projectCommand = project?.setup_command;
+	const hasIncludes = (config?: WorktreeConfig) =>
+		config?.use_worktreeinclude !== undefined ||
+		config?.include_files !== undefined;
+	const command = projectCommand ?? global?.setup_command;
+	let includes: WorktreeConfig | undefined;
+	if (source === "global" && hasIncludes(global)) {
+		try {
+			const text = await new ProjectsPolicyStore().readUserConfig(
+				await fs.realpath(workingDir),
+				resolveConfigPath(),
+			);
+			if (text !== undefined)
+				includes = parseConfig(JSON.parse(text), "global config").worktree;
+		} catch {
+			// An unverified file cannot opt the user into copying checkout-local files.
+		}
+	}
+	return {
+		include_files: includes?.include_files,
+		...(hasIncludes(project) || (source === "project" && hasIncludes(global))
+			? { ignoredProjectIncludePolicy: true as const }
+			: {}),
+		...(source === "global" && hasIncludes(global) && !hasIncludes(includes)
+			? { untrustedGlobalIncludePolicy: true as const }
+			: {}),
+		use_worktreeinclude: includes?.use_worktreeinclude,
+		setup_command:
+			command === undefined
+				? undefined
+				: {
+						command,
+						source: projectCommand === undefined ? source : "project",
+					},
+	};
+}
 
 export const resolveImageGenerationConfig = async (
 	workingDir?: string,
