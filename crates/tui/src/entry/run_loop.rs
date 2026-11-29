@@ -118,6 +118,11 @@ pub(crate) fn run_tui_loop(
     wake_hub: WakeHub,
     restore_guard: &mut TerminalRestoreGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let initial_cursor = terminal_session.terminal.get_frame().area().as_position();
+    terminal_session
+        .terminal
+        .backend_mut()
+        .enable_cursor_tracking(initial_cursor);
     let mut io = ProductionIo::new(restore_guard, wake_hub)?;
     run_loop(
         app,
@@ -371,7 +376,7 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
             resize_inline_viewport(
                 terminal,
                 inline_viewport_height(next, size.width, size.height),
-                |_, origin| TerminalBackend::with_assumed_cursor(io::stdout(), origin),
+                |_, origin| TerminalBackend::with_tracked_cursor(io::stdout(), origin),
             )?;
         }
         Ok(())
@@ -434,7 +439,7 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
                 terminal,
                 inline_height,
                 purge_crossterm_scrollback,
-                |_| TerminalBackend::with_assumed_cursor(io::stdout(), Position::ORIGIN),
+                |_| TerminalBackend::with_tracked_cursor(io::stdout(), Position::ORIGIN),
             )?;
             app.reset_inline_scrollback_for_replay();
             draw_frame(terminal, app, true)

@@ -861,6 +861,7 @@ fn approval_pick_arriving_during_resize_debounce_cannot_confirm_before_being_dra
         now: Instant,
         sender: mpsc::Sender<String>,
         rebuilds: usize,
+        dialog_open_at_rebuild: Option<bool>,
     }
 
     impl LoopIo<TestBackend> for ApprovalDuringDebounceIo {
@@ -875,7 +876,7 @@ fn approval_pick_arriving_during_resize_debounce_cannot_confirm_before_being_dra
             match step {
                 0 => {
                     // Start inline resize debounce (80ms) and simultaneously deliver an
-                    // approval pick before the rebuilt screen has drawn.
+                    // approval pick (`approval: true`) before the rebuilt screen has drawn.
                     terminal.backend_mut().resize(70, 24);
                     self.sender
                         .send(
@@ -884,7 +885,8 @@ fn approval_pick_arriving_during_resize_debounce_cannot_confirm_before_being_dra
                                 "id": "approval-during-resize",
                                 "method": "ui.pick.request",
                                 "params": {
-                                    "title": "Allow shell command",
+                                    "title": "Run worktree setup?",
+                                    "approval": true,
                                     "items": [
                                         { "id": "run_once", "label": "Run once" },
                                         { "id": "deny", "label": "Deny" }
@@ -942,6 +944,9 @@ fn approval_pick_arriving_during_resize_debounce_cannot_confirm_before_being_dra
             inline_height: u16,
         ) -> Result<DrawOutcome, Infallible> {
             self.rebuilds += 1;
+            // After the 1st (stale) Enter flushed the debounce, the approval pick
+            // MUST still be open (not yet confirmed) when the rebuild draws it!
+            self.dialog_open_at_rebuild = Some(app.overlays.runtime_dialogs.pick.is_some());
             rebuild_inline_terminal_for_resize(
                 terminal,
                 inline_height,
@@ -961,6 +966,7 @@ fn approval_pick_arriving_during_resize_debounce_cannot_confirm_before_being_dra
         now: Instant::now(),
         sender,
         rebuilds: 0,
+        dialog_open_at_rebuild: None,
     };
     run_loop(
         &mut app,
@@ -973,7 +979,11 @@ fn approval_pick_arriving_during_resize_debounce_cannot_confirm_before_being_dra
     .unwrap();
 
     assert_eq!(io.rebuilds, 1);
-    // Exactly one approval reply, sent only after the dialog was drawn on screen.
+    assert_eq!(
+        io.dialog_open_at_rebuild,
+        Some(true),
+        "first Enter during debounce must not confirm before the approval dialog is drawn"
+    );
     let replies: Vec<_> = tx
         .sent
         .iter()
@@ -981,6 +991,64 @@ fn approval_pick_arriving_during_resize_debounce_cannot_confirm_before_being_dra
         .collect();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0]["result"]["ids"], serde_json::json!(["run_once"]));
+}
+
+#[test]
+fn title_only_approval_pick_on_tiny_viewport_cannot_confirm_on_enter() {
+    use ratatui::{TerminalOptions, Viewport};
+
+    let mut app = AppState::default();
+    let mut tx = MockRuntimeTx::default();
+    let request = crate::app::runtime::parse_runtime_output(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "tiny-approval",
+            "method": "ui.pick.request",
+            "params": {
+                "title": "Run worktree setup?",
+                "approval": true,
+                "items": [
+                    { "id": "run_once", "label": "Run once" },
+                    { "id": "deny", "label": "Deny" }
+                ]
+            }
+        })
+        .to_string(),
+    );
+    let _ = update(&mut app, Msg::Runtime(request), &mut tx);
+
+    // Height 7: chrome (run 2 + status 1 + input 3) leaves only 1 panel line -> title only,
+    // no selected option row is visible.
+    let mut terminal = Terminal::with_options(
+        TestBackend::new(60, 7),
+        TerminalOptions {
+            viewport: Viewport::Inline(7),
+        },
+    )
+    .unwrap();
+    draw_frame(&mut terminal, &mut app, true).unwrap();
+    assert!(
+        app.render_state.drawn_approval_pick.is_none(),
+        "title-only approval panel must not mark selected option as drawn"
+    );
+
+    let _ = update(
+        &mut app,
+        Msg::Terminal(TerminalInput {
+            event: Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            now: Instant::now(),
+            startup_pending: false,
+            owned_selection_enabled: false,
+            frame_dirty: false,
+            update_choice_size_matches: true,
+        }),
+        &mut tx,
+    );
+    assert!(
+        app.overlays.runtime_dialogs.pick.is_some(),
+        "Enter must not confirm when the selected approval option was never drawn"
+    );
+    assert!(tx.sent.is_empty());
 }
 
 #[test]

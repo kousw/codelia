@@ -82,6 +82,50 @@ fn drawn_update_choice(
         .then(|| (picker.id.clone(), picker.selected))
 }
 
+fn drawn_approval_pick(
+    buffer: &ratatui::buffer::Buffer,
+    app: &AppState,
+    panel: Rect,
+) -> Option<(String, usize)> {
+    let Some(VisibleRuntimeDialogRef::Pick(RuntimePickDialog::List(pick))) =
+        app.overlays.runtime_dialogs.visible_top()
+    else {
+        return None;
+    };
+    let RuntimePickListKind::Approval {
+        review_offset: None,
+    } = pick.kind
+    else {
+        return None;
+    };
+    let item = pick.items.get(pick.selected)?;
+    if panel.width < 3 || panel.height == 0 {
+        return None;
+    }
+    let expected_first_char = item.label.trim().chars().next();
+    (panel.y..panel.bottom())
+        .any(|y| {
+            let marker_gt = buffer
+                .cell((panel.x, y))
+                .is_some_and(|cell| cell.symbol() == ">" && cell.modifier.contains(Modifier::BOLD));
+            let marker_sp = buffer
+                .cell((panel.x + 1, y))
+                .is_some_and(|cell| cell.symbol() == " " && cell.modifier.contains(Modifier::BOLD));
+            if !(marker_gt && marker_sp) {
+                return false;
+            }
+            let row_text: String = (panel.x + 2..panel.right())
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
+                .collect();
+            let trimmed = row_text.trim();
+            match expected_first_char {
+                Some(ch) => trimmed.contains(ch),
+                None => true,
+            }
+        })
+        .then(|| (pick.id.clone(), pick.selected))
+}
+
 pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
     app.render_state.drawn_update_choice = None;
     app.render_state.drawn_approval_pick = None;
@@ -243,14 +287,7 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
         app.render_state.drawn_update_choice =
             panel_area.and_then(|area| drawn_update_choice(f.buffer_mut(), app, area));
         app.render_state.drawn_approval_pick =
-            panel_area.and_then(|_| match app.overlays.runtime_dialogs.visible_top() {
-                Some(VisibleRuntimeDialogRef::Pick(RuntimePickDialog::List(pick)))
-                    if matches!(pick.kind, RuntimePickListKind::Approval { .. }) =>
-                {
-                    Some((pick.id.clone(), pick.selected))
-                }
-                _ => None,
-            });
+            panel_area.and_then(|area| drawn_approval_pick(f.buffer_mut(), app, area));
     } else {
         f.render_widget(Paragraph::new(Text::from(panel.lines)), input_area);
     }

@@ -17,27 +17,32 @@ use std::io::Write;
 
 use crate::entry::terminal_mode::ResolvedTerminalMode;
 
-/// Thin wrapper around `CrosstermBackend` that allows seeding a known cursor
-/// position when reconstructing an inline `Terminal` while the background input
-/// thread owns stdin (avoiding a synchronous DSR `\x1b[6n` race/timeout).
+/// Thin wrapper around `CrosstermBackend` that tracks cursor position in memory
+/// once the background input thread owns stdin, preventing synchronous DSR
+/// `\x1b[6n` queries (during inline rebuild, `insert_before` -> `clear`, or
+/// worktree viewport resize) from racing with the input reader.
 pub(crate) struct TerminalBackend<W: Write = std::io::Stdout> {
     inner: CrosstermBackend<W>,
-    assumed_cursor: Option<Position>,
+    tracked_cursor: Option<Position>,
 }
 
 impl<W: Write> TerminalBackend<W> {
     pub(crate) fn new(writer: W) -> Self {
         Self {
             inner: CrosstermBackend::new(writer),
-            assumed_cursor: None,
+            tracked_cursor: None,
         }
     }
 
-    pub(crate) fn with_assumed_cursor(writer: W, cursor: Position) -> Self {
+    pub(crate) fn with_tracked_cursor(writer: W, cursor: Position) -> Self {
         Self {
             inner: CrosstermBackend::new(writer),
-            assumed_cursor: Some(cursor),
+            tracked_cursor: Some(cursor),
         }
+    }
+
+    pub(crate) fn enable_cursor_tracking(&mut self, cursor: Position) {
+        self.tracked_cursor = Some(cursor);
     }
 }
 
@@ -70,15 +75,18 @@ impl<W: Write> Backend for TerminalBackend<W> {
     }
 
     fn get_cursor_position(&mut self) -> std::io::Result<Position> {
-        if let Some(pos) = self.assumed_cursor.take() {
+        if let Some(pos) = self.tracked_cursor {
             return Ok(pos);
         }
         self.inner.get_cursor_position()
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> std::io::Result<()> {
-        self.assumed_cursor = None;
-        self.inner.set_cursor_position(position)
+        let pos = position.into();
+        if self.tracked_cursor.is_some() {
+            self.tracked_cursor = Some(pos);
+        }
+        self.inner.set_cursor_position(pos)
     }
 
     fn clear(&mut self) -> std::io::Result<()> {
@@ -90,6 +98,10 @@ impl<W: Write> Backend for TerminalBackend<W> {
     }
 
     fn append_lines(&mut self, n: u16) -> std::io::Result<()> {
+        if let Some(pos) = self.tracked_cursor.as_mut() {
+            pos.y = pos.y.saturating_add(n);
+            pos.x = 0;
+        }
         self.inner.append_lines(n)
     }
 
@@ -555,17 +567,22 @@ mod tests {
     }
 
     #[test]
-    fn terminal_backend_with_assumed_cursor_avoids_dsr_query() {
+    fn terminal_backend_with_tracked_cursor_avoids_repeated_dsr_queries() {
         use super::TerminalBackend;
 
         let writer = MockSyncBackend::default();
         let buffer = writer.0.clone();
-        let mut backend = TerminalBackend::with_assumed_cursor(writer, Position::new(0, 7));
+        let mut backend = TerminalBackend::with_tracked_cursor(writer, Position::new(0, 7));
 
         assert_eq!(backend.get_cursor_position().unwrap(), Position::new(0, 7));
+        backend.set_cursor_position(Position::new(4, 2)).unwrap();
+        assert_eq!(backend.get_cursor_position().unwrap(), Position::new(4, 2));
+        backend.append_lines(3).unwrap();
+        assert_eq!(backend.get_cursor_position().unwrap(), Position::new(0, 5));
+        let output = String::from_utf8_lossy(&buffer.borrow()).into_owned();
         assert!(
-            buffer.borrow().is_empty(),
-            "assumed cursor must not emit DSR \\x1b[6n]"
+            !output.contains("\x1b[6n"),
+            "tracked cursor must never emit DSR \\x1b[6n]: {output:?}"
         );
     }
 }
