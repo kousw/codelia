@@ -209,6 +209,12 @@ export class WorktreeState {
 		return this.lock(`${path.basename(this.file(worktreePath))}.lock`, action);
 	}
 
+	/** Serialize mutating Git ref/worktree commands against one repository's commonDir. */
+	withRepoLock<T>(commonDir: string, action: () => Promise<T>): Promise<T> {
+		const hash = createHash("sha256").update(commonDir).digest("hex");
+		return this.lock(`repo-${hash}.lock`, action, maxMutationLockAgeMs);
+	}
+
 	private async lock<T>(
 		name: string,
 		action: () => Promise<T>,

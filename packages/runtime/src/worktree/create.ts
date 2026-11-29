@@ -133,19 +133,21 @@ export async function provisionWorktree(
 		try {
 			signal?.throwIfAborted();
 			// Let the mutating Git command settle before attempting rollback.
-			await runWorktreeGit(
-				parentRoot,
-				[
-					"worktree",
-					"add",
-					...(createdBranch ? ["-b", branch] : ["--detach"]),
-					"--",
-					worktreePath,
-					baseSha,
-				],
-				[],
-				[],
-				gitOptions,
+			await state.withRepoLock(commonDir, () =>
+				runWorktreeGit(
+					parentRoot,
+					[
+						"worktree",
+						"add",
+						...(createdBranch ? ["-b", branch] : ["--detach"]),
+						"--",
+						worktreePath,
+						baseSha,
+					],
+					[],
+					[],
+					gitOptions,
+				),
 			);
 			added = true;
 			signal?.throwIfAborted();
@@ -158,27 +160,29 @@ export async function provisionWorktree(
 		} catch (error) {
 			try {
 				if (added) {
-					await runWorktreeGit(
-						parentRoot,
-						["worktree", "remove", "--force", "--", worktreePath],
-						[],
-						[worktreePath],
-						gitOptions,
-					);
-					if (createdBranch)
+					await state.withRepoLock(commonDir, async () => {
 						await runWorktreeGit(
 							parentRoot,
-							[
-								"update-ref",
-								"--no-deref",
-								"-d",
-								`refs/heads/${createdBranch}`,
-								baseSha,
-							],
+							["worktree", "remove", "--force", "--", worktreePath],
 							[],
-							[],
+							[worktreePath],
 							gitOptions,
 						);
+						if (createdBranch)
+							await runWorktreeGit(
+								parentRoot,
+								[
+									"update-ref",
+									"--no-deref",
+									"-d",
+									`refs/heads/${createdBranch}`,
+									baseSha,
+								],
+								[],
+								[],
+								gitOptions,
+							);
+					});
 				} else {
 					await fs.rmdir(worktreePath);
 				}
