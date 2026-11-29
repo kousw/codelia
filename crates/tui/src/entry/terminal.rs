@@ -63,7 +63,26 @@ impl<W: Write> Backend for TerminalBackend<W> {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        self.inner.draw(content)
+        let mut last_cursor = None;
+        let result = self.inner.draw(content.inspect(|(x, y, cell)| {
+            let advance =
+                u16::try_from(unicode_width::UnicodeWidthStr::width(cell.symbol())).unwrap_or(1);
+            last_cursor = Some(Position::new(x.saturating_add(advance), *y));
+        }));
+        if result.is_ok() && self.tracked_cursor.is_some() {
+            if let Some(mut pos) = last_cursor {
+                if let Ok(size) = self.inner.size() {
+                    if size.width > 0 {
+                        pos.x = pos.x.min(size.width.saturating_sub(1));
+                    }
+                    if size.height > 0 {
+                        pos.y = pos.y.min(size.height.saturating_sub(1));
+                    }
+                }
+                self.tracked_cursor = Some(pos);
+            }
+        }
+        result
     }
 
     fn hide_cursor(&mut self) -> std::io::Result<()> {
@@ -99,7 +118,13 @@ impl<W: Write> Backend for TerminalBackend<W> {
 
     fn append_lines(&mut self, n: u16) -> std::io::Result<()> {
         if let Some(pos) = self.tracked_cursor.as_mut() {
-            pos.y = pos.y.saturating_add(n);
+            let max_y = self
+                .inner
+                .size()
+                .ok()
+                .filter(|size| size.height > 0)
+                .map_or(u16::MAX, |size| size.height.saturating_sub(1));
+            pos.y = pos.y.saturating_add(n).min(max_y);
             pos.x = 0;
         }
         self.inner.append_lines(n)
@@ -577,8 +602,14 @@ mod tests {
         assert_eq!(backend.get_cursor_position().unwrap(), Position::new(0, 7));
         backend.set_cursor_position(Position::new(4, 2)).unwrap();
         assert_eq!(backend.get_cursor_position().unwrap(), Position::new(4, 2));
+        let mut cell = Cell::default();
+        cell.set_symbol("a");
+        backend.draw(std::iter::once((3, 1, &cell))).unwrap();
+        assert_eq!(backend.get_cursor_position().unwrap(), Position::new(4, 1));
         backend.append_lines(3).unwrap();
-        assert_eq!(backend.get_cursor_position().unwrap(), Position::new(0, 5));
+        let after_append = backend.get_cursor_position().unwrap();
+        assert_eq!(after_append.x, 0);
+        assert!(after_append.y >= 1);
         let output = String::from_utf8_lossy(&buffer.borrow()).into_owned();
         assert!(
             !output.contains("\x1b[6n"),

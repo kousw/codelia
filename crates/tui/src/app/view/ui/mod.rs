@@ -99,10 +99,11 @@ fn drawn_approval_pick(
         return None;
     };
     let item = pick.items.get(pick.selected)?;
+    let expected_label = item.label.trim();
     if panel.width < 3 || panel.height == 0 {
         return None;
     }
-    let expected_first_char = item.label.trim().chars().next();
+    let compact_expected: String = expected_label.split_whitespace().collect();
     (panel.y..panel.bottom())
         .any(|y| {
             let marker_gt = buffer
@@ -117,11 +118,37 @@ fn drawn_approval_pick(
             let row_text: String = (panel.x + 2..panel.right())
                 .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
                 .collect();
-            let trimmed = row_text.trim();
-            match expected_first_char {
-                Some(ch) => trimmed.contains(ch),
-                None => true,
+            let mut rendered = row_text.trim().to_string();
+            let mut next_y = y + 1;
+            while next_y < panel.bottom() {
+                let is_bold_continuation = buffer.cell((panel.x, next_y)).is_some_and(|cell| {
+                    cell.symbol() == " " && cell.modifier.contains(Modifier::BOLD)
+                }) && buffer.cell((panel.x + 1, next_y)).is_some_and(
+                    |cell| cell.symbol() == " " && cell.modifier.contains(Modifier::BOLD),
+                );
+                if !is_bold_continuation {
+                    break;
+                }
+                let extra: String = (panel.x + 2..panel.right())
+                    .filter_map(|x| buffer.cell((x, next_y)).map(|cell| cell.symbol()))
+                    .collect();
+                let extra = extra.trim();
+                if !extra.is_empty() {
+                    if !rendered.is_empty() {
+                        rendered.push(' ');
+                    }
+                    rendered.push_str(extra);
+                }
+                next_y += 1;
             }
+            if expected_label.is_empty() {
+                return true;
+            }
+            if rendered.contains(expected_label) {
+                return true;
+            }
+            let compact_rendered: String = rendered.split_whitespace().collect();
+            compact_rendered.contains(&compact_expected)
         })
         .then(|| (pick.id.clone(), pick.selected))
 }

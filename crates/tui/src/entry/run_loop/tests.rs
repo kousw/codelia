@@ -1049,6 +1049,39 @@ fn title_only_approval_pick_on_tiny_viewport_cannot_confirm_on_enter() {
         "Enter must not confirm when the selected approval option was never drawn"
     );
     assert!(tx.sent.is_empty());
+
+    // Narrow viewport where `Run once (unsandboxed)` is truncated to `> R...`:
+    // full label is not visible, so Enter must still not confirm.
+    let mut narrow_app = AppState::default();
+    let narrow_req = crate::app::runtime::parse_runtime_output(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "narrow-approval",
+            "method": "ui.pick.request",
+            "params": {
+                "title": "Allow command",
+                "approval": true,
+                "items": [
+                    { "id": "run_host", "label": "Run once (unsandboxed)" },
+                    { "id": "deny", "label": "Deny" }
+                ]
+            }
+        })
+        .to_string(),
+    );
+    let _ = update(&mut narrow_app, Msg::Runtime(narrow_req), &mut tx);
+    let mut narrow_terminal = Terminal::with_options(
+        TestBackend::new(14, 12),
+        TerminalOptions {
+            viewport: Viewport::Inline(12),
+        },
+    )
+    .unwrap();
+    draw_frame(&mut narrow_terminal, &mut narrow_app, true).unwrap();
+    assert!(
+        narrow_app.render_state.drawn_approval_pick.is_none(),
+        "truncated approval label must not mark selected option as drawn"
+    );
 }
 
 #[test]
