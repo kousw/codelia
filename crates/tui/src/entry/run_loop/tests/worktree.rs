@@ -60,6 +60,9 @@ fn promotion_in_both_terminal_modes_resets_the_loop_and_delivers_candidate_start
             exit: ExitAction::DrawThenExit,
             pending_mouse_capture: Some(Effect::SetMouseCapture(true)),
             update_choice_size: Some(Size::new(20, 10)),
+            inline_resize_debounce_until: None,
+            inline_rebuild_pending: false,
+            last_inline_size: None,
             last_memory_sample_at: io.now,
             was_debug_perf_enabled: true,
         };

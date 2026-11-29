@@ -9,15 +9,16 @@ use crate::app::self_update;
 use crate::app::util::{sample_memory, write_clipboard_text, PerfMemorySample};
 use crate::app::{AppState, LocalPanel};
 use crate::entry::terminal::{
-    resize_inline_viewport, set_mouse_capture, with_synchronized_update, TerminalBackend,
-    TerminalRestoreGuard, TuiTerminal,
+    purge_crossterm_scrollback, rebuild_inline_terminal_for_resize, resize_inline_viewport,
+    set_mouse_capture, with_synchronized_update, TerminalBackend, TerminalRestoreGuard,
+    TuiTerminal,
 };
 use crate::entry::terminal_mode::ResolvedTerminalMode;
 use crate::entry::worktree_switch;
 use crate::event_loop::runtime::{drain_runtime_messages, RuntimeReceiver};
 use crate::event_loop::update::{update, ExitAction, LocalMsg, Msg, TerminalInput, UpdateResult};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use ratatui::{backend::Backend, Terminal};
+use ratatui::{backend::Backend, layout::Position, Terminal};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 
 const DEBUG_PERF_MEMORY_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+const INLINE_RESIZE_DEBOUNCE: Duration = Duration::from_millis(80);
 const INPUT_THREAD_POLL_SLICE: Duration = Duration::from_millis(25);
 
 #[cfg(unix)]
@@ -116,6 +118,11 @@ pub(crate) fn run_tui_loop(
     wake_hub: WakeHub,
     restore_guard: &mut TerminalRestoreGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let initial_cursor = terminal_session.terminal.get_frame().area().as_position();
+    terminal_session
+        .terminal
+        .backend_mut()
+        .enable_cursor_tracking(initial_cursor);
     let mut io = ProductionIo::new(restore_guard, wake_hub)?;
     run_loop(
         app,
@@ -187,6 +194,12 @@ trait LoopIo<B: Backend> {
         &mut self,
         terminal: &mut Terminal<B>,
         draw: impl FnOnce(&mut Terminal<B>) -> Result<DrawOutcome, B::Error>,
+    ) -> Result<DrawOutcome, B::Error>;
+    fn synchronized_inline_rebuild_and_draw(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        app: &mut AppState,
+        inline_height: u16,
     ) -> Result<DrawOutcome, B::Error>;
 }
 
@@ -363,7 +376,7 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
             resize_inline_viewport(
                 terminal,
                 inline_viewport_height(next, size.width, size.height),
-                |_| TerminalBackend::new(io::stdout()),
+                |_, origin| TerminalBackend::with_tracked_cursor(io::stdout(), origin),
             )?;
         }
         Ok(())
@@ -414,6 +427,24 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
     ) -> Result<DrawOutcome, io::Error> {
         with_synchronized_update(terminal, draw)
     }
+
+    fn synchronized_inline_rebuild_and_draw(
+        &mut self,
+        terminal: &mut TuiTerminal,
+        app: &mut AppState,
+        inline_height: u16,
+    ) -> Result<DrawOutcome, io::Error> {
+        with_synchronized_update(terminal, |terminal| {
+            rebuild_inline_terminal_for_resize(
+                terminal,
+                inline_height,
+                purge_crossterm_scrollback,
+                |_| TerminalBackend::with_tracked_cursor(io::stdout(), Position::ORIGIN),
+            )?;
+            app.reset_inline_scrollback_for_replay();
+            draw_frame(terminal, app, true)
+        })
+    }
 }
 
 struct LoopState {
@@ -421,17 +452,27 @@ struct LoopState {
     exit: ExitAction,
     pending_mouse_capture: Option<Effect>,
     update_choice_size: Option<ratatui::layout::Size>,
+    inline_resize_debounce_until: Option<Instant>,
+    inline_rebuild_pending: bool,
+    last_inline_size: Option<ratatui::layout::Size>,
     last_memory_sample_at: Instant,
     was_debug_perf_enabled: bool,
 }
 
 impl LoopState {
-    fn new(now: Instant, debug_perf_enabled: bool) -> Self {
+    fn new(
+        now: Instant,
+        debug_perf_enabled: bool,
+        initial_inline_size: Option<ratatui::layout::Size>,
+    ) -> Self {
         Self {
             needs_redraw: true,
             exit: ExitAction::None,
             pending_mouse_capture: None,
             update_choice_size: None,
+            inline_resize_debounce_until: None,
+            inline_rebuild_pending: false,
+            last_inline_size: initial_inline_size,
             last_memory_sample_at: now - DEBUG_PERF_MEMORY_SAMPLE_INTERVAL,
             was_debug_perf_enabled: debug_perf_enabled,
         }
@@ -446,13 +487,30 @@ impl LoopState {
         host: &mut RuntimeHost,
         promotion: RuntimePromotion,
     ) -> Result<(), B::Error> {
+        let prev_inline_size = self.last_inline_size;
+        let prev_rebuild_pending = self.inline_rebuild_pending;
         let mut next = worktree_switch::build_promoted_app(app, host, &promotion);
         io.refresh_for_worktree(terminal, app, &mut next)?;
         if mode.uses_inline_scrollback() {
             next.retain_inline_transcript(app);
         }
         *app = next;
-        *self = Self::new(io.now(), app.debug_perf_enabled);
+        let inline_size = mode
+            .uses_inline_scrollback()
+            .then(|| terminal.size().ok())
+            .flatten();
+        *self = Self::new(io.now(), app.debug_perf_enabled, inline_size);
+        if mode.uses_inline_scrollback() {
+            let width_mismatch =
+                inline_size.is_some_and(|size| terminal.get_frame().area().width != size.width);
+            if prev_rebuild_pending
+                || (prev_inline_size.is_some() && inline_size != prev_inline_size)
+                || width_mismatch
+            {
+                self.inline_rebuild_pending = true;
+                self.last_inline_size = prev_inline_size;
+            }
+        }
         let (_, tx) = host.active_parts();
         for message in promotion.startup_messages {
             let _ = self.dispatch(terminal, app, tx, io, Msg::Runtime(message));
@@ -533,7 +591,11 @@ where
     B::Error: 'static,
 {
     app.last_ctrl_c_at = None;
-    let mut state = LoopState::new(io.now(), app.debug_perf_enabled);
+    let initial_inline_size = mode
+        .uses_inline_scrollback()
+        .then(|| terminal.size().ok())
+        .flatten();
+    let mut state = LoopState::new(io.now(), app.debug_perf_enabled, initial_inline_size);
     let mut preflight = None;
 
     while !shutdown_requested() {
@@ -658,7 +720,13 @@ where
             state.execute_effect(terminal, app, tx, io, effect);
         }
 
-        if state.needs_redraw {
+        let debouncing_inline_resize = mode.uses_inline_scrollback()
+            && state.exit != ExitAction::DrawThenExit
+            && state
+                .inline_resize_debounce_until
+                .is_some_and(|deadline| io.now() < deadline);
+
+        if state.needs_redraw && !debouncing_inline_resize {
             active_work = true;
             let frame_started = io.now();
             let size_before = if !app.overlays.runtime_dialogs.is_any_open()
@@ -668,9 +736,38 @@ where
             } else {
                 None
             };
-            let outcome = io.synchronized_draw(terminal, |terminal| {
-                draw_frame(terminal, app, mode.uses_inline_scrollback())
-            })?;
+            let mut mid_draw_inline_resize = false;
+            let outcome = if mode.uses_inline_scrollback() {
+                let current_size = terminal.size().ok();
+                let needs_inline_rebuild = state.inline_rebuild_pending
+                    || (state.last_inline_size.is_some()
+                        && current_size.is_some()
+                        && current_size != state.last_inline_size);
+                state.inline_resize_debounce_until = None;
+                state.inline_rebuild_pending = false;
+                let outcome = if needs_inline_rebuild {
+                    let inline_height = current_size.map_or(12, |size| {
+                        inline_viewport_height(app, size.width, size.height)
+                    });
+                    io.synchronized_inline_rebuild_and_draw(terminal, app, inline_height)?
+                } else {
+                    io.synchronized_draw(terminal, |terminal| draw_frame(terminal, app, true))?
+                };
+                let size_after = terminal.size().ok();
+                if current_size.is_some() && size_after.is_some() && size_after != current_size {
+                    // The terminal resized mid-draw (e.g. during draw_frame's restoring draw).
+                    // Schedule a clean rebuild rather than recording the new size as clean.
+                    mid_draw_inline_resize = true;
+                    state.inline_rebuild_pending = true;
+                    state.inline_resize_debounce_until = Some(io.now() + INLINE_RESIZE_DEBOUNCE);
+                    state.last_inline_size = current_size;
+                } else {
+                    state.last_inline_size = size_after.or(current_size);
+                }
+                outcome
+            } else {
+                io.synchronized_draw(terminal, |terminal| draw_frame(terminal, app, false))?
+            };
             state.update_choice_size = size_before.filter(|size| {
                 app.render_state.drawn_update_choice.is_some()
                     && terminal.size().ok() == Some(*size)
@@ -682,7 +779,7 @@ where
                     .record_tick(io.now().duration_since(active_started));
                 continue;
             }
-            state.needs_redraw = outcome.request_redraw;
+            state.needs_redraw = outcome.request_redraw || mid_draw_inline_resize;
             app.assert_render_invariants();
         }
         if active_work {
@@ -697,6 +794,10 @@ where
         let mut post_poll_started = io.now();
         let poll_timeout = if drain.hit_cap {
             Duration::ZERO
+        } else if let Some(deadline) = state.inline_resize_debounce_until {
+            deadline
+                .saturating_duration_since(io.now())
+                .min(EVENT_POLL_TIMEOUT)
         } else {
             EVENT_POLL_TIMEOUT
         };
@@ -712,6 +813,7 @@ where
                     state.needs_redraw = true;
                 }
             }
+            let is_resize = matches!(&event, Event::Resize(_, _));
             let update_choice_size_matches = !matches!(
                 &event, Event::Key(key) if key.kind == KeyEventKind::Press && key.code == KeyCode::Enter
             ) || app.image_preview.is_open()
@@ -731,6 +833,15 @@ where
             let skip_post_input_tick = result.skip_post_input_tick;
             if state.apply(terminal, app, tx, io, result) {
                 break;
+            }
+            if mode.uses_inline_scrollback() {
+                if is_resize {
+                    state.inline_rebuild_pending = true;
+                    state.inline_resize_debounce_until = Some(io.now() + INLINE_RESIZE_DEBOUNCE);
+                } else if state.inline_resize_debounce_until.is_some() {
+                    // Flush pending resize immediately on non-resize user input.
+                    state.inline_resize_debounce_until = Some(io.now());
+                }
             }
             if skip_post_input_tick {
                 if was_opening && !app.worktree_open.input_locked() {

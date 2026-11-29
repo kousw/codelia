@@ -31,6 +31,7 @@ pub struct RenderState {
     pub sync_phase: SyncPhase,
     pub cursor_phase: CursorPhase,
     pub(crate) drawn_update_choice: Option<(String, usize)>,
+    pub(crate) drawn_approval_pick: Option<(String, usize)>,
 }
 
 impl Default for RenderState {
@@ -44,6 +45,7 @@ impl Default for RenderState {
             sync_phase: SyncPhase::Idle,
             cursor_phase: CursorPhase::VisibleAtComposer,
             drawn_update_choice: None,
+            drawn_approval_pick: None,
         }
     }
 }

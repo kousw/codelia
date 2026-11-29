@@ -8,7 +8,10 @@ mod text;
 
 use crate::app::log_wrap::{cached_wrap_log_lines, selected_cell_ranges_for_row};
 use crate::app::theme::ui_colors;
-use crate::app::{AppState, LocalPanel, SelectionProjectionId, SyncPhase, TranscriptHitMap};
+use crate::app::{
+    AppState, LocalPanel, RuntimePickDialog, RuntimePickListKind, SelectionProjectionId, SyncPhase,
+    TranscriptHitMap, VisibleRuntimeDialogRef,
+};
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Text};
@@ -19,6 +22,7 @@ use self::panels::render_input_panel;
 use self::status::{build_debug_perf_lines, build_run_line, build_status_line};
 
 pub(crate) use crate::app::log_wrap::wrapped_log_range_to_lines;
+#[cfg(test)]
 pub(crate) use layout::desired_height;
 
 fn update_render_visible_range(
@@ -78,8 +82,80 @@ fn drawn_update_choice(
         .then(|| (picker.id.clone(), picker.selected))
 }
 
+fn drawn_approval_pick(
+    buffer: &ratatui::buffer::Buffer,
+    app: &AppState,
+    panel: Rect,
+) -> Option<(String, usize)> {
+    let Some(VisibleRuntimeDialogRef::Pick(RuntimePickDialog::List(pick))) =
+        app.overlays.runtime_dialogs.visible_top()
+    else {
+        return None;
+    };
+    let RuntimePickListKind::Approval {
+        review_offset: None,
+    } = pick.kind
+    else {
+        return None;
+    };
+    let item = pick.items.get(pick.selected)?;
+    let expected_label = item.label.trim();
+    if panel.width < 3 || panel.height == 0 {
+        return None;
+    }
+    let compact_expected: String = expected_label.split_whitespace().collect();
+    (panel.y..panel.bottom())
+        .any(|y| {
+            let marker_gt = buffer
+                .cell((panel.x, y))
+                .is_some_and(|cell| cell.symbol() == ">" && cell.modifier.contains(Modifier::BOLD));
+            let marker_sp = buffer
+                .cell((panel.x + 1, y))
+                .is_some_and(|cell| cell.symbol() == " " && cell.modifier.contains(Modifier::BOLD));
+            if !(marker_gt && marker_sp) {
+                return false;
+            }
+            let row_text: String = (panel.x + 2..panel.right())
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
+                .collect();
+            let mut rendered = row_text.trim().to_string();
+            let mut next_y = y + 1;
+            while next_y < panel.bottom() {
+                let is_bold_continuation = buffer.cell((panel.x, next_y)).is_some_and(|cell| {
+                    cell.symbol() == " " && cell.modifier.contains(Modifier::BOLD)
+                }) && buffer.cell((panel.x + 1, next_y)).is_some_and(
+                    |cell| cell.symbol() == " " && cell.modifier.contains(Modifier::BOLD),
+                );
+                if !is_bold_continuation {
+                    break;
+                }
+                let extra: String = (panel.x + 2..panel.right())
+                    .filter_map(|x| buffer.cell((x, next_y)).map(|cell| cell.symbol()))
+                    .collect();
+                let extra = extra.trim();
+                if !extra.is_empty() {
+                    if !rendered.is_empty() {
+                        rendered.push(' ');
+                    }
+                    rendered.push_str(extra);
+                }
+                next_y += 1;
+            }
+            if expected_label.is_empty() {
+                return true;
+            }
+            if rendered.contains(expected_label) {
+                return true;
+            }
+            let compact_rendered: String = rendered.split_whitespace().collect();
+            compact_rendered.contains(&compact_expected)
+        })
+        .then(|| (pick.id.clone(), pick.selected))
+}
+
 pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
     app.render_state.drawn_update_choice = None;
+    app.render_state.drawn_approval_pick = None;
     app.flush_stream_output();
     app.image_preview.desired_size = ratatui::layout::Size::default();
     if app.selection_input_blocked() {
@@ -237,6 +313,8 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
         );
         app.render_state.drawn_update_choice =
             panel_area.and_then(|area| drawn_update_choice(f.buffer_mut(), app, area));
+        app.render_state.drawn_approval_pick =
+            panel_area.and_then(|area| drawn_approval_pick(f.buffer_mut(), app, area));
     } else {
         f.render_widget(Paragraph::new(Text::from(panel.lines)), input_area);
     }

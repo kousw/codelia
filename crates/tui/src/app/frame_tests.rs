@@ -159,3 +159,16 @@ fn alternate_frame_never_commits_inline_history() {
     );
     assert_composer_restored(&terminal);
 }
+
+#[test]
+fn inline_viewport_height_scales_for_roomier_dialogs_on_taller_terminals() {
+    use super::frame::inline_viewport_height;
+
+    let mut app = AppState::default();
+    assert_eq!(inline_viewport_height(&mut app, 80, 10), 10);
+    assert_eq!(inline_viewport_height(&mut app, 80, 12), 12);
+    assert_eq!(inline_viewport_height(&mut app, 80, 24), 12);
+    assert_eq!(inline_viewport_height(&mut app, 80, 30), 15);
+    assert_eq!(inline_viewport_height(&mut app, 80, 38), 18);
+    assert_eq!(inline_viewport_height(&mut app, 80, 50), 18);
+}

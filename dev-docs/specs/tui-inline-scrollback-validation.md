@@ -19,6 +19,18 @@ viewport and terminal scrollback behavior.
 - `app/frame.rs::draw_frame` performs at most one insertion pass and two draws.
   If the restoring draw discovers new overflow, it leaves that insertion pending
   for the next cycle rather than clearing the viewport again before polling.
+- Inline viewport height scales with terminal height (`(height / 2).clamp(12, 18)`
+  floor, clamped to terminal height) so interactive dialogs and pickers have
+  room on taller terminals while keeping small terminals at 12 rows.
+- Inline terminal resizes are debounced in the run loop (80 ms, flushed
+  immediately on non-resize user input; undrawn approval picks cannot confirm
+  on a stale `Enter` before being rendered). Once settled, Codelia clears the
+  visible screen in-place (`\x1b[1;1H\x1b[0J`, avoiding `\x1b[2J` which
+  terminals such as Ghostty and iTerm2 archive into scrollback), purges native
+  scrollback (`\x1b[3J`), recreates `Viewport::Inline` using a seeded `(0, 0)`
+  cursor position (avoiding synchronous DSR `\x1b[6n` contention with the
+  background input reader), and replays the full transcript cleanly at the new
+  width inside a synchronized update.
 - Rows wider than the insertion viewport are not committed. Insertion stops at
   the first such row, including prefixes/user padding, and retries after widening.
 

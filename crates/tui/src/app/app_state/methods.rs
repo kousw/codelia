@@ -421,6 +421,16 @@ impl AppState {
         self.render_state = RenderState::default();
     }
 
+    /// Reset inline scrollback projection so the next `draw_frame` replays the
+    /// full transcript cleanly at the current terminal width after clearing the
+    /// screen and scrollback buffer on resize.
+    pub(crate) fn reset_inline_scrollback_for_replay(&mut self) {
+        self.scroll_from_bottom = 0;
+        self.wrapped_log_cache = None;
+        self.render_state = RenderState::default();
+        self.log_changed = true;
+    }
+
     pub fn clear_composer(&mut self) {
         self.input.clear();
         self.discard_composer_attachments();
