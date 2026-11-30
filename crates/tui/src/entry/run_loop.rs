@@ -8,6 +8,7 @@ use crate::app::runtime::{
 use crate::app::self_update;
 use crate::app::util::{sample_memory, write_clipboard_text, PerfMemorySample};
 use crate::app::{AppState, LocalPanel};
+use crate::entry::input_thread::{is_terminal_disconnect_io_error, InputEvent, InputThread};
 use crate::entry::terminal::{
     purge_crossterm_scrollback, rebuild_inline_terminal_for_resize, resize_inline_viewport,
     set_mouse_capture, with_synchronized_update, TerminalBackend, TerminalRestoreGuard,
@@ -17,7 +18,7 @@ use crate::entry::terminal_mode::ResolvedTerminalMode;
 use crate::entry::worktree_switch;
 use crate::event_loop::runtime::{drain_runtime_messages, RuntimeReceiver};
 use crate::event_loop::update::{update, ExitAction, LocalMsg, Msg, TerminalInput, UpdateResult};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::{backend::Backend, layout::Position, Terminal};
 use std::collections::VecDeque;
 use std::io;
@@ -29,7 +30,6 @@ use std::time::{Duration, Instant};
 const DEBUG_PERF_MEMORY_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(50);
 const INLINE_RESIZE_DEBOUNCE: Duration = Duration::from_millis(80);
-const INPUT_THREAD_POLL_SLICE: Duration = Duration::from_millis(25);
 
 #[cfg(unix)]
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -65,6 +65,7 @@ fn shutdown_requested() -> bool {
 
 enum WakeEvent {
     Terminal(io::Result<Event>),
+    TerminalDisconnected,
     Runtime,
     ClipboardWritten(Result<usize, String>),
 }
@@ -160,6 +161,12 @@ impl LoopRuntime<'_> {
 
 trait LoopIo<B: Backend> {
     fn before_runtime_drain(&mut self) {}
+    fn terminal_disconnected(&self) -> bool {
+        false
+    }
+    fn terminal_output_disconnected(&self) -> bool {
+        self.terminal_disconnected()
+    }
     fn poll_event(
         &mut self,
         terminal: &mut Terminal<B>,
@@ -203,52 +210,91 @@ trait LoopIo<B: Backend> {
     ) -> Result<DrawOutcome, B::Error>;
 }
 
+enum PendingTerminal {
+    Event(io::Result<Event>),
+    Disconnected,
+}
+
+#[derive(Default)]
+struct TerminalWakeQueue {
+    pending: VecDeque<PendingTerminal>,
+    peer_disconnected: bool,
+    disconnected: bool,
+}
+
+impl TerminalWakeQueue {
+    fn push_event(&mut self, event: io::Result<Event>) {
+        self.pending.push_back(PendingTerminal::Event(event));
+    }
+
+    fn push_disconnected(&mut self) {
+        self.peer_disconnected = true;
+        self.pending.push_back(PendingTerminal::Disconnected);
+    }
+
+    fn mark_peer_disconnected(&mut self) {
+        self.peer_disconnected = true;
+    }
+
+    fn is_peer_disconnected(&self) -> bool {
+        self.peer_disconnected || self.disconnected
+    }
+
+    fn is_disconnected(&self) -> bool {
+        self.disconnected
+    }
+
+    /// Promote a disconnect sentinel only once every earlier terminal event has
+    /// been popped so EOF/hangup never overtakes buffered input.
+    fn advance_disconnect_if_front(&mut self) {
+        if matches!(self.pending.front(), Some(PendingTerminal::Disconnected)) {
+            self.pending.pop_front();
+            self.disconnected = true;
+        }
+    }
+
+    fn pop_next(&mut self) -> Option<io::Result<Option<Event>>> {
+        match self.pending.pop_front()? {
+            PendingTerminal::Event(result) => Some(result.map(Some)),
+            PendingTerminal::Disconnected => {
+                self.disconnected = true;
+                Some(Ok(None))
+            }
+        }
+    }
+}
+
 struct ProductionIo<'a> {
     restore_guard: &'a mut TerminalRestoreGuard,
     wake_tx: mpsc::Sender<WakeEvent>,
     wake_rx: mpsc::Receiver<WakeEvent>,
     runtime_pending: Arc<AtomicBool>,
     has_unread_runtime_wake: bool,
-    pending_terminal: VecDeque<io::Result<Event>>,
+    terminal_queue: TerminalWakeQueue,
     pending_local: VecDeque<LocalMsg>,
-    input_stop: Arc<AtomicBool>,
-    input_thread: Option<thread::JoinHandle<()>>,
+    _input_thread: InputThread,
     clipboard_tx: Option<mpsc::Sender<String>>,
 }
 
 impl<'a> ProductionIo<'a> {
     fn new(restore_guard: &'a mut TerminalRestoreGuard, wake_hub: WakeHub) -> io::Result<Self> {
-        let input_stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&input_stop);
         let input_tx = wake_hub.tx.clone();
-        let input_thread = thread::Builder::new()
-            .name("codelia-tui-input".to_string())
-            .spawn(move || {
-                while !stop_flag.load(Ordering::Acquire) {
-                    match event::poll(INPUT_THREAD_POLL_SLICE) {
-                        Ok(true) => {
-                            if input_tx.send(WakeEvent::Terminal(event::read())).is_err() {
-                                break;
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            let _ = input_tx.send(WakeEvent::Terminal(Err(error)));
-                            break;
-                        }
-                    }
-                }
-            })?;
+        let input_thread = InputThread::spawn(move |event| {
+            let wake_event = match event {
+                InputEvent::Event(result) => WakeEvent::Terminal(result),
+                InputEvent::Disconnected => WakeEvent::TerminalDisconnected,
+            };
+            input_tx.send(wake_event).is_ok()
+        })?;
         Ok(Self {
             restore_guard,
             wake_tx: wake_hub.tx,
             wake_rx: wake_hub.rx,
             runtime_pending: wake_hub.runtime_pending,
             has_unread_runtime_wake: false,
-            pending_terminal: VecDeque::new(),
+            terminal_queue: TerminalWakeQueue::default(),
             pending_local: VecDeque::new(),
-            input_stop,
-            input_thread: Some(input_thread),
+            _input_thread: input_thread,
             clipboard_tx: None,
         })
     }
@@ -256,7 +302,8 @@ impl<'a> ProductionIo<'a> {
     fn drain_ready_wakes(&mut self) {
         while let Ok(item) = self.wake_rx.try_recv() {
             match item {
-                WakeEvent::Terminal(ev) => self.pending_terminal.push_back(ev),
+                WakeEvent::Terminal(ev) => self.terminal_queue.push_event(ev),
+                WakeEvent::TerminalDisconnected => self.terminal_queue.push_disconnected(),
                 WakeEvent::Runtime => {
                     // Preserve the wake until the next runtime drain; clearing
                     // `runtime_pending` here would drop wakes that arrived after
@@ -271,6 +318,7 @@ impl<'a> ProductionIo<'a> {
                 }
             }
         }
+        self.terminal_queue.advance_disconnect_if_front();
     }
 
     fn ensure_clipboard_worker(&mut self) -> io::Result<&mpsc::Sender<String>> {
@@ -311,10 +359,6 @@ where
 impl Drop for ProductionIo<'_> {
     fn drop(&mut self) {
         self.clipboard_tx.take();
-        self.input_stop.store(true, Ordering::Release);
-        if let Some(handle) = self.input_thread.take() {
-            let _ = handle.join();
-        }
     }
 }
 
@@ -324,9 +368,20 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
         self.has_unread_runtime_wake = false;
     }
 
+    fn terminal_disconnected(&self) -> bool {
+        self.terminal_queue.is_disconnected()
+    }
+
+    fn terminal_output_disconnected(&self) -> bool {
+        self.terminal_queue.is_peer_disconnected()
+    }
+
     fn poll_event(&mut self, _: &mut TuiTerminal, timeout: Duration) -> io::Result<Option<Event>> {
-        if let Some(event) = self.pending_terminal.pop_front() {
-            return event.map(Some);
+        if self.terminal_queue.is_disconnected() {
+            return Ok(None);
+        }
+        if let Some(result) = self.terminal_queue.pop_next() {
+            return result;
         }
         if self.has_unread_runtime_wake
             || self.runtime_pending.load(Ordering::Acquire)
@@ -337,10 +392,18 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
         }
         if timeout.is_zero() {
             self.drain_ready_wakes();
-            return self.pending_terminal.pop_front().transpose();
+            if self.terminal_queue.is_disconnected() {
+                return Ok(None);
+            }
+            return self.terminal_queue.pop_next().unwrap_or(Ok(None));
         }
         match self.wake_rx.recv_timeout(timeout) {
             Ok(WakeEvent::Terminal(event)) => event.map(Some),
+            Ok(WakeEvent::TerminalDisconnected) => {
+                self.terminal_queue.push_disconnected();
+                self.terminal_queue.advance_disconnect_if_front();
+                Ok(None)
+            }
             Ok(WakeEvent::Runtime) => Ok(None),
             Ok(WakeEvent::ClipboardWritten(result)) => {
                 self.pending_local.push_back(LocalMsg::ClipboardWritten {
@@ -425,7 +488,14 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
         terminal: &mut TuiTerminal,
         draw: impl FnOnce(&mut TuiTerminal) -> Result<DrawOutcome, io::Error>,
     ) -> Result<DrawOutcome, io::Error> {
-        with_synchronized_update(terminal, draw)
+        match with_synchronized_update(terminal, draw) {
+            Ok(outcome) => Ok(outcome),
+            Err(error) if is_terminal_disconnect_io_error(&error) => {
+                self.terminal_queue.mark_peer_disconnected();
+                Ok(DrawOutcome::default())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn synchronized_inline_rebuild_and_draw(
@@ -434,7 +504,7 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
         app: &mut AppState,
         inline_height: u16,
     ) -> Result<DrawOutcome, io::Error> {
-        with_synchronized_update(terminal, |terminal| {
+        let result = with_synchronized_update(terminal, |terminal| {
             rebuild_inline_terminal_for_resize(
                 terminal,
                 inline_height,
@@ -443,7 +513,15 @@ impl LoopIo<TerminalBackend> for ProductionIo<'_> {
             )?;
             app.reset_inline_scrollback_for_replay();
             draw_frame(terminal, app, true)
-        })
+        });
+        match result {
+            Ok(outcome) => Ok(outcome),
+            Err(error) if is_terminal_disconnect_io_error(&error) => {
+                self.terminal_queue.mark_peer_disconnected();
+                Ok(DrawOutcome::default())
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -598,7 +676,7 @@ where
     let mut state = LoopState::new(io.now(), app.debug_perf_enabled, initial_inline_size);
     let mut preflight = None;
 
-    while !shutdown_requested() {
+    while !shutdown_requested() && !io.terminal_disconnected() {
         let active_started = io.now();
         let mut active_work = false;
         io.before_runtime_drain();
@@ -689,6 +767,9 @@ where
             active_work = true;
             let _ = state.dispatch(terminal, app, tx, io, Msg::Local(local_msg));
         }
+        if shutdown_requested() || io.terminal_disconnected() {
+            break;
+        }
 
         let startup_pending = app.startup_confirmations.is_pending();
         let _ = state.dispatch(
@@ -726,7 +807,7 @@ where
                 .inline_resize_debounce_until
                 .is_some_and(|deadline| io.now() < deadline);
 
-        if state.needs_redraw && !debouncing_inline_resize {
+        if state.needs_redraw && !debouncing_inline_resize && !io.terminal_output_disconnected() {
             active_work = true;
             let frame_started = io.now();
             let size_before = if !app.overlays.runtime_dialogs.is_any_open()
@@ -802,7 +883,7 @@ where
             EVENT_POLL_TIMEOUT
         };
         if let Some(event) = io.poll_event(terminal, poll_timeout)? {
-            if shutdown_requested() {
+            if shutdown_requested() || io.terminal_disconnected() {
                 break;
             }
             post_poll_started = io.now();
@@ -854,6 +935,10 @@ where
                     .record_tick(io.now().duration_since(post_poll_started));
                 continue;
             }
+        }
+
+        if shutdown_requested() || io.terminal_disconnected() {
+            break;
         }
 
         let now = io.now();

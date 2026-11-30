@@ -1285,3 +1285,178 @@ fn silent_inline_size_change_rebuilds_cleanly_without_resize_event() {
     assert_eq!(terminal.get_frame().area().height, 18);
     assert_eq!(app.input.current(), "x");
 }
+
+#[test]
+fn terminal_disconnect_exits_run_loop_cleanly_without_waiting_for_runtime_exit() {
+    struct DisconnectIo {
+        disconnected: bool,
+        polls: usize,
+        draws: usize,
+        now: Instant,
+    }
+
+    impl LoopIo<TestBackend> for DisconnectIo {
+        fn terminal_disconnected(&self) -> bool {
+            self.disconnected
+        }
+
+        fn poll_event(&mut self, _: &mut TestTerminal, _: Duration) -> io::Result<Option<Event>> {
+            self.polls += 1;
+            self.disconnected = true;
+            Ok(None)
+        }
+
+        fn now(&self) -> Instant {
+            self.now
+        }
+
+        fn execute(
+            &mut self,
+            _: &mut TestTerminal,
+            _: &mut AppState,
+            _: Effect,
+        ) -> Option<LocalMsg> {
+            None
+        }
+
+        fn synchronized_draw(
+            &mut self,
+            terminal: &mut TestTerminal,
+            draw: impl FnOnce(&mut TestTerminal) -> Result<DrawOutcome, Infallible>,
+        ) -> Result<DrawOutcome, Infallible> {
+            self.draws += 1;
+            draw(terminal)
+        }
+
+        fn synchronized_inline_rebuild_and_draw(
+            &mut self,
+            terminal: &mut TestTerminal,
+            app: &mut AppState,
+            _: u16,
+        ) -> Result<DrawOutcome, Infallible> {
+            draw_frame(terminal, app, true)
+        }
+    }
+
+    let mut app = AppState::default();
+    let (_sender, receiver) = mpsc::channel();
+    let mut tx = MockRuntimeTx::default();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut io = DisconnectIo {
+        disconnected: false,
+        polls: 0,
+        draws: 0,
+        now: Instant::now(),
+    };
+
+    run_loop(
+        &mut app,
+        &mut terminal,
+        ResolvedTerminalMode::Alternate,
+        &mut LoopRuntime::Test(&receiver, &mut tx),
+        &mut None,
+        &mut io,
+    )
+    .unwrap();
+
+    assert_eq!(io.polls, 1);
+    assert_eq!(io.draws, 1);
+}
+
+#[test]
+fn terminal_disconnect_waits_for_earlier_buffered_terminal_events_in_fifo_order() {
+    struct QueuedDisconnectIo {
+        queue: TerminalWakeQueue,
+        draws: usize,
+        now: Instant,
+    }
+
+    impl LoopIo<TestBackend> for QueuedDisconnectIo {
+        fn terminal_disconnected(&self) -> bool {
+            self.queue.is_disconnected()
+        }
+
+        fn terminal_output_disconnected(&self) -> bool {
+            self.queue.is_peer_disconnected()
+        }
+
+        fn poll_local_completions(&mut self) -> Vec<LocalMsg> {
+            self.queue.advance_disconnect_if_front();
+            Vec::new()
+        }
+
+        fn poll_event(&mut self, _: &mut TestTerminal, _: Duration) -> io::Result<Option<Event>> {
+            self.queue.pop_next().unwrap_or(Ok(None))
+        }
+
+        fn now(&self) -> Instant {
+            self.now
+        }
+
+        fn execute(
+            &mut self,
+            _: &mut TestTerminal,
+            _: &mut AppState,
+            _: Effect,
+        ) -> Option<LocalMsg> {
+            None
+        }
+
+        fn synchronized_draw(
+            &mut self,
+            terminal: &mut TestTerminal,
+            draw: impl FnOnce(&mut TestTerminal) -> Result<DrawOutcome, Infallible>,
+        ) -> Result<DrawOutcome, Infallible> {
+            self.draws += 1;
+            draw(terminal)
+        }
+
+        fn synchronized_inline_rebuild_and_draw(
+            &mut self,
+            terminal: &mut TestTerminal,
+            app: &mut AppState,
+            _: u16,
+        ) -> Result<DrawOutcome, Infallible> {
+            self.draws += 1;
+            draw_frame(terminal, app, true)
+        }
+    }
+
+    let mut queue = TerminalWakeQueue::default();
+    queue.push_event(Ok(key(KeyCode::Char('a'))));
+    queue.push_event(Ok(key(KeyCode::Char('b'))));
+    queue.push_disconnected();
+    queue.advance_disconnect_if_front();
+    assert!(queue.is_peer_disconnected());
+    assert!(
+        !queue.is_disconnected(),
+        "disconnect sentinel must not overtake buffered input events"
+    );
+
+    let mut app = AppState::default();
+    let (_sender, receiver) = mpsc::channel();
+    let mut tx = MockRuntimeTx::default();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut io = QueuedDisconnectIo {
+        queue,
+        draws: 0,
+        now: Instant::now(),
+    };
+
+    run_loop(
+        &mut app,
+        &mut terminal,
+        ResolvedTerminalMode::Alternate,
+        &mut LoopRuntime::Test(&receiver, &mut tx),
+        &mut None,
+        &mut io,
+    )
+    .unwrap();
+
+    assert_eq!(
+        io.draws, 0,
+        "draws must be skipped once peer has disconnected"
+    );
+    assert_eq!(app.input.current(), "ab");
+    assert!(io.queue.is_disconnected());
+}

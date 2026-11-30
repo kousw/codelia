@@ -19,7 +19,11 @@ test = true
 
 [dependencies]
 codelia-protocol = { path = "../protocol" }
-crossterm = "0.29"
+# Use the poll(2)-based Unix event reader (`use-dev-tty`) instead of the mio backend,
+# whose inner read loop spins forever on TTY EOF (`Ok(0)`) / `EIO` and can drop
+# readiness on >1 KiB input bursts. Trade-off: on macOS, `filedescriptor 0.8` uses
+# `select(2)` (`FD_SETSIZE = 1024`), so inheriting >=1024 open fds is unsupported.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
 # CSI S can drop native history (e.g. xterm.js). Keep LF-based insertion.
 ratatui = "0.30"
 serde = { version = "1.0", features = ["derive"] }
