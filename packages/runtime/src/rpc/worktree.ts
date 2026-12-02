@@ -95,10 +95,12 @@ export async function handleWorktree(
 			service: WorktreeService,
 			storage: ReturnType<typeof resolveStoragePaths>,
 		) => Promise<void>,
+		workspace: (params: ParamsOf<M>) => string | undefined = () =>
+			context.workingDir,
 	): Promise<void> => {
 		const parsed = parseRequestParams(method, raw);
 		if (!parsed.ok) return sendError(id, parsed.error);
-		const workingDir = await resolveWorkingDir(context.workingDir);
+		const workingDir = await resolveWorkingDir(workspace(parsed.params));
 		if (!workingDir) return fail("workspace_unavailable");
 		try {
 			const storage = resolveStoragePaths();
@@ -125,23 +127,54 @@ export async function handleWorktree(
 	};
 	switch (method) {
 		case "worktree.list":
-			return run(method, async (_params, workingDir, service, storage) => {
-				const checkouts = await service.list({ workingDir });
-				const current = inspectWorktreeLinkage(
-					workingDir,
-					storage,
-				).checkoutRoot;
-				const primary = checkouts[0]?.bare
-					? undefined
-					: checkouts[0]?.worktreePath;
-				return sendRequestResult(method, id, {
-					worktrees: checkouts.map((checkout) =>
-						worktreeEntry(checkout, checkout.worktreePath === primary, current),
-					),
-					current_workspace_root: workingDir,
-					primary_root: primary,
-				});
-			});
+			return run(
+				method,
+				async (params, workingDir, service, storage) => {
+					if (params.workspace_only) {
+						return sendRequestResult(method, id, {
+							worktrees: [],
+							current_workspace_root: workingDir,
+						});
+					}
+					const checkouts = await service.list({ workingDir });
+					const current = inspectWorktreeLinkage(
+						workingDir,
+						storage,
+					).checkoutRoot;
+					const canonical = await Promise.all(
+						checkouts.map(async (checkout) => {
+							try {
+								return {
+									...checkout,
+									worktreePath: await realpath(checkout.worktreePath),
+								};
+							} catch (error) {
+								// Keep stale registrations visible so they can still be pruned.
+								const code = (error as NodeJS.ErrnoException).code;
+								if (
+									checkout.prunable ||
+									code === "ENOENT" ||
+									code === "ENOTDIR"
+								)
+									return checkout;
+								throw error;
+							}
+						}),
+					);
+					const first = canonical[0];
+					return sendRequestResult(method, id, {
+						worktrees: canonical.map((checkout, index) =>
+							worktreeEntry(checkout, index === 0 && !checkout.bare, current),
+						),
+						current_workspace_root: workingDir,
+						primary_root: first?.bare ? undefined : first?.worktreePath,
+					});
+				},
+				(params) =>
+					params.workspace_only
+						? context.environment.workspace.root
+						: context.workingDir,
+			);
 		case "worktree.create":
 			return run(method, async (params, workingDir, service, storage) =>
 				sendRequestResult(

@@ -19,6 +19,7 @@ test = true
 
 [dependencies]
 codelia-protocol = { path = "../protocol" }
+codelia-runtime-client = { path = "../runtime-client" }
 # Use the poll(2)-based Unix event reader (`use-dev-tty`) instead of the mio backend,
 # whose inner read loop spins forever on TTY EOF (`Ok(0)`) / `EIO` and can drop
 # readiness on >1 KiB input bursts. Trade-off: on macOS, `filedescriptor 0.8` uses

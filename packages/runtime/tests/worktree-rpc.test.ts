@@ -1,6 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	readFile,
+	realpath,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import {
 	type ParamsOf,
@@ -165,6 +172,41 @@ async function withRpc(
 		rpc.close();
 	}
 }
+
+test("workspace verification reports the startup directory independently of Git and sandbox root", async () => {
+	await withRepo(async ({ base }) => {
+		const workspace = path.join(base, "no-git");
+		await mkdir(workspace);
+		await withRpc(workspace, {}, async (rpc) => {
+			const ordinary = await rpc.request("worktree.list");
+			expect(ordinary.error?.data).toMatchObject({ reason: "not_git_repo" });
+			rpc.state.setRuntimeEnvironment({ workingDir: workspace });
+			rpc.state.runtimeSandboxRoot = base;
+			expect(await rpc.call("worktree.list", { workspace_only: true })).toEqual(
+				{
+					worktrees: [],
+					current_workspace_root: await realpath(workspace),
+				},
+			);
+		});
+	});
+});
+
+test("worktree RPC returns a consistent canonical checkout through a symlink", async () => {
+	await withRepo(async ({ base, parent }) => {
+		const alias = path.join(base, "link-to-repo");
+		await symlink(parent, alias, "dir");
+		await withRpc(alias, {}, async (rpc) => {
+			const result = await rpc.call("worktree.list");
+			const root = await realpath(parent);
+			expect(result.current_workspace_root).toBe(root);
+			expect(result.primary_root).toBe(root);
+			expect(
+				result.worktrees.filter((entry) => entry.is_current),
+			).toMatchObject([{ path: root, is_main: true }]);
+		});
+	});
+});
 
 async function writeWorktreeConfig(
 	file: string,

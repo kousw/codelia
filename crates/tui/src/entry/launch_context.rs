@@ -23,6 +23,13 @@ pub(crate) struct UpdateControl {
     pub(crate) entry: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct RemoteLaunch {
+    #[serde(flatten)]
+    pub(crate) target: codelia_runtime_client::RemoteTarget,
+    pub(crate) command: Option<String>,
+}
+
 /// Unknown fields are ignored so the launcher can add values first.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct LaunchContext {
@@ -32,6 +39,8 @@ pub(crate) struct LaunchContext {
     pub(crate) cli_build: Option<String>,
     #[serde(default)]
     pub(crate) runtime: Option<RuntimeLaunch>,
+    #[serde(default)]
+    pub(crate) remote: Option<RemoteLaunch>,
     #[serde(default)]
     pub(crate) update_notice_file: Option<String>,
     #[serde(default)]
@@ -43,8 +52,8 @@ pub(crate) struct LaunchContext {
 }
 
 /// Uses the first occurrence in a flag position (skipping flag values and
-/// stopping at `--`). A missing or invalid value yields the default context; an
-/// invalid value is reported once on stderr.
+/// stopping at the argument separator). A missing context uses the defaults.
+/// A malformed context is returned as an error to the startup caller.
 pub(crate) fn parse_launch_context_from_args(
     args: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> Result<LaunchContext, String> {
@@ -58,15 +67,7 @@ pub(crate) fn parse_launch_context_from_args(
         if arg == "--" {
             break;
         }
-        if matches!(
-            arg.as_str(),
-            "--initial-message"
-                | "--initial-user-message"
-                | "--tui-mode"
-                | "--color-scheme"
-                | "--image-protocol"
-                | "--sandbox-mode"
-        ) {
+        if super::cli::takes_value(&arg) {
             let _ = iter.next();
             continue;
         }

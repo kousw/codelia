@@ -8,6 +8,8 @@ export const UiCapabilitiesSchema = z
 	.object({
 		supports_goals: flag(),
 		supports_confirm: flag(),
+		/** False when the runtime must use manual browser sign-in. */
+		can_open_local_browser: flag(),
 		supports_prompt: flag(),
 		supports_pick: flag(),
 		supports_structured_approval: flag(),

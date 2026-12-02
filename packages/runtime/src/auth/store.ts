@@ -315,7 +315,9 @@ export class AuthStore {
 	private async writeToBackend(
 		active: "file" | "keyring",
 		auth: AuthFileV2,
+		signal?: AbortSignal,
 	): Promise<void> {
+		signal?.throwIfAborted();
 		if (active === "keyring") {
 			await this.keychain.set(
 				CODELIA_AUTH_KEYCHAIN_SERVICE,
@@ -325,6 +327,7 @@ export class AuthStore {
 			return;
 		}
 		await ensureStorageDirs(this.paths);
+		signal?.throwIfAborted();
 		const data = JSON.stringify(auth, null, 2);
 		await writeFileAtomic(this.paths.authFile, data, { mode: 0o600 });
 	}
@@ -423,20 +426,26 @@ export class AuthStore {
 	 * Reload v2, mutate, and atomically save under the interprocess SQLite lock.
 	 * Skips writing if the serialized v2 document did not change.
 	 */
-	updateV2<T>(mutate: (auth: AuthFileV2) => T | Promise<T>): Promise<T> {
+	updateV2<T>(
+		mutate: (auth: AuthFileV2) => T | Promise<T>,
+		signal?: AbortSignal,
+	): Promise<T> {
+		signal?.throwIfAborted();
 		return withAuthStoreLock(
 			this.lockPath(),
 			async () => {
 				const resolved = await this.resolveBackendUnlocked();
 				const auth = await this.readFromBackend(resolved.active);
+				signal?.throwIfAborted();
 				const before = JSON.stringify(auth);
 				const result = await mutate(auth);
+				signal?.throwIfAborted();
 				if (JSON.stringify(auth) !== before) {
-					await this.writeToBackend(resolved.active, auth);
+					await this.writeToBackend(resolved.active, auth, signal);
 				}
 				return result;
 			},
-			this.lockOptions,
+			{ ...this.lockOptions, signal },
 		);
 	}
 

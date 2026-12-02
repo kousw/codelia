@@ -22,11 +22,13 @@ import type {
 } from "@codelia/protocol";
 import { ensureStorageDirs, resolveStoragePaths } from "@codelia/storage";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
+import { ClientConnection } from "../src/rpc/connection";
 import { createHistoryHandlers } from "../src/rpc/history";
 import {
 	createTextDeltaCoalescer,
 	type StreamDeltaEvent,
 } from "../src/rpc/text-delta-coalescer";
+import { withRpcConnection } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -67,7 +69,15 @@ const createStdoutCapture = () => {
 		}
 		return true;
 	};
+	const connection = new ClientConnection({
+		write: (line, done) => {
+			write(line);
+			done();
+			return true;
+		},
+	});
 	return {
+		run: <T>(action: () => T) => withRpcConnection(connection, action),
 		messages,
 		start: () => {
 			process.stdout.write = write;
@@ -368,11 +378,13 @@ describe("run.start text deltas", () => {
 				log: () => {},
 			});
 			capture.start();
-			await handleSessionHistory("history-1", {
-				session_id: header.session_id ?? "",
-				max_runs: 5,
-				max_events: 100,
-			});
+			await capture.run(() =>
+				handleSessionHistory("history-1", {
+					session_id: header.session_id ?? "",
+					max_runs: 5,
+					max_events: 100,
+				}),
+			);
 		} finally {
 			capture.stop();
 			for (const [key, value] of snapshot) {

@@ -16,9 +16,9 @@ Always use `bun run <script>` for project scripts (`test`, `lint`, `fmt`, `check
 - **Tests**:
   - `bun run test:js` — JS unit tests (`packages/*/tests` and `tools/protocol-codegen`)
   - `bun run test:terminal-bench` — Terminal-Bench JS tests
-  - `bun run test` — full local suite (`test:js`, `test:deps`, `test:docs`, `test:terminal-bench`, `crates/protocol`, `crates/tui`)
+  - `bun run test` — full local suite (`test:js`, `test:deps`, `test:docs`, `test:terminal-bench`, `crates/protocol`, `crates/runtime-client`, `crates/tui`)
   - Root `bunfig.toml` preloads `scripts/test-preload.ts` (`CODELIA_AUTH_STORAGE=file`, real Keychain disabled, `CODELIA_TEST_PROTOCOL_ASSERT=1`). Live Keychain tests require `CODELIA_TEST_LIVE_KEYCHAIN=1`; live provider API tests require `INTEGRATION=1` (off in CI).
-- **CI (`.github/workflows/ci.yml`)**: Runs `lint`, `@codelia/core` build, `typecheck`, `check:deps`, `test:deps`, `check:docs`, `test:docs`, `check:versions`, `check:protocol`, `test:js`, `test:terminal-bench`, `crates/protocol` (minimum Rust `1.93.1`), `crates/tui`, and Linux sandbox tests.
+- **CI (`.github/workflows/ci.yml`)**: Runs `lint`, `@codelia/core` build, `typecheck`, `check:deps`, `test:deps`, `check:docs`, `test:docs`, `check:versions`, `check:protocol`, `test:js`, `test:terminal-bench`, `crates/protocol` and `crates/runtime-client` (minimum Rust `1.93.1`), `crates/tui`, and Linux sandbox tests.
 - **`bun.lock` rule**: After modifying or regenerating `bun.lock`, invalidate prior lint results — run `bun install --frozen-lockfile`, then re-run `bun run lint` on the final tree before push or merge.
 - **Release & packaging**:
   - Every publishable npm package must declare `"license": "MIT"` and carry a package-local `LICENSE`.

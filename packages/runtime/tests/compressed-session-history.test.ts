@@ -9,6 +9,8 @@ import {
 	SessionStateStoreImpl,
 } from "@codelia/storage";
 import { createHistoryHandlers } from "../src/rpc/history";
+import { ClientConnection } from "../src/rpc/connection";
+import { withRpcConnection } from "../src/rpc/transport";
 
 test("session.history reads compressed events once when plain and gzip files coexist", async () => {
 	const root = await fs.mkdtemp(
@@ -18,7 +20,6 @@ test("session.history reads compressed events once when plain and gzip files coe
 		CODELIA_LAYOUT: process.env.CODELIA_LAYOUT,
 		XDG_STATE_HOME: process.env.XDG_STATE_HOME,
 	};
-	const write = process.stdout.write;
 	try {
 		process.env.CODELIA_LAYOUT = "xdg";
 		process.env.XDG_STATE_HOME = root;
@@ -74,8 +75,17 @@ test("session.history reads compressed events once when plain and gzip files coe
 				replay.push(event);
 			},
 		});
-		process.stdout.write = (() => true) as typeof process.stdout.write;
-		await handler.handleSessionHistory("gzip", { session_id: "session" });
+		const connection = new ClientConnection({
+			write: (_line, done) => {
+				done();
+				return true;
+			},
+		});
+		const history = (id: string) =>
+			withRpcConnection(connection, () =>
+				handler.handleSessionHistory(id, { session_id: "session" }),
+			);
+		await history("gzip");
 		expect(replay).toEqual([
 			{ type: "hidden_user_message", content: "old question" },
 			{ type: "final", content: "old answer" },
@@ -83,19 +93,16 @@ test("session.history reads compressed events once when plain and gzip files coe
 		await sessions.updateMetadata("session", { archived: true });
 		expect((await cleanupRunLogs({ paths, sessions })).compressed).toBe(1);
 		replay.length = 0;
-		await handler.handleSessionHistory("after-diagnostic-removal", {
-			session_id: "session",
-		});
+		await history("after-diagnostic-removal");
 		expect(replay).toEqual([
 			{ type: "hidden_user_message", content: "old question" },
 			{ type: "final", content: "old answer" },
 		]);
 		await fs.writeFile(file, events);
 		replay.length = 0;
-		await handler.handleSessionHistory("both", { session_id: "session" });
+		await history("both");
 		expect(replay).toHaveLength(2);
 	} finally {
-		process.stdout.write = write;
 		for (const [key, value] of Object.entries(previous)) {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;

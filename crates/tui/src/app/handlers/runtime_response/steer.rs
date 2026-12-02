@@ -196,10 +196,7 @@ pub(super) fn fallback_unconsumed_steers(
         }
         let queue_id = steer.submission.queue_id.clone();
         let paused = steer.submission.dispatch_attempts >= PROMPT_DISPATCH_MAX_ATTEMPTS;
-        crate::app::handlers::command::insert_pending_prompt_ordered(
-            &mut app.pending_prompt_queue,
-            steer.submission,
-        );
+        crate::app::insert_pending_prompt_ordered(&mut app.pending_prompt_queue, steer.submission);
         if paused {
             app.push_line(
                 LogKind::Error,

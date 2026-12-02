@@ -1,3 +1,4 @@
+use crate::app::insert_pending_prompt_ordered;
 use crate::app::runtime::{send_run_start, send_run_steer, RuntimeTx};
 use crate::app::state::input::attachments::{
     build_run_input_payload, referenced_attachment_ids, render_input_text_with_attachment_labels,
@@ -7,7 +8,6 @@ use crate::app::{
     ActiveRunSubmitMode, AppState, InFlightSteer, PendingPromptRun, PendingRpc, PendingRpcSlot,
     PROMPT_DISPATCH_MAX_ATTEMPTS,
 };
-use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::{build_shell_result_prefix, QUEUE_PREVIEW_MAX_CHARS};
@@ -35,19 +35,6 @@ fn build_prompt_preview(input: &str) -> String {
         return "(empty)".to_string();
     }
     truncate_preview(first, QUEUE_PREVIEW_MAX_CHARS)
-}
-
-pub(crate) fn insert_pending_prompt_ordered(
-    queue: &mut VecDeque<PendingPromptRun>,
-    item: PendingPromptRun,
-) {
-    let pos = queue
-        .iter()
-        .position(|existing| {
-            existing.dispatch_attempts < PROMPT_DISPATCH_MAX_ATTEMPTS && existing.seq > item.seq
-        })
-        .unwrap_or(queue.len());
-    queue.insert(pos, item);
 }
 
 fn make_prompt_submission(app: &mut AppState, raw_input: &str) -> PendingPromptRun {
@@ -221,7 +208,8 @@ pub(super) fn send_ready_steer(
 }
 
 pub(super) fn can_dispatch_prompt_now(app: &AppState) -> bool {
-    if app.goal.blocks_prompt()
+    if !app.runtime_ready()
+        || app.goal.blocks_prompt()
         || app.rpc_pending.has_shell_rule_run()
         || app.rpc_pending.has_slot(PendingRpcSlot::RunStart)
         || app.rpc_pending.has_slot(PendingRpcSlot::RunCancel)

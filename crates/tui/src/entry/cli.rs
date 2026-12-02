@@ -4,6 +4,9 @@ use crate::app::util::debug::debug_config;
 use crate::entry::terminal_mode::RequestedTerminalMode;
 use crate::protocol::SessionListScope;
 
+mod remote;
+pub(crate) use remote::parse_remote_launch;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResumeMode {
     None,
@@ -25,8 +28,13 @@ pub(crate) fn parse_basic_cli_mode() -> BasicCliMode {
 pub(crate) fn parse_basic_cli_mode_from_args(
     args: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> BasicCliMode {
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         let value = arg.as_ref();
+        if takes_value(value) {
+            let _ = args.next();
+            continue;
+        }
         if value == "-h" || value == "--help" {
             return BasicCliMode::Help;
         }
@@ -100,6 +108,8 @@ pub(crate) fn print_basic_help() {
         "  --image-protocol <mode>          Image preview protocol: halfblocks (default), kitty"
     );
     println!("  --debug-perf[=true|false]        Enable perf panel");
+    println!("  --ssh <host>[:<path>]  Connect to a runtime over SSH");
+    println!("  --ssh-remote-cmd <cmd>  Override the remote runtime command");
     println!("  --sandbox-mode <mode>            readonly, workspace-write, or full-access");
 }
 
@@ -129,6 +139,8 @@ pub(crate) fn parse_terminal_mode_from_args(
                 return Err(terminal_mode_missing_value("--tui-mode"));
             }
             selected = Some(parse_terminal_mode_value(&value, "--tui-mode")?);
+        } else if takes_value(&arg) {
+            let _ = args.next();
         }
     }
 
@@ -200,7 +212,7 @@ fn resume_value(value: Option<String>) -> ResumeMode {
     }
 }
 
-fn takes_value(arg: &str) -> bool {
+pub(super) fn takes_value(arg: &str) -> bool {
     matches!(
         arg,
         "--initial-message"
@@ -209,6 +221,8 @@ fn takes_value(arg: &str) -> bool {
             | "--color-scheme"
             | "--image-protocol"
             | "--sandbox-mode"
+            | "--ssh"
+            | "--ssh-remote-cmd"
             | "--internal-launch-context"
     )
 }
@@ -335,6 +349,8 @@ pub(crate) fn parse_initial_message_from_args(
         }
         if arg == "--initial-message" || arg == "--initial-user-message" {
             message = args.next();
+        } else if takes_value(&arg) {
+            let _ = args.next();
         }
     }
     message.filter(|value| !value.trim().is_empty())
@@ -352,17 +368,19 @@ pub(crate) fn cli_flag_enabled_from_args(
     flag: &str,
     args: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> bool {
-    args.into_iter().any(|arg| {
+    let mut args = args.into_iter();
+    let prefix = format!("{flag}=");
+    while let Some(arg) = args.next() {
         let value = arg.as_ref();
-        if value == flag {
+        if takes_value(value) {
+            let _ = args.next();
+            continue;
+        }
+        if value == flag || value.strip_prefix(&prefix).and_then(parse_bool_like) == Some(true) {
             return true;
         }
-        let prefix = format!("{flag}=");
-        if let Some(raw) = value.strip_prefix(&prefix) {
-            return parse_bool_like(raw).unwrap_or(false);
-        }
-        false
-    })
+    }
+    false
 }
 
 pub(crate) fn cli_flag_enabled(flag: &str) -> bool {

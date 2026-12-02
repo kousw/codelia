@@ -68,11 +68,6 @@ export const WorktreeEntrySchema = z
 	.meta({ id: "WorktreeEntry" });
 export type WorktreeEntry = z.infer<typeof WorktreeEntrySchema>;
 
-export const WorktreeListParamsSchema = z
-	.strictObject({})
-	.meta({ id: "WorktreeListParams" });
-export type WorktreeListParams = z.infer<typeof WorktreeListParamsSchema>;
-
 export const WorktreeListResultSchema = z
 	.object({
 		worktrees: z.array(WorktreeEntrySchema),

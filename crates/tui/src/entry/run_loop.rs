@@ -9,6 +9,7 @@ use crate::app::self_update;
 use crate::app::util::{sample_memory, write_clipboard_text, PerfMemorySample};
 use crate::app::{AppState, LocalPanel};
 use crate::entry::input_thread::{is_terminal_disconnect_io_error, InputEvent, InputThread};
+use crate::entry::remote_connection::RemoteStartup;
 use crate::entry::terminal::{
     purge_crossterm_scrollback, rebuild_inline_terminal_for_resize, resize_inline_viewport,
     set_mouse_capture, with_synchronized_update, TerminalBackend, TerminalRestoreGuard,
@@ -115,6 +116,7 @@ pub(crate) fn run_tui_loop(
     app: &mut AppState,
     terminal_session: RunLoopTerminal<'_>,
     runtime: &mut RuntimeHost,
+    remote: Option<RemoteStartup>,
     pending_initial_message: &mut Option<String>,
     wake_hub: WakeHub,
     restore_guard: &mut TerminalRestoreGuard,
@@ -129,14 +131,14 @@ pub(crate) fn run_tui_loop(
         app,
         terminal_session.terminal,
         terminal_session.mode,
-        &mut LoopRuntime::Host(runtime),
+        &mut LoopRuntime::Host(runtime, remote),
         pending_initial_message,
         &mut io,
     )
 }
 
 enum LoopRuntime<'a> {
-    Host(&'a mut RuntimeHost),
+    Host(&'a mut RuntimeHost, Option<RemoteStartup>),
     #[cfg(test)]
     Test(&'a RuntimeReceiver, &'a mut dyn RuntimeTx),
 }
@@ -144,15 +146,32 @@ enum LoopRuntime<'a> {
 impl LoopRuntime<'_> {
     fn active_parts(&mut self) -> (&RuntimeReceiver, &mut dyn RuntimeTx) {
         match self {
-            Self::Host(host) => host.active_parts(),
+            Self::Host(host, _) => host.active_parts(),
             #[cfg(test)]
             Self::Test(rx, tx) => (rx, *tx),
         }
     }
 
+    fn drain_parts(
+        &mut self,
+    ) -> (
+        &RuntimeReceiver,
+        &mut dyn RuntimeTx,
+        Option<&mut RemoteStartup>,
+    ) {
+        match self {
+            Self::Host(host, remote) => {
+                let (rx, tx) = host.active_parts();
+                (rx, tx, remote.as_mut())
+            }
+            #[cfg(test)]
+            Self::Test(rx, tx) => (rx, *tx, None),
+        }
+    }
+
     fn host(&mut self) -> Option<&mut RuntimeHost> {
         match self {
-            Self::Host(host) => Some(host),
+            Self::Host(host, _) => Some(host),
             #[cfg(test)]
             Self::Test(..) => None,
         }
@@ -683,7 +702,8 @@ where
         let preflight_id = runtime
             .host()
             .and_then(|host| host.preflight_id().map(str::to_owned));
-        let (rx, tx) = runtime.active_parts();
+        let remote_closed = runtime.host().is_some_and(|host| host.remote_closed());
+        let (rx, tx, mut remote) = runtime.drain_parts();
         let drain = drain_runtime_messages(app, rx, tx, |app, msg, tx| {
             let msg = match msg {
                 RuntimeMsg::RpcResponse(response)
@@ -694,6 +714,12 @@ where
                 }
                 msg => msg,
             };
+            if let Some(remote) = remote
+                .as_deref_mut()
+                .filter(|remote| remote.owns_startup_messages())
+            {
+                return remote.handle_message(app, msg, tx, active_started);
+            }
             let result = update(app, Msg::Runtime(msg), tx);
             let redraw = result.needs_redraw;
             let _ = state.apply(terminal, app, tx, io, result);
@@ -705,17 +731,42 @@ where
         if shutdown_requested() {
             break;
         }
-        let child_exit = match runtime.host() {
+        let mut child_exit = match runtime.host() {
             Some(host) => host.child_exit(),
             #[cfg(test)]
             None => io.child_exit(),
             #[cfg(not(test))]
             None => None,
         };
-        if let Some(host) = runtime
-            .host()
-            .filter(|_| child_exit.is_none() && !drain.hit_cap)
-        {
+        let mut remote_ended = false;
+        if let LoopRuntime::Host(host, Some(remote)) = runtime {
+            host.poll_reapers();
+            let exit = child_exit.take();
+            let write_error = host.write_error();
+            let writer_failed = write_error.is_some();
+            let ended = write_error
+                .or(exit)
+                .or_else(|| remote_closed.then(|| "EOF".to_owned()));
+            remote_ended = ended.is_some();
+            let ended = ended
+                .filter(|_| !drain.hit_cap || writer_failed)
+                .map(|reason| {
+                    (
+                        reason,
+                        drain.readers_closed
+                            || ((remote_closed || writer_failed) && app.runtime_ready()),
+                    )
+                });
+            if remote.poll(app, host, ended, io.now()) {
+                preflight = None;
+                state.needs_redraw = true;
+            }
+        } else if let LoopRuntime::Host(host, None) = runtime {
+            child_exit = child_exit.or_else(|| host.write_error());
+        }
+        if let Some(host) = runtime.host().filter(|_| {
+            child_exit.is_none() && !remote_ended && !drain.hit_cap && app.runtime_ready()
+        }) {
             let was_opening = app.worktree_open.input_locked();
             let log_version = app.log_version;
             if let Some(promotion) = worktree_switch::poll(
@@ -729,7 +780,11 @@ where
             state.needs_redraw |=
                 was_opening != app.worktree_open.input_locked() || log_version != app.log_version;
         }
-        let runtime_pid = runtime.host().map(|host| host.child_pid());
+        let runtime_pid = if app.remote.is_some() {
+            None
+        } else {
+            runtime.host().and_then(|host| host.active_pid())
+        };
         let (_, tx) = runtime.active_parts();
         let _ = state.dispatch(
             terminal,

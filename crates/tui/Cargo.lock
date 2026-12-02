@@ -234,12 +234,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "codelia-runtime-client"
+version = "0.1.0"
+dependencies = [
+ "codelia-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "codelia-tui"
 version = "0.1.94"
 dependencies = [
  "arboard",
  "base64",
  "codelia-protocol",
+ "codelia-runtime-client",
  "crossterm",
  "image",
  "libc",

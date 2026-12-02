@@ -5579,6 +5579,11 @@
 					"minimum": -9007199254740991,
 					"maximum": 9007199254740991
 				},
+				"dropped_delta_events": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
 				"memory": {
 					"$ref": "#/$defs/RuntimeMemoryUsage"
 				}
@@ -7911,6 +7916,9 @@
 				"supports_confirm": {
 					"type": "boolean"
 				},
+				"can_open_local_browser": {
+					"type": "boolean"
+				},
 				"supports_prompt": {
 					"type": "boolean"
 				},
@@ -8522,7 +8530,11 @@
 		},
 		"WorktreeListParams": {
 			"type": "object",
-			"properties": {},
+			"properties": {
+				"workspace_only": {
+					"type": "boolean"
+				}
+			},
 			"additionalProperties": false
 		},
 		"WorktreeListResult": {

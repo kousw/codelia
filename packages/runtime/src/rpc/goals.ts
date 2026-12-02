@@ -19,7 +19,7 @@ import { mergeSessionModelOverrideIntoMeta } from "../effective-model";
 import type { ReviewUserText } from "../permissions/review-evidence";
 import type { RuntimeState } from "../runtime-state";
 import { notificationMessage, sendRequestResult } from "./protocol";
-import { send, sendError } from "./transport";
+import { sendError } from "./transport";
 
 const id = z.string().min(1).max(200);
 const revision = z.number().int().positive();
@@ -175,7 +175,7 @@ export class GoalController {
 
 	private publish(goal: GoalRecord): void {
 		if (this.enabled && this.state.sessionId === goal.session_id)
-			send(
+			this.state.connection.send(
 				notificationMessage(
 					"goal.updated",
 					this.snapshot(goal.session_id, goal),
@@ -200,7 +200,7 @@ export class GoalController {
 			continuation_id: crypto.randomUUID(),
 			...(afterRunId ? { after_run_id: afterRunId } : {}),
 		};
-		send(notificationMessage("goal.ready", this.offer));
+		this.state.connection.send(notificationMessage("goal.ready", this.offer));
 	}
 
 	private bound(requested?: string): string | null {
@@ -440,7 +440,10 @@ export class GoalController {
 			}
 			const snapshot = this.snapshot(sessionId, goal);
 			sendRequestResult(method, requestId, snapshot);
-			if (cleared) send(notificationMessage("goal.cleared", snapshot));
+			if (cleared)
+				this.state.connection.send(
+					notificationMessage("goal.cleared", snapshot),
+				);
 			if (goal) {
 				this.publish(goal);
 				if (method === "goal.set" || method === "goal.resume") this.ready(goal);

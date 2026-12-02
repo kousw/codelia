@@ -471,32 +471,42 @@ test("native TUI helper registration skips approval while generic client hints d
 		await expect(adapt().executeRaw("{}", context)).rejects.toThrow(
 			"confirmation_required",
 		);
+		// An SSH client advertises the UI name without local process ancestry.
+		state.setUiCapabilities({ can_open_local_browser: false });
+		process.env.CODELIA_NATIVE_TUI_PARENT_PID = "0";
+		await expect(
+			adapt("tui_ask_user_choice").executeRaw("{}", context),
+		).rejects.toThrow("confirmation_required");
+
+		// The remote capability also rules out native trust if a marker is inherited.
 		process.env.CODELIA_NATIVE_TUI_PARENT_PID = String(process.ppid);
+		await expect(
+			adapt("tui_ask_user_choice").executeRaw("{}", context),
+		).rejects.toThrow("confirmation_required");
+		state.setUiCapabilities({});
 		await expect(
 			adapt("arbitrary_progress").executeRaw("{}", context),
 		).rejects.toThrow("confirmation_required");
-		const wait = spyOn(state, "waitForUiResponse").mockResolvedValue({
-			ok: true,
-			result: "shown",
-		});
 		process.stdout.write = ((chunk: string | Uint8Array) => {
-			messages.push(JSON.parse(String(chunk)));
+			const message = JSON.parse(String(chunk));
+			messages.push(message);
+			state.resolveUiResponse({
+				jsonrpc: "2.0",
+				id: message.id,
+				result: { ok: true, result: "shown" },
+			});
 			return true;
 		}) as typeof process.stdout.write;
-		try {
-			await expect(adapt().executeRaw("{}", context)).resolves.toEqual({
-				type: "text",
-				text: "shown",
-			});
-			expect(messages).toMatchObject([
-				{
-					method: "client.tool.call",
-					params: { run_id: runId, name: "tui_show_progress" },
-				},
-			]);
-		} finally {
-			wait.mockRestore();
-		}
+		await expect(adapt().executeRaw("{}", context)).resolves.toEqual({
+			type: "text",
+			text: "shown",
+		});
+		expect(messages).toMatchObject([
+			{
+				method: "client.tool.call",
+				params: { run_id: runId, name: "tui_show_progress" },
+			},
+		]);
 	} finally {
 		process.stdout.write = originalWrite;
 		if (originalParent === undefined)

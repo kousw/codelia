@@ -1,7 +1,6 @@
 import {
 	type ParamsOf,
 	type ResultOf,
-	RPC_ERROR_CODE,
 	type UiConfirmRequestParams,
 	type UiConfirmResult,
 	type UiPickRequestParams,
@@ -12,7 +11,6 @@ import {
 import { log } from "../logger";
 import type { RuntimeState } from "../runtime-state";
 import { notificationMessage, parseUiResult, requestMessage } from "./protocol";
-import { send } from "./transport";
 
 type UiDialogMethod =
 	| "ui.confirm.request"
@@ -35,27 +33,17 @@ const requestUi = async <TMethod extends UiDialogMethod>(
 	if (signal?.aborted) return null;
 	const id = state.nextUiRequestId();
 	const request = requestMessage(method, id, params);
-	const response = state.waitForUiResponse<unknown>(id);
-	let sent = false;
 	const abort = () => {
-		const cancelled = state.resolveUiResponse({
-			jsonrpc: "2.0",
+		const wasSent = state.connection.cancelUiRequest(
 			id,
-			error: {
-				code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-				message: "UI request cancelled",
-			},
-		});
-		if (!cancelled || !sent || method !== "ui.pick.request") return;
-		send(notificationMessage("ui.pick.cancelled", { id }));
+			new Error("UI request cancelled"),
+		);
+		if (!wasSent || method !== "ui.pick.request") return;
+		state.connection.send(notificationMessage("ui.pick.cancelled", { id }));
 	};
 	signal?.addEventListener("abort", abort, { once: true });
 	try {
-		if (signal?.aborted) abort();
-		else {
-			send(request);
-			sent = true;
-		}
+		const response = state.connection.request(request);
 		const parsed = parseUiResult(method, await response);
 		if (parsed.ok) return parsed.result;
 		log(

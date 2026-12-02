@@ -6,12 +6,15 @@ export const TOP_LEVEL_HELP_TEXT = [
 	"  -V, -v, --version  Show codelia version",
 	"  -p, --prompt <text>  Run one headless prompt and exit",
 	"  -w, --worktree [name]  Launch the TUI in a managed Git worktree",
+	"  --ssh <host>[:<path>]  Connect the TUI to a runtime over SSH",
+	"  --ssh-remote-cmd <cmd>  Override the remote runtime command",
 	"  --detach  Create a worktree with a detached HEAD",
 	"  --base <ref>  Create a worktree from this Git ref (default: HEAD)",
 	"",
 	"Commands:",
 	"  auth authorize-keychain  Restore access to saved credentials after a macOS Keychain timeout or denial",
 	"  mcp ...          Manage MCP servers and auth",
+	"  runtime stdio [--startup-from-stdin] [--cwd <path>] [--sandbox-mode <mode>]",
 	"  session ...      List, pin, archive, or clean up session run logs",
 	"  update [--check] Check for a newer release and install it",
 	"  worktree list | remove [<name|path>] [--force] | prune",
@@ -50,6 +53,8 @@ export const TUI_VALUE_FLAGS: ReadonlySet<string> = new Set([
 	"--color-scheme",
 	"--image-protocol",
 	"--sandbox-mode",
+	"--ssh",
+	"--ssh-remote-cmd",
 ]);
 
 const findPromptFlag = (args: readonly string[]): number => {
@@ -78,6 +83,7 @@ export type TopLevelAction =
 	| "version"
 	| "auth"
 	| "mcp"
+	| "runtime"
 	| "session"
 	| "update"
 	| "worktree"
@@ -86,6 +92,7 @@ export type TopLevelAction =
 
 export const resolveTopLevelAction = (args: string[]): TopLevelAction => {
 	if (args[0] === "auth") return "auth";
+	if (args[0] === "runtime") return "runtime";
 	if (args[0] === "session") return "session";
 	if (args[0] === "update") return "update";
 	if (args[0] === "worktree") return "worktree";

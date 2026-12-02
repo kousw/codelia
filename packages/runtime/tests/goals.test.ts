@@ -23,6 +23,7 @@ import {
 	SessionStoreWriterImpl,
 } from "@codelia/storage";
 import { createRuntimeToolApproval } from "../src/permissions/tool-approval";
+import { ClientConnection } from "../src/rpc/connection";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { type RuntimeModelOverride, RuntimeState } from "../src/runtime-state";
 import { VolatileRunEventStoreFactory } from "../src/volatile-stores";
@@ -54,7 +55,6 @@ let temp: string;
 let store: SessionStateStoreImpl;
 let wire: Array<RpcNotification | RpcResponse>;
 let requestId: number;
-const originalWrite = process.stdout.write;
 
 beforeEach(async () => {
 	temp = await mkdtemp(join(tmpdir(), "codelia-goals-"));
@@ -63,14 +63,9 @@ beforeEach(async () => {
 	});
 	wire = [];
 	requestId = 0;
-	process.stdout.write = ((chunk: string | Uint8Array) => {
-		wire.push(JSON.parse(String(chunk)));
-		return true;
-	}) as typeof process.stdout.write;
 });
 
 afterEach(async () => {
-	process.stdout.write = originalWrite;
 	await rm(temp, { recursive: true, force: true });
 });
 
@@ -88,7 +83,15 @@ function runtime(
 	maxIterations?: number,
 	runEventStoreFactory: RunEventStoreFactory = new VolatileRunEventStoreFactory(),
 ) {
-	const state = new RuntimeState();
+	const state = new RuntimeState(
+		new ClientConnection({
+			write: (line, done) => {
+				wire.push(JSON.parse(line));
+				done();
+				return true;
+			},
+		}),
+	);
 	state.setUiCapabilities({ supports_goals: true });
 	const approval = createRuntimeToolApproval({
 		state,

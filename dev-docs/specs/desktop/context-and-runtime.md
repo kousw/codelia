@@ -10,7 +10,7 @@ This document defines the runtime-adjacent surfaces that the desktop UI must exp
 
 ## 2. Runtime connection model
 
-The desktop shell launches and owns a local `@codelia/runtime` child process and communicates over stdio NDJSON JSON-RPC.
+The desktop shell is planned to connect to one `@codelia/runtime` per open workspace checkout (local child process or remote SSH) via the shared [`crates/runtime-client`](../runtime-client.md) crate over NDJSON JSON-RPC.
 
 The UI must surface:
 
@@ -32,6 +32,7 @@ Requirements:
 - requests block the relevant run until answered
 - the request origin should remain visible in the transcript
 - cancellation/close behavior should map cleanly to runtime expectations
+- pending UI requests are connection-scoped and must reset on disconnect or generation switch (see [`runtime-client.md`](../runtime-client.md#5-integrating-with-gpui-planned-pattern))
 
 ## 4. Context surfaces
 

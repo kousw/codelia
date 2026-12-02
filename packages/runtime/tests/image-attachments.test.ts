@@ -16,6 +16,7 @@ import { createImageTools } from "../src/image-generation/tools";
 import { createRunHandlers } from "../src/rpc/run";
 import { normalizeRunInput } from "../src/rpc/run-input";
 import { createToolContext } from "../src/rpc/tool";
+import { withRpcConnection } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
 import {
 	referenceJpeg64,
@@ -323,18 +324,20 @@ test("run.start ingests pasted images before model history, run records and sess
 		return true;
 	}) as typeof process.stdout.write;
 	try {
-		await handlers.handleRunStart("paste", {
-			input: {
-				type: "parts",
-				parts: [
-					{
-						type: "image_url",
-						image_url: { url: `data:image/png;base64,${referencePng64}` },
-					},
-					{ type: "text", text: "describe" },
-				],
-			},
-		});
+		await withRpcConnection(state.connection, () =>
+			handlers.handleRunStart("paste", {
+				input: {
+					type: "parts",
+					parts: [
+						{
+							type: "image_url",
+							image_url: { url: `data:image/png;base64,${referencePng64}` },
+						},
+						{ type: "text", text: "describe" },
+					],
+				},
+			}),
+		);
 		const deadline = Date.now() + 4000;
 		while (state.activeRunId) {
 			if (Date.now() > deadline) throw Error("run did not settle");

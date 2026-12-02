@@ -7,17 +7,19 @@ use crate::app::frame::inline_viewport_height;
 use crate::app::runtime::host::RuntimeHost;
 use crate::app::runtime::launch::RuntimeLaunch;
 use crate::app::runtime::{send_initialize, RuntimeLaunchConfig};
-use crate::entry::launch_context::launch_context;
+use crate::entry::launch_context::parse_launch_context_from_args;
+use crate::entry::remote_connection::RemoteStartup;
 use crate::entry::run_loop::{run_tui_loop, RunLoopTerminal, WakeHub};
+use codelia_runtime_client::SshExecConfig;
 
 use crate::entry::bootstrap::{
     apply_resume_startup, build_initial_app, request_initial_model_list,
 };
 use crate::entry::cli::{
     debug_perf_enabled, debug_print_enabled, diagnostics_enabled, parse_basic_cli_mode,
-    parse_color_scheme_arg, parse_image_protocol_arg, parse_initial_message, parse_resume_mode,
-    parse_sandbox_mode_arg, parse_terminal_mode, print_basic_help, resolve_version_label,
-    BasicCliMode,
+    parse_color_scheme_arg, parse_image_protocol_arg, parse_initial_message, parse_remote_launch,
+    parse_resume_mode, parse_sandbox_mode_arg, parse_terminal_mode, print_basic_help,
+    resolve_version_label, BasicCliMode,
 };
 use crate::entry::terminal::{
     restore_inline_cursor, set_mouse_capture, setup_terminal, TerminalRestoreGuard,
@@ -36,6 +38,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         BasicCliMode::Run => {}
     }
+    let launch_context = parse_launch_context_from_args(std::env::args().skip(1))
+        .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
+    let remote = parse_remote_launch(&launch_context)
+        .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
     crate::entry::run_loop::install_shutdown_signal_handlers()?;
     let requested_terminal_mode = parse_terminal_mode()
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
@@ -57,36 +63,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
     let sandbox_mode = parse_sandbox_mode_arg()
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
-    let runtime_launch = launch_context()
+    let runtime_launch = launch_context
         .runtime
         .as_ref()
         .map(|runtime| RuntimeLaunchConfig {
             command: &runtime.command,
             args: &runtime.args,
         });
-    let launch = RuntimeLaunch::capture(
-        runtime_launch.as_ref(),
-        sandbox_mode
-            .as_ref()
-            .map(|(flag, mode)| (*flag, mode.as_str())),
-    )?;
-    let availability = launch.availability;
-    let startup_cwd = launch.startup_cwd.clone();
     let wake_hub = WakeHub::new();
-    let mut runtime = RuntimeHost::start(launch, wake_hub.runtime_notifier())?;
+    let mut app = build_initial_app(
+        debug_print,
+        debug_perf,
+        diagnostics,
+        pending_initial_message.as_deref(),
+    );
+    let mut runtime = if let Some(remote) = remote {
+        let mut config = SshExecConfig {
+            sandbox_mode: sandbox_mode.as_ref().map(|(_, mode)| mode.clone()),
+            ..SshExecConfig::default()
+        };
+        if let Some(command) = remote.command {
+            config.remote_command = command;
+        }
+        app.remote = Some(crate::app::RemoteConnection::new(remote.target));
+        // Local-relative paths in /image stay anchored on the client.
+        app.active_checkout_root = std::env::current_dir()?;
+        RuntimeHost::remote(config, wake_hub.runtime_notifier())
+    } else {
+        let launch = RuntimeLaunch::capture(
+            runtime_launch.as_ref(),
+            sandbox_mode
+                .as_ref()
+                .map(|(flag, mode)| (*flag, mode.as_str())),
+        )?;
+        app.worktree_open_availability = launch.availability;
+        app.active_checkout_root = launch.startup_cwd.clone();
+        RuntimeHost::start(launch, wake_hub.runtime_notifier())?
+    };
     let run_result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let (_, tx) = runtime.active_parts();
-        let initialize_id = tx.next_id();
-        send_initialize(tx, &initialize_id)?;
-
-        let mut app = build_initial_app(
-            debug_print,
-            debug_perf,
-            diagnostics,
-            pending_initial_message.as_deref(),
-        );
-        app.worktree_open_availability = availability;
-        app.active_checkout_root = startup_cwd;
+        let local_initialize_id = if app.remote.is_none() {
+            let (_, tx) = runtime.active_parts();
+            let id = tx.next_id();
+            send_initialize(tx, &id)?;
+            Some(id)
+        } else {
+            None
+        };
         if debug_print {
             app.push_line(
                 crate::app::state::LogKind::Status,
@@ -116,13 +138,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut terminal = setup_terminal(terminal_mode, inline_height)?;
         app.mouse_capture_enabled = terminal_mode.default_mouse_capture();
         set_mouse_capture(&mut terminal, app.mouse_capture_enabled);
-        request_initial_model_list(&mut app, tx);
-        apply_resume_startup(&mut app, tx, resume_mode, initialize_id);
+        let remote_startup = if let Some(initialize_id) = local_initialize_id {
+            let (_, tx) = runtime.active_parts();
+            request_initial_model_list(&mut app, tx);
+            apply_resume_startup(&mut app, tx, resume_mode, initialize_id);
+            None
+        } else {
+            let mut startup = RemoteStartup::new(resume_mode);
+            startup.connect(&mut app, &mut runtime, std::time::Instant::now());
+            Some(startup)
+        };
 
         let loop_result = run_tui_loop(
             &mut app,
             RunLoopTerminal::new(&mut terminal, terminal_mode),
             &mut runtime,
+            remote_startup,
             &mut pending_initial_message,
             wake_hub,
             &mut restore_guard,

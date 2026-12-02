@@ -75,7 +75,7 @@ pub(crate) fn update(app: &mut AppState, msg: Msg<'_>, tx: &mut dyn RuntimeTx) -
             startup_pending,
             pending_initial_message,
         } => {
-            if app.worktree_open.input_locked() {
+            if app.worktree_open.input_locked() || !app.runtime_ready() {
                 return result;
             }
             input::maybe_request_skills_catalog(app, tx);
@@ -86,7 +86,9 @@ pub(crate) fn update(app: &mut AppState, msg: Msg<'_>, tx: &mut dyn RuntimeTx) -
             let mut started = false;
             if runtime::can_auto_start_initial_message(app) {
                 if let Some(message) = pending_initial_message.take() {
-                    if crate::app::handlers::command::start_prompt_run(app, tx, &message) {
+                    if crate::app::handlers::command::start_prompt_run(app, tx, &message)
+                        && app.remote.is_none()
+                    {
                         app.clear_composer();
                     }
                     started = true;
@@ -100,7 +102,8 @@ pub(crate) fn update(app: &mut AppState, msg: Msg<'_>, tx: &mut dyn RuntimeTx) -
             now,
             startup_pending,
         } => {
-            let mut redraw = !startup_pending
+            let mut redraw = app.runtime_ready()
+                && !startup_pending
                 && !app.worktree_open.input_locked()
                 && crate::app::goal::tick(app, tx, now);
             redraw |= app.update_spinner(now);
@@ -158,6 +161,16 @@ fn apply_terminal(
     tx: &mut dyn RuntimeTx,
     result: &mut UpdateResult,
 ) -> bool {
+    if app.remote.is_some()
+        && matches!(&input.event, Event::Key(key)
+            if key.code == KeyCode::F(5)
+                && key.modifiers.is_empty()
+                && key.kind == KeyEventKind::Press)
+    {
+        app.request_reconnect();
+        result.skip_post_input_tick = true;
+        return true;
+    }
     if app.worktree_open.input_locked() && !matches!(input.event, Event::Resize(_, _)) {
         result.skip_post_input_tick = true;
         if let Event::Key(key) = input.event {

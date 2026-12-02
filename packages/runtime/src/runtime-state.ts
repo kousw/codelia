@@ -40,7 +40,11 @@ import type {
 
 export type ApprovalScope = "session" | "workspace";
 
-import { defaultSandboxMode } from "./sandbox/mode";
+import { ClientConnection, createStdioTransport } from "./rpc/connection";
+import {
+	configuredRuntimeSandboxMode,
+	defaultSandboxMode,
+} from "./sandbox/mode";
 import type { SkillsResolver } from "./skills";
 import { RuntimeTelemetryStore } from "./telemetry";
 
@@ -69,6 +73,9 @@ type ReadApprovalHistory = (
 ) => Promise<ConversationApprovalContext | null>;
 
 export class RuntimeState {
+	constructor(
+		readonly connection = new ClientConnection(createStdioTransport()),
+	) {}
 	attachments?: AttachmentTransferService;
 	canReadAttachment?: (attachmentId: string) => boolean;
 	subagentMessages?: (
@@ -216,22 +223,23 @@ export class RuntimeState {
 	private readonly acceptedSteerIds = new Map<string, Map<string, string>>();
 	private readonly pendingSteersByRun = new Map<string, PendingRunSteer[]>();
 	private readonly steerClosedRuns = new Set<string>();
-	private uiRequestCounter = 0;
-	private readonly pendingUiRequests = new Map<
-		string,
-		{
-			resolve: (value: unknown) => void;
-			reject: (error: Error) => void;
-			timeout?: NodeJS.Timeout;
-		}
-	>();
 	activeRunId: string | null = null;
 	activeRunSignal?: AbortSignal;
 	cancelRequested = false;
 	lastUiContext: UiContextUpdateParams | null = null;
 	lastContextLeftPercent: number | null = null;
-	lastClientInfo: { name: string; version: string } | null = null;
-	uiCapabilities: UiCapabilities | null = null;
+	get lastClientInfo() {
+		return this.connection.lastClientInfo;
+	}
+	set lastClientInfo(value: ClientConnection["lastClientInfo"]) {
+		this.connection.lastClientInfo = value;
+	}
+	get uiCapabilities(): UiCapabilities | null {
+		return this.connection.uiCapabilities;
+	}
+	get canOpenLocalBrowser(): boolean | undefined {
+		return this.connection.canOpenLocalBrowser;
+	}
 	systemPrompt: string | null = null;
 	executionEnvironmentContext: string | null = null;
 	executionEnvironmentDebugLogged = false;
@@ -321,8 +329,9 @@ export class RuntimeState {
 
 	setRuntimeEnvironment(options: RuntimeOptions): void {
 		this.effectiveEnvironment = resolveRuntimeEnvironment(options);
-		const value = this.effectiveEnvironment.workspace.sandboxMode;
-		this.sandboxMode = value ? { value, source: "sdk" } : defaultSandboxMode;
+		this.sandboxMode =
+			configuredRuntimeSandboxMode(this.effectiveEnvironment) ??
+			defaultSandboxMode;
 	}
 
 	nextRunId(): string {
@@ -514,50 +523,15 @@ export class RuntimeState {
 		this.receiptOwner.abort();
 		this.receiptOwner = new AbortController();
 		this.approvalConnectionGeneration++;
-		this.uiCapabilities = capabilities ?? null;
+		this.connection.uiCapabilities = capabilities ?? null;
 	}
 
 	nextUiRequestId(): string {
-		this.uiRequestCounter += 1;
-		return `ui_${this.uiRequestCounter}`;
-	}
-
-	waitForUiResponse<T>(
-		id: string,
-		timeoutMs?: number,
-		onTimeout?: () => void,
-	): Promise<T> {
-		return new Promise((resolve, reject) => {
-			const resolveUnknown = (value: unknown) => resolve(value as T);
-			const timeout = timeoutMs
-				? setTimeout(() => {
-						try {
-							onTimeout?.();
-						} finally {
-							this.pendingUiRequests.delete(id);
-							reject(new Error("ui request timed out"));
-						}
-					}, timeoutMs)
-				: undefined;
-			this.pendingUiRequests.set(id, {
-				resolve: resolveUnknown,
-				reject,
-				timeout,
-			});
-		});
+		return this.connection.nextUiRequestId();
 	}
 
 	resolveUiResponse(message: RpcResponse): boolean {
-		const pending = this.pendingUiRequests.get(message.id);
-		if (!pending) return false;
-		if (pending.timeout) clearTimeout(pending.timeout);
-		this.pendingUiRequests.delete(message.id);
-		if (message.error) {
-			pending.reject(new Error(message.error.message));
-		} else {
-			pending.resolve(message.result);
-		}
-		return true;
+		return this.connection.resolveUiResponse(message);
 	}
 
 	updateContextLeftPercent(value: number | null): boolean {

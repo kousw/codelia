@@ -23,6 +23,7 @@ import {
 } from "../src/environment";
 import { createCodexApprovalReviewer } from "../src/permissions/codex-reviewer";
 import { runtimeApprovalDispatcher } from "../src/permissions/runtime-approval";
+import { ClientConnection } from "../src/rpc/connection";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { sendAgentEvent } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
@@ -171,6 +172,77 @@ const createInstantAgent = (): Agent => {
 };
 
 describe("runtime environment contract", () => {
+	test("a sandbox mode specified directly by an SDK host has SDK provenance", async () => {
+		const reply = Promise.withResolvers<RpcResponse>();
+		const connection = new ClientConnection({
+			write: (line, done) => {
+				reply.resolve(JSON.parse(line));
+				done();
+				return true;
+			},
+		});
+		const state = new RuntimeState(connection);
+		state.setRuntimeEnvironment({
+			environment: { preset: "embedded-no-local-tools" },
+			adapters: createHostAdapters(),
+			sandboxMode: "readonly",
+		});
+		const handlers = createRuntimeHandlers({
+			state,
+			getAgent: async () => createInstantAgent(),
+			log: () => {},
+		});
+		handlers.processMessage({
+			jsonrpc: "2.0",
+			id: "mode",
+			method: "sandbox.get",
+		});
+		expect(await reply.promise).toMatchObject({
+			result: {
+				effective: { value: "readonly", source: "sdk" },
+				project: { writable: false, reason: "sdk_managed" },
+			},
+		});
+	});
+
+	test("initialize restricts browser opening before awaiting the host config", async () => {
+		const received = Promise.withResolvers<RpcResponse>();
+		const connection = new ClientConnection({
+			write: (line, done) => {
+				received.resolve(JSON.parse(line));
+				done();
+				return true;
+			},
+		});
+		const state = new RuntimeState(connection);
+		state.setRuntimeEnvironment({
+			environment: { preset: "embedded-no-local-tools" },
+			adapters: createHostAdapters(),
+		});
+		const { processMessage } = createRuntimeHandlers({
+			state,
+			getAgent: async () => ({}) as Agent,
+			log: () => {},
+		});
+		processMessage({
+			jsonrpc: "2.0",
+			id: "initialize",
+			method: "initialize",
+			params: {
+				client: { name: "fixture", version: "1" },
+				ui_capabilities: { can_open_local_browser: false },
+			},
+		});
+		expect(state.canOpenLocalBrowser).toBe(false);
+		expect(state.approvalConnectionGeneration).toBe(0);
+		expect(await received.promise).toMatchObject({
+			id: "initialize",
+			result: {},
+		});
+		expect(connection.lastClientInfo?.name).toBe("fixture");
+		expect(state.approvalConnectionGeneration).toBe(1);
+	});
+
 	test("an explicit embedded attachment adapter enables bounded upload RPC and a model-only reader", async () => {
 		const state = new RuntimeState();
 		const adapters = createHostAdapters();

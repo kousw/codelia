@@ -287,7 +287,10 @@ export const createRunHandlers = ({
 	handleRunCancel: (id: string, params: RunCancelParams) => void;
 	handleSessionOpen: (id: string, params: SessionOpenParams) => Promise<void>;
 	afterSessionOpen: <T>(task: () => Promise<T>) => Promise<T>;
+	cancelActiveRun: () => Promise<void>;
 } => {
+	let runAdmissionClosed = false;
+	let runCompletion = Promise.resolve();
 	let activeRunAbort: {
 		runId: string;
 		controller: AbortController;
@@ -414,7 +417,17 @@ export const createRunHandlers = ({
 		let admittedRunId: string | null = null;
 		let responseSent = false;
 		let admittedGoal: GoalRun | undefined;
+		const rejectIfShuttingDown = (): boolean => {
+			if (!runAdmissionClosed) return false;
+			sendError(id, {
+				code: RPC_ERROR_CODE.USER_CANCELLED,
+				message: "runtime is shutting down",
+			});
+			return true;
+		};
+		if (rejectIfShuttingDown()) return Promise.resolve();
 		const run = async (): Promise<void> => {
+			if (rejectIfShuttingDown()) return;
 			let offer: GoalOffer | undefined;
 			if (continuation !== undefined && goals) {
 				try {
@@ -454,6 +467,7 @@ export const createRunHandlers = ({
 					return;
 				}
 			}
+			if (rejectIfShuttingDown()) return;
 
 			if (state.activeRunId) {
 				sendError(id, {
@@ -547,6 +561,10 @@ export const createRunHandlers = ({
 							: RPC_ERROR_CODE.RUNTIME_INTERNAL,
 					message: error instanceof Error ? error.message : String(error),
 				});
+				return;
+			}
+			if (rejectIfShuttingDown()) {
+				restorePreviousModel();
 				return;
 			}
 			const runId = state.nextRunId();
@@ -688,6 +706,11 @@ export const createRunHandlers = ({
 							state.runtimeWorkingDir,
 						)
 					: undefined;
+			if (rejectIfShuttingDown()) {
+				if (goals && admittedGoal)
+					await goals.finish(admittedGoal, "cancelled", true);
+				return;
+			}
 			state.beginRun(
 				runId,
 				params.ui_context ?? state.lastUiContext,
@@ -872,6 +895,13 @@ export const createRunHandlers = ({
 			} catch (error) {
 				log(`session header model config error: ${error}`);
 			}
+			if (rejectIfShuttingDown()) {
+				if (goals && admittedGoal)
+					await goals.finish(admittedGoal, "cancelled", true);
+				activeRunAbort = null;
+				state.finishRun(runId);
+				return;
+			}
 			appendSession({
 				type: "header",
 				schema_version: 1,
@@ -959,7 +989,7 @@ export const createRunHandlers = ({
 			log(`run.start ${runId}`);
 			emitRunStatus(runId, "running");
 
-			void (async () => {
+			runCompletion = (async () => {
 				let finalResponse: string | undefined;
 				let outcome: "completed" | "cancelled" | "error" = "error";
 				let sessionSaveChain = Promise.resolve(true);
@@ -1061,6 +1091,7 @@ export const createRunHandlers = ({
 					void queueSessionSave("debounced");
 				};
 				try {
+					runAbortController.signal.throwIfAborted();
 					logRunDebug(
 						log,
 						runId,
@@ -1346,7 +1377,11 @@ export const createRunHandlers = ({
 					state.finishRun(runId);
 					if (goal) goals?.ready(goal, runId);
 				}
-			})();
+			})().catch(() => {
+				log("run completion cleanup failed");
+				if (activeRunAbort?.runId === runId) activeRunAbort = null;
+				state.finishRun(runId);
+			});
 		};
 		// Admission shares the state lock with idle-only management writes.
 		return serializeAdmission(async () => {
@@ -1513,6 +1548,14 @@ export const createRunHandlers = ({
 		return true;
 	};
 
+	const cancelActiveRun = async (): Promise<void> => {
+		runAdmissionClosed = true;
+		if (activeRunAbort)
+			interruptRun(activeRunAbort.runId, "runtime disconnected");
+		await runStartQueue;
+		await runCompletion;
+	};
+
 	const handleGoal = (
 		id: string,
 		method: GoalMethod | "goal.continue",
@@ -1659,5 +1702,6 @@ export const createRunHandlers = ({
 		handleRunCancel,
 		handleSessionOpen,
 		afterSessionOpen,
+		cancelActiveRun,
 	};
 };

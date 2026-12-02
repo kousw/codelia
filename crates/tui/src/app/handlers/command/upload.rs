@@ -103,7 +103,13 @@ fn request(
         }
     };
     if let Err(error) = sent {
-        pause(app, pending.seq(), &error.to_string());
+        if app.remote.is_some() {
+            // The SSH host retires the writer on send failure. This prompt is
+            // still unsent, so the next generation can upload its files again.
+            app.push_error_report("attachment upload send error", error.to_string());
+        } else {
+            pause(app, pending.seq(), &error.to_string());
+        }
     } else {
         app.rpc_pending.set_upload(pending);
     }
@@ -481,6 +487,100 @@ mod tests {
             dispatch_attempts: 0,
         });
         app
+    }
+
+    #[test]
+    fn partial_upload_restarts_all_files_after_ssh_disconnect() {
+        use codelia_runtime_client::{ConnectionState, RemoteTarget};
+
+        let mut app = queued_file();
+        let mut remote = crate::app::RemoteConnection::new(RemoteTarget::parse("fixture").unwrap());
+        remote.state = ConnectionState::Connected { generation: 0 };
+        app.remote = Some(remote);
+        let file = StagedAttachment::from_bytes("b.txt".into(), b"world".to_vec(), "file").unwrap();
+        app.runtime_info
+            .attachment_upload_limits
+            .as_mut()
+            .unwrap()
+            .max_attachments = 2;
+        let item = app.pending_prompt_queue.front_mut().unwrap();
+        item.files.insert_item(1, "second".into(), file);
+        item.attachment_count = 2;
+        item.input_payload["parts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"staged_attachment","local_id":"second"}));
+
+        let mut tx = MockRuntimeTx::default();
+        let mut upload_file = |app: &mut AppState, filename: &str, attachment: &str| {
+            assert_eq!(drive(app, &mut tx), Some(true));
+            assert_eq!(tx.sent.last().unwrap()["params"]["display_name"], filename);
+            for (method, result) in [
+                (
+                    "attachment.upload.begin",
+                    json!({"upload_id":"upload","offset":0}),
+                ),
+                ("attachment.upload.chunk", json!({"offset":5})),
+                (
+                    "attachment.upload.finish",
+                    json!({"attachment_id":attachment}),
+                ),
+            ] {
+                let request = tx.sent.last().unwrap();
+                assert_eq!(request["method"], method);
+                let pending = app.rpc_pending.take_upload().unwrap();
+                let response = RpcResponse {
+                    id: request["id"].as_str().unwrap().into(),
+                    result: Some(result),
+                    error: None,
+                };
+                handle_response(app, pending, &response, &mut tx);
+            }
+        };
+
+        upload_file(&mut app, "a.txt", "old-reference");
+        let mut old_tx = MockRuntimeTx::default();
+        assert_eq!(drive(&mut app, &mut old_tx), Some(true));
+        assert_eq!(old_tx.sent[0]["params"]["display_name"], "b.txt");
+        app.remote_disconnected("EOF".into());
+
+        assert!(app.rpc_pending.upload().is_none());
+        let item = &app.pending_prompt_queue[0];
+        assert_eq!(item.dispatch_attempts, 0);
+        assert_eq!(item.input_payload["parts"][0]["type"], "staged_attachment");
+        app.remote.as_mut().unwrap().state = ConnectionState::Connected { generation: 1 };
+
+        upload_file(&mut app, "a.txt", "new-first");
+        upload_file(&mut app, "b.txt", "new-second");
+        assert!(prompt::try_dispatch_queued_prompt(&mut app, &mut tx));
+        let rpc = tx.sent.last().unwrap();
+        assert_eq!(rpc["method"], "run.start");
+        assert_eq!(
+            rpc["params"]["input"]["parts"],
+            json!([
+                {"type":"attachment_ref","attachment_id":"new-first"},
+                {"type":"attachment_ref","attachment_id":"new-second"}
+            ])
+        );
+    }
+
+    #[test]
+    fn ssh_disconnect_keeps_an_unacknowledged_submission_paused() {
+        use codelia_runtime_client::RemoteTarget;
+
+        let mut app = queued_file();
+        app.remote = Some(crate::app::RemoteConnection::new(
+            RemoteTarget::parse("fixture").unwrap(),
+        ));
+        let mut submission = app.pending_prompt_queue.pop_front().unwrap();
+        submission.input_payload["parts"][0] =
+            json!({"type":"attachment_ref","attachment_id":"old"});
+        app.dispatching_prompt = Some(submission);
+        app.remote_disconnected("EOF".into());
+
+        let item = &app.pending_prompt_queue[0];
+        assert_eq!(item.dispatch_attempts, PROMPT_DISPATCH_MAX_ATTEMPTS);
+        assert_eq!(item.input_payload["parts"][0]["type"], "staged_attachment");
     }
 
     #[test]

@@ -38,7 +38,7 @@ type OAuthSession = {
 	authUrl: string;
 	waitForTokens: () => Promise<OpenAiTokenResponse>;
 	completeFromInput: (input: string) => Promise<OpenAiTokenResponse>;
-	stop: () => void;
+	stop: (closeConnections?: boolean) => void;
 	redirectUri: string;
 };
 
@@ -174,6 +174,7 @@ export const exchangeCodeForTokens = async (
 	code: string,
 	redirectUri: string,
 	pkce: OAuthPkce,
+	signal?: AbortSignal,
 ): Promise<OpenAiTokenResponse> => {
 	return requestToken(
 		{
@@ -184,6 +185,7 @@ export const exchangeCodeForTokens = async (
 			code_verifier: pkce.verifier,
 		},
 		"exchange",
+		signal,
 	);
 };
 
@@ -262,15 +264,16 @@ export const extractAccountId = (
 };
 
 export const createOAuthSession = async (
-	options: { callbackMode?: OAuthCallbackMode } = {},
+	options: { callbackMode?: OAuthCallbackMode; signal?: AbortSignal } = {},
 ): Promise<OAuthSession> => {
 	const pkce = await generatePkce();
+	options.signal?.throwIfAborted();
 	const state = generateState();
 	const port = oauthPort();
 	const redirectUri = `http://localhost:${port}/auth/callback`;
 	const authUrl = buildAuthorizeUrl(redirectUri, pkce, state);
 	const completeFromCode = (code: string) =>
-		exchangeCodeForTokens(code, redirectUri, pkce);
+		exchangeCodeForTokens(code, redirectUri, pkce, options.signal);
 	let completion: Promise<OpenAiTokenResponse> | null = null;
 	const completeFromCodeOnce = (code: string): Promise<OpenAiTokenResponse> => {
 		completion ??= completeFromCode(code);

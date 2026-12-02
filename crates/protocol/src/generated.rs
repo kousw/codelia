@@ -5536,6 +5536,8 @@ pub struct RuntimePerfSnapshot {
     pub max_concurrent_subagents: i64,
     #[serde(deserialize_with = "deserialize_int")]
     pub backpressure_events: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub dropped_delta_events: Option<i64>,
     pub memory: RuntimeMemoryUsage,
 }
 impl_object_serde!(RuntimePerfSnapshot);
@@ -7601,6 +7603,8 @@ pub struct UiCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_confirm: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub can_open_local_browser: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_prompt: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_pick: Option<bool>,
@@ -8277,6 +8281,8 @@ impl From<WorktreeErrorDataReason> for String {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct WorktreeListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub workspace_only: Option<bool>,
 }
 impl_object_serde!(WorktreeListParams);
 

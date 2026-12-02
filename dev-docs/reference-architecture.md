@@ -70,11 +70,15 @@ Agent loop (repeat)
   - Product entrypoint that launches TUI/runtime paths (no core/tool implementation).
 - `crates/protocol`
   - Shared Rust wire types generated from `@codelia/protocol` and JSON-RPC envelope helpers.
+- `crates/runtime-client`
+  - Shared NDJSON client for stdio commands, typed RPC sends, connection
+    generations, candidate promotion, and child reaping.
 - `crates/tui`
   - Rust TUI client that drives the runtime. It follows a pragmatic TEA loop
     (`Msg` -> `update` -> `AppState`, with `RuntimeTx` sends and `Effect`
     side effects; see [tui-tea-architecture.md](specs/tui-tea-architecture.md))
-    and sends and decodes protocol messages only through `crates/protocol`.
+    and uses `crates/runtime-client` for transport and process ownership.
+    Checkout verification and UI message handling stay in the TUI.
 
 ---
 
@@ -109,6 +113,7 @@ graph TD
   cli["@codelia/cli"]
   modelmeta["@codelia/model-metadata"]
   tui["crates/tui"]
+  runtime_client["crates/runtime-client"]
   rust_protocol["crates/protocol"]
   codegen["tools/protocol-codegen"]
 
@@ -136,6 +141,8 @@ graph TD
   runtime --> storage
   modelmeta --> core
   modelmeta --> storage
+  tui --> runtime_client
+  runtime_client --> rust_protocol
   tui --> rust_protocol
   tui -.-> runtime
   codegen --> protocol

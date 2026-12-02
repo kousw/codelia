@@ -11,6 +11,8 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub(crate) use remote::RemoteConnection;
+
 pub(crate) use pending_rpcs::{PendingRpc, PendingRpcSlot, PendingRpcs};
 
 pub(crate) const PROMPT_DISPATCH_RETRY_BACKOFF: Duration = Duration::from_millis(200);
@@ -213,6 +215,7 @@ pub struct RuntimeInfoState {
     pub supports_session_lifecycle: bool,
     pub supports_session_list_repository: bool,
     pub supports_worktree_management: bool,
+    pub supports_sandbox_mode_management: bool,
     pub active_run_id: Option<String>,
     pub session_id: Option<String>,
     pub current_provider: Option<String>,
@@ -271,6 +274,7 @@ pub struct AppState {
     pub last_log_viewport_height: usize,
     pub render_state: RenderState,
     pub run_status: Option<String>,
+    pub(crate) remote: Option<RemoteConnection>,
     pub context_left_percent: Option<u8>,
     pub mouse_capture_enabled: bool,
     pub text_selection: TextSelectionPhase,
@@ -331,6 +335,19 @@ pub struct AppState {
     pub bang_input_mode: bool,
 }
 
+pub(crate) fn insert_pending_prompt_ordered(
+    queue: &mut VecDeque<PendingPromptRun>,
+    item: PendingPromptRun,
+) {
+    let pos = queue
+        .iter()
+        .position(|existing| {
+            existing.dispatch_attempts < PROMPT_DISPATCH_MAX_ATTEMPTS && existing.seq > item.seq
+        })
+        .unwrap_or(queue.len());
+    queue.insert(pos, item);
+}
+
 fn new_composer_nonce() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -362,6 +379,7 @@ impl Default for AppState {
             last_log_viewport_height: 0,
             render_state: RenderState::default(),
             run_status: None,
+            remote: None,
             context_left_percent: None,
             mouse_capture_enabled: false,
             text_selection: TextSelectionPhase::default(),
@@ -427,6 +445,7 @@ impl Default for AppState {
 mod clipboard_import;
 mod methods;
 mod pending_rpcs;
+mod remote;
 mod streaming;
 mod worktree;
 

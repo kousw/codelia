@@ -1,4 +1,4 @@
-use super::client::wait_for_runtime_exit;
+use super::stream::wait_for_runtime_exit;
 use std::io;
 use std::process::Child;
 use std::sync::{Arc, Mutex};
@@ -9,14 +9,14 @@ const GRACE: Duration = Duration::from_secs(5);
 const EXIT_JOIN_GRACE: Duration = Duration::from_secs(2);
 const POLL_SLICE: Duration = Duration::from_millis(20);
 
-pub(super) struct ReaperHandle {
+pub struct ReaperHandle {
     child: Arc<Mutex<Child>>,
     worker: JoinHandle<io::Result<()>>,
 }
 
 impl ReaperHandle {
     // The connection owner closes stdin before handing the child over.
-    pub(super) fn start(child: Child) -> io::Result<Self> {
+    pub fn start(child: Child) -> io::Result<Self> {
         let child = Arc::new(Mutex::new(child));
         let shared = Arc::clone(&child);
         let worker = thread::Builder::new()

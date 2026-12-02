@@ -23,6 +23,7 @@ import {
 	SessionStateStoreImpl,
 } from "@codelia/storage";
 import { createAgentFactory } from "../src/agent-factory";
+import { ClientConnection } from "../src/rpc/connection";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { RuntimeState } from "../src/runtime-state";
 import { integrationTest } from "./test-helpers";
@@ -173,41 +174,17 @@ const readJsonl = async (filePath: string): Promise<SessionRecord[]> => {
 		.map((line) => JSON.parse(line) as SessionRecord);
 };
 
-const createStdoutCapture = () => {
-	const originalWrite = process.stdout.write.bind(process.stdout);
-	let buffer = "";
+const createRpcCapture = () => {
 	const messages: RpcMessage[] = [];
-
-	const write = (chunk: string | Uint8Array): boolean => {
-		const text =
-			typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-		buffer += text;
-		let idx = buffer.indexOf("\n");
-		while (idx >= 0) {
-			const line = buffer.slice(0, idx).trim();
-			buffer = buffer.slice(idx + 1);
-			if (line) {
-				try {
-					const parsed = JSON.parse(line) as unknown;
-					if (isRpcMessage(parsed)) {
-						messages.push(parsed);
-					}
-				} catch {
-					// ignore non-JSON output
-				}
-			}
-			idx = buffer.indexOf("\n");
-		}
-		return true;
-	};
-
 	return {
-		start() {
-			process.stdout.write = write;
-		},
-		stop() {
-			process.stdout.write = originalWrite;
-		},
+		createConnection: () =>
+			new ClientConnection({
+				write: (line, done) => {
+					messages.push(JSON.parse(line));
+					done();
+					return true;
+				},
+			}),
 		async waitForResponse(id: string): Promise<RpcResponse> {
 			let result: RpcResponse | undefined;
 			await waitFor(() => {
@@ -304,15 +281,14 @@ const runRestoreScenario = async (
 ) => {
 	const { paths, cleanup } = await withTempStorageEnv(provider, modelName);
 	const sessionStateStore = new SessionStateStoreImpl({ paths });
-	const state = new RuntimeState();
+	const capture = createRpcCapture();
+	const state = new RuntimeState(capture.createConnection());
 	const getAgent = createAgentFactory(state);
 	const handlers = createRuntimeHandlers({
 		state,
 		getAgent,
 		log: () => {},
 	});
-	const capture = createStdoutCapture();
-	capture.start();
 
 	try {
 		const sessionId = crypto.randomUUID();
@@ -347,7 +323,7 @@ const runRestoreScenario = async (
 		});
 		expect(hasUserMessage(firstState.messages, firstPrompt)).toBe(true);
 
-		const state2 = new RuntimeState();
+		const state2 = new RuntimeState(capture.createConnection());
 		const getAgent2 = createAgentFactory(state2);
 		const handlers2 = createRuntimeHandlers({
 			state: state2,
@@ -442,7 +418,6 @@ const runRestoreScenario = async (
 		expect(historyResult?.events_sent).toBeGreaterThan(0);
 		expect(historyResult?.truncated).toBe(true);
 	} finally {
-		capture.stop();
 		await cleanup();
 	}
 };

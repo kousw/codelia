@@ -65,6 +65,9 @@ pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
 
 pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
     let mut segments = Vec::new();
+    if let Some(remote) = &app.remote {
+        segments.push(remote.status_label());
+    }
     if app.worktree_open.input_locked() {
         segments.push("Opening checkout…".to_owned());
     }
@@ -73,7 +76,12 @@ pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
         .as_ref()
         .filter(|checkout| checkout.visible)
     {
-        segments.push(checkout.label().replace(char::is_control, " "));
+        let label = checkout.label();
+        segments.push(if app.remote.is_some() {
+            codelia_runtime_client::sanitize_remote_display(&label)
+        } else {
+            label.replace(char::is_control, " ")
+        });
     }
     if let Some(notice) = app.selection_notice.as_ref() {
         segments.push(notice.clone());

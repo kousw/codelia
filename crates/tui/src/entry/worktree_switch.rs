@@ -4,6 +4,7 @@ use crate::app::runtime::RpcResponse;
 use crate::app::state::{worktree::WorktreeOpenState, LogKind};
 use crate::app::AppState;
 use crate::entry::bootstrap::request_initial_model_list;
+use codelia_runtime_client::{sanitize_remote_display, ConnectionState, RuntimeTarget};
 
 pub(super) fn poll(
     app: &mut AppState,
@@ -25,7 +26,11 @@ pub(super) fn poll(
             unreachable!();
         };
         let begin = || {
-            let target = WorktreeOpenTarget::from_entry(&entry, primary_root.as_deref())?;
+            let target = WorktreeOpenTarget::from_entry(
+                &entry,
+                primary_root.as_deref(),
+                app.remote.is_some(),
+            )?;
             runtime.begin(target)
         };
         match source_block.map_or_else(begin, Err) {
@@ -53,23 +58,43 @@ pub(super) fn build_promoted_app(
     promotion: &RuntimePromotion,
 ) -> AppState {
     let previous_root = previous.current_checkout.as_ref().map_or_else(
-        || promotion.previous_cwd.to_string_lossy().into_owned(),
+        || match &promotion.previous {
+            RuntimeTarget::Local { cwd } => cwd.to_string_lossy().into_owned(),
+            RuntimeTarget::Ssh(remote) => remote.cwd.clone(),
+        },
         |checkout| checkout.root.clone(),
     );
     let mut next = previous.fresh_for_worktree();
-    next.active_checkout_root = promotion.current_cwd.clone();
+    match &promotion.current {
+        RuntimeTarget::Local { cwd } => next.active_checkout_root = cwd.clone(),
+        RuntimeTarget::Ssh(target) => {
+            let mut remote = crate::app::RemoteConnection::new(target.clone());
+            remote.state = ConnectionState::Connected {
+                generation: promotion.generation,
+            };
+            remote.workspace_root = Some(promotion.worktrees.current_workspace_root.clone());
+            next.remote = Some(remote);
+        }
+    }
     next.update_checkout(&promotion.worktrees, Some(&promotion.target.branch));
     let label = next
         .current_checkout
         .as_ref()
         .expect("verified checkout")
         .label();
+    let display_checkout = |label: &str| {
+        if next.remote.is_some() {
+            sanitize_remote_display(label)
+        } else {
+            label.replace(char::is_control, " ")
+        }
+    };
     next.push_line(
         LogKind::Status,
         format!(
             "── Opened {} · previous session remains in {} · /worktree to return ──",
-            label.replace(char::is_control, " "),
-            previous_root.replace(char::is_control, " ")
+            display_checkout(&label),
+            display_checkout(&previous_root)
         ),
     );
     if promotion.target.active {
@@ -81,7 +106,9 @@ pub(super) fn build_promoted_app(
     let preview_policy = next.image_preview.policy.clone();
     apply_initialize_result(&mut next, &promotion.initialize);
     next.image_preview.policy = preview_policy;
-    request_initial_model_list(&mut next, runtime.active_parts().1);
+    let (_, tx) = runtime.active_parts();
+    crate::app::handlers::runtime_response::sandbox::request_remote_sandbox(&mut next, tx);
+    request_initial_model_list(&mut next, tx);
     next
 }
 

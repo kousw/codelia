@@ -25,7 +25,7 @@ export type OAuthCallbackServerOptions<TResult> = {
 
 export type OAuthCallbackServerSession<TResult> = {
 	waitForResult: () => Promise<TResult>;
-	stop: () => void;
+	stop: (closeConnections?: boolean) => void;
 };
 
 export const generatePkce = async (): Promise<OAuthPkce> => {
@@ -63,7 +63,9 @@ const hasSshSession = (env: NodeJS.ProcessEnv): boolean =>
 export const resolveOAuthBrowserMode = (
 	configuredMode?: OAuthBrowserMode,
 	env: NodeJS.ProcessEnv = process.env,
+	canOpenLocalBrowser?: boolean,
 ): OAuthBrowserMode => {
+	if (canOpenLocalBrowser === false) return "manual";
 	const configured = readBrowserMode(configuredMode);
 	if (configured) {
 		return configured;
@@ -74,7 +76,9 @@ export const resolveOAuthBrowserMode = (
 export const shouldAutoOpenOAuthBrowser = (
 	configuredMode?: OAuthBrowserMode,
 	env: NodeJS.ProcessEnv = process.env,
-): boolean => resolveOAuthBrowserMode(configuredMode, env) === "auto";
+	canOpenLocalBrowser?: boolean,
+): boolean =>
+	resolveOAuthBrowserMode(configuredMode, env, canOpenLocalBrowser) === "auto";
 
 const parseCallbackParams = (input: string): URLSearchParams => {
 	const trimmed = input.trim();
@@ -255,10 +259,11 @@ export const startOAuthCallbackServer = <TResult>(
 
 	return {
 		waitForResult,
-		stop: () => {
+		stop: (closeConnections = false) => {
 			clearWaitTimeout();
 			finishReject(new Error(options.cancelMessage ?? "oauth cancelled"));
 			server.close();
+			if (closeConnections) server.closeAllConnections();
 		},
 	};
 };

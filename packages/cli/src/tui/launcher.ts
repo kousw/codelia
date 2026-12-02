@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fsSync from "node:fs";
 import { createRequire } from "node:module";
 import { constants } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { ensureStorageDirs, resolveStoragePaths } from "@codelia/storage";
-import { TUI_VALUE_FLAGS } from "../basic-options";
 import {
 	resolveCliPackageRoot,
 	resolveLoadedCliPackageRoot,
@@ -14,8 +14,27 @@ import {
 	NOOP_LAUNCH_UPDATE_SESSION,
 } from "../update/launch";
 import { UPDATE_REEXEC_ENV } from "../update/launcher-entry";
-import { CLI_BUILD, CLI_VERSION } from "../version";
-import type { StartupConfirmationId } from "./startup-confirmations";
+import {
+	assertNoSshInPrefixArgs,
+	buildTuiArgs,
+	buildTuiLaunchContext as buildLaunchContextWithResolver,
+	insertLauncherArgs,
+	type RuntimeLaunch,
+	resolveBundledRuntimeLaunch as resolveBundledRuntimeLaunchWithResolver,
+	splitArgs,
+	splitTuiCommandArgs,
+	TUI_LAUNCH_CONTEXT_FLAG,
+	type TuiLaunchContext,
+} from "./launch-args";
+import type { RemoteLaunch } from "./remote-options";
+
+export {
+	buildTuiArgs,
+	type RuntimeLaunch,
+	splitTuiCommandArgs,
+	TUI_LAUNCH_CONTEXT_FLAG,
+	type TuiLaunchContext,
+};
 
 const resolveTuiBinaryName = (platform: NodeJS.Platform): string =>
 	platform === "win32" ? "codelia-tui.exe" : "codelia-tui";
@@ -32,12 +51,6 @@ type PackageJsonResolver = (packageName: string) => string | null;
 
 const describeError = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
-
-const splitArgs = (value: string): string[] =>
-	value
-		.split(/\s+/)
-		.map((part) => part.trim())
-		.filter((part) => part.length > 0);
 
 const isExecutable = (candidate: string): boolean => {
 	try {
@@ -112,163 +125,25 @@ export const resolveOptionalTuiBinaryPath = (
 	);
 };
 
-export type RuntimeLaunch = { command: string; args: string[] };
-
-/**
- * Bundled runtime for this CLI. `CODELIA_RUNTIME_CMD` / `_ARGS` stay the
- * developer override, so the launcher resolves nothing when either is set.
- */
 export const resolveBundledRuntimeLaunch = (
 	env: NodeJS.ProcessEnv,
 	resolveRuntimeEntry: () => string | null = resolveBundledRuntimeEntry,
-): RuntimeLaunch | undefined => {
-	if (env.CODELIA_RUNTIME_CMD || env.CODELIA_RUNTIME_ARGS) return undefined;
-	const runtimeEntry = resolveRuntimeEntry();
-	return runtimeEntry
-		? { command: process.execPath, args: [runtimeEntry] }
-		: undefined;
-};
+): RuntimeLaunch | undefined =>
+	resolveBundledRuntimeLaunchWithResolver(env, resolveRuntimeEntry);
 
-/** Private launcher -> TUI handoff; never read from the environment. */
-export const TUI_LAUNCH_CONTEXT_FLAG = "--internal-launch-context";
-
-const MAX_STARTUP_NOTICES = 8;
-const MAX_STARTUP_NOTICE_CHARS = 300;
-
-export type TuiLaunchContext = {
-	cli_version?: string;
-	cli_build?: string;
-	runtime?: RuntimeLaunch;
-	update_notice_file?: string;
-	update_control?: { node: string; entry: string };
-	startup_confirmations?: readonly StartupConfirmationId[];
-	startup_notices?: readonly string[];
-};
-
-const normalizeStartupNotices = (
-	notices?: readonly string[],
-): string[] | undefined => {
-	if (!notices?.length) return undefined;
-	const cleaned = notices
-		.map((line) => line.replace(/\p{Cc}/gu, " ").trim())
-		.filter((line) => line.length > 0)
-		.slice(0, MAX_STARTUP_NOTICES)
-		.map((line) => line.slice(0, MAX_STARTUP_NOTICE_CHARS));
-	return cleaned.length ? cleaned : undefined;
-};
-
-export const buildTuiLaunchContext = ({
-	env,
-	cliVersion = CLI_VERSION,
-	cliBuild = CLI_BUILD,
-	update = NOOP_LAUNCH_UPDATE_SESSION,
-	launcherEntry,
-	startupNotices,
-	resolveRuntimeEntry = resolveBundledRuntimeEntry,
-}: {
-	env: NodeJS.ProcessEnv;
-	cliVersion?: string;
-	cliBuild?: string;
-	update?: LaunchUpdateSession;
-	launcherEntry?: string;
-	startupNotices?: readonly string[];
-	resolveRuntimeEntry?: () => string | null;
-}): TuiLaunchContext => {
-	const runtime = resolveBundledRuntimeLaunch(env, resolveRuntimeEntry);
-	const version = cliVersion.trim();
-	const build = cliBuild?.trim();
-	const notices = normalizeStartupNotices(startupNotices);
-	return {
-		...(version ? { cli_version: version } : {}),
-		...(build ? { cli_build: build } : {}),
-		...(runtime ? { runtime } : {}),
-		...(update.noticeFile ? { update_notice_file: update.noticeFile } : {}),
-		// Bind update controls to this launcher, not to PATH or the runtime.
-		...(launcherEntry
-			? {
-					update_control: {
-						node: process.execPath,
-						entry: path.resolve(launcherEntry),
-					},
-				}
-			: {}),
-		...(update.startupConfirmations?.length
-			? { startup_confirmations: update.startupConfirmations }
-			: {}),
-		...(notices ? { startup_notices: notices } : {}),
-	};
-};
-
-const isLaunchContextOption = (arg: string): boolean =>
-	arg.startsWith(`${TUI_LAUNCH_CONTEXT_FLAG}=`);
-
-/**
- * Places the launch context after any CODELIA_TUI_ARGS wrapper prefix and
- * drops user-forwarded copies occurring in flag positions without touching
- * flag values (e.g. `--initial-message`) or arguments after `--`.
- */
-export const buildTuiArgs = (
-	context: TuiLaunchContext,
-	forwarded: readonly string[],
-	prefixArgs: readonly string[] = [],
-): string[] => {
-	const cleanedPrefix: string[] = [];
-	let pendingValue = false;
-	for (const arg of prefixArgs) {
-		if (pendingValue) {
-			cleanedPrefix.push(arg);
-			pendingValue = false;
-			continue;
-		}
-		if (TUI_VALUE_FLAGS.has(arg)) {
-			cleanedPrefix.push(arg);
-			pendingValue = true;
-			continue;
-		}
-		if (isLaunchContextOption(arg)) continue;
-		cleanedPrefix.push(arg);
-	}
-
-	let startIndex = 0;
-	if (pendingValue && forwarded.length > 0) {
-		cleanedPrefix.push(forwarded[0]);
-		pendingValue = false;
-		startIndex = 1;
-	}
-
-	const cleanedForwarded: string[] = [];
-	let afterDoubleDash = false;
-	for (let i = startIndex; i < forwarded.length; i += 1) {
-		const arg = forwarded[i];
-		if (afterDoubleDash) {
-			cleanedForwarded.push(arg);
-			continue;
-		}
-		if (pendingValue) {
-			cleanedForwarded.push(arg);
-			pendingValue = false;
-			continue;
-		}
-		if (arg === "--") {
-			cleanedForwarded.push(arg);
-			afterDoubleDash = true;
-			continue;
-		}
-		if (TUI_VALUE_FLAGS.has(arg)) {
-			cleanedForwarded.push(arg);
-			pendingValue = true;
-			continue;
-		}
-		if (isLaunchContextOption(arg)) continue;
-		cleanedForwarded.push(arg);
-	}
-
-	return [
-		...cleanedPrefix,
-		`${TUI_LAUNCH_CONTEXT_FLAG}=${JSON.stringify(context)}`,
-		...cleanedForwarded,
-	];
-};
+export const buildTuiLaunchContext = (
+	options: Omit<
+		Parameters<typeof buildLaunchContextWithResolver>[0],
+		"resolveRuntimeEntry"
+	> & {
+		resolveRuntimeEntry?: () => string | null;
+	},
+): TuiLaunchContext =>
+	buildLaunchContextWithResolver({
+		...options,
+		resolveRuntimeEntry:
+			options.resolveRuntimeEntry ?? resolveBundledRuntimeEntry,
+	});
 
 type ResolveTuiCommandOptions = {
 	arch?: string;
@@ -341,17 +216,53 @@ export const resolveTuiCommand = (
 	return tuiBinaryName;
 };
 
+const verifyRemoteTuiSupport = async ({
+	tuiCmd,
+	wrapperArgs,
+	tuiArgs,
+	cwd,
+	env,
+	signal,
+}: {
+	tuiCmd: string;
+	wrapperArgs: readonly string[];
+	tuiArgs: readonly string[];
+	cwd?: string;
+	env: NodeJS.ProcessEnv;
+	signal?: AbortSignal;
+}): Promise<void> => {
+	// Legacy binaries ignore unknown flags. Verify support before handing
+	// them an invocation that would otherwise launch a local runtime.
+	const { stdout } = await promisify(execFile)(
+		tuiCmd,
+		[...wrapperArgs, ...insertLauncherArgs(["--help"], [], tuiArgs)],
+		{
+			cwd,
+			env,
+			signal,
+			timeout: wrapperArgs.length ? 60_000 : 3_000,
+			maxBuffer: 64 * 1024,
+		},
+	);
+	if (!/^\s+--ssh <host>/m.test(stdout)) {
+		throw new Error(
+			"The selected TUI does not support SSH. Upgrade the TUI and try again.",
+		);
+	}
+};
+
 export type TuiRunOptions = {
 	cwd?: string;
 	signal?: AbortSignal;
 	startupNotices?: readonly string[];
+	remote?: RemoteLaunch;
 };
 
 export const runTui = async (
 	args: string[],
 	update: LaunchUpdateSession = NOOP_LAUNCH_UPDATE_SESSION,
 	cliPackageRoot: string | null = resolveLoadedCliPackageRoot(),
-	{ cwd, signal, startupNotices }: TuiRunOptions = {},
+	{ cwd, signal, startupNotices, remote }: TuiRunOptions = {},
 ): Promise<number> => {
 	const tuiCommand = resolveTuiCommand({ cliPackageRoot });
 	// Explicit relative command paths are relative to the caller's checkout.
@@ -359,14 +270,16 @@ export const runTui = async (
 		cwd && tuiCommand !== path.basename(tuiCommand)
 			? path.resolve(tuiCommand)
 			: tuiCommand;
-	const tuiArgs = process.env.CODELIA_TUI_ARGS
-		? splitArgs(process.env.CODELIA_TUI_ARGS)
-		: [];
+	const { wrapperArgs, tuiArgs } = splitTuiCommandArgs(
+		tuiCmd,
+		splitArgs(process.env.CODELIA_TUI_ARGS ?? ""),
+	);
 	const context = buildTuiLaunchContext({
 		env: process.env,
 		update,
 		launcherEntry: process.argv[1],
 		startupNotices,
+		remote,
 	});
 	const tuiEnv = { ...process.env };
 	// The re-exec marker is for this launcher only; nested launches make their own decision.
@@ -377,12 +290,28 @@ export const runTui = async (
 	};
 	try {
 		if (signal?.aborted) return 128 + constants.signals[abortSignal()];
+		assertNoSshInPrefixArgs(tuiArgs);
+		if (remote) {
+			await verifyRemoteTuiSupport({
+				tuiCmd,
+				wrapperArgs,
+				tuiArgs,
+				cwd,
+				env: tuiEnv,
+				signal,
+			});
+			if (signal?.aborted) return 128 + constants.signals[abortSignal()];
+		}
 		void initStorage();
-		const child = spawn(tuiCmd, buildTuiArgs(context, args, tuiArgs), {
-			stdio: "inherit",
-			env: tuiEnv,
-			cwd,
-		});
+		const child = spawn(
+			tuiCmd,
+			[...wrapperArgs, ...buildTuiArgs(context, args, tuiArgs)],
+			{
+				stdio: "inherit",
+				env: tuiEnv,
+				cwd,
+			},
+		);
 		const abort = () => child.kill(abortSignal());
 		const dispose = () => update.dispose();
 		process.once("exit", dispose);
@@ -405,6 +334,7 @@ export const runTui = async (
 			process.off("exit", dispose);
 		}
 	} catch (error) {
+		if (signal?.aborted) return 128 + constants.signals[abortSignal()];
 		const code =
 			typeof error === "object" && error !== null && "code" in error
 				? String((error as { code?: string }).code ?? "")

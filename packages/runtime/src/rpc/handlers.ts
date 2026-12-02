@@ -1,6 +1,5 @@
 import type {
 	Agent,
-	AgentEvent,
 	RunEventStoreFactory,
 	SessionRecord,
 	SessionStateStore,
@@ -58,10 +57,9 @@ import {
 	supportsLocalAutoReviewConfiguration,
 } from "./auto-review";
 import { createConfigHandlers, supportsConfigReadWrite } from "./config";
-import { createTelemetryHandlers } from "./telemetry";
 import { createContextHandlers } from "./context";
 import { createContextUsageHandlers } from "./context-usage";
-import { createHistoryHandlers } from "./history";
+import { createHistoryHandlers, historyEventNotification } from "./history";
 import { createImageHandlers } from "./image";
 import {
 	buildProviderModelList as buildProviderModelListDefault,
@@ -72,6 +70,11 @@ import {
 	supportsProjectAllowTrust,
 } from "./permissions";
 import {
+	parseRequestParams,
+	parseUiNotificationParams,
+	sendRequestResult,
+} from "./protocol";
+import {
 	buildResumeDiff,
 	hasStructuredResumeContextMeta,
 } from "./resume-context";
@@ -80,17 +83,14 @@ import { handleSandbox, supportsSandboxModeManagement } from "./sandbox";
 import { createSessionUpdateHandler } from "./session-lifecycle";
 import { createShellHandlers } from "./shell";
 import { createSkillsHandlers } from "./skills";
-import {
-	parseRequestParams,
-	parseUiNotificationParams,
-	sendRequestResult,
-} from "./protocol";
 import { createTaskHandlers } from "./task";
+import { createTelemetryHandlers } from "./telemetry";
 import { createToolHandlers } from "./tool";
 import {
 	hasRpcResponse,
 	sendError,
 	sendNotificationAsync,
+	withRpcConnection,
 	withRpcResponseContext,
 } from "./transport";
 import { requestUiPick } from "./ui-requests";
@@ -210,6 +210,11 @@ export const createRuntimeHandlers = ({
 			: undefined;
 	let startupOnboardingPromise: Promise<void> | null = null;
 	let startupOnboardingStarted = false;
+	const startupOnboardingLifetime = new AbortController();
+	const startupOnboardingSignal = AbortSignal.any([
+		state.connection.inputSignal,
+		startupOnboardingLifetime.signal,
+	]);
 
 	const appendSession = (record: SessionRecord): void => {
 		if (!state.sessionAppend) return;
@@ -241,7 +246,8 @@ export const createRuntimeHandlers = ({
 		return parts.join(" • ");
 	};
 
-	const runStartupOnboarding = async (): Promise<void> => {
+	const runStartupOnboarding = async (signal: AbortSignal): Promise<void> => {
+		signal.throwIfAborted();
 		if (!isTuiLocalEnvironment(state.effectiveEnvironment)) {
 			return;
 		}
@@ -264,27 +270,33 @@ export const createRuntimeHandlers = ({
 			state,
 			state.lastUiContext?.cwd ?? state.runtimeWorkingDir ?? undefined,
 		);
+		signal.throwIfAborted();
 		const providers = configuredProviders(onboardingConfig.providers);
-		const providerPick = await requestUiPick(state, {
-			title: "Let's set up your provider to get started.",
-			items: providers.map((provider) => ({
-				id: provider,
-				label: provider,
-				detail:
-					provider === "openai"
-						? "OAuth (ChatGPT Plus/Pro) or API key"
-						: provider === "openrouter"
-							? "API key (OpenRouter)"
-							: provider === "moonshot"
-								? "API key (Moonshot)"
-								: provider === "zai"
-									? "API key (Z.ai)"
-									: provider === "xai"
-										? "API key (xAI)"
-										: "API key",
-			})),
-			multi: false,
-		});
+		const providerPick = await requestUiPick(
+			state,
+			{
+				title: "Let's set up your provider to get started.",
+				items: providers.map((provider) => ({
+					id: provider,
+					label: provider,
+					detail:
+						provider === "openai"
+							? "OAuth (ChatGPT Plus/Pro) or API key"
+							: provider === "openrouter"
+								? "API key (OpenRouter)"
+								: provider === "moonshot"
+									? "API key (Moonshot)"
+									: provider === "zai"
+										? "API key (Z.ai)"
+										: provider === "xai"
+											? "API key (xAI)"
+											: "API key",
+				})),
+				multi: false,
+			},
+			signal,
+		);
+		signal.throwIfAborted();
 		const pickedProvider = providerPick?.ids?.[0];
 		if (!pickedProvider || !providers.includes(pickedProvider)) {
 			log("startup onboarding skipped (provider not selected)");
@@ -293,11 +305,13 @@ export const createRuntimeHandlers = ({
 		const provider = pickedProvider as SupportedProvider;
 
 		try {
-			await authResolver.resolveProviderAuth(provider);
+			await authResolver.resolveProviderAuth(provider, signal);
 		} catch (error) {
+			if (signal.aborted) return;
 			log(`startup onboarding auth failed: ${String(error)}`);
 			return;
 		}
+		signal.throwIfAborted();
 
 		const { models, details } = await buildProviderModelList({
 			provider,
@@ -305,19 +319,25 @@ export const createRuntimeHandlers = ({
 			state,
 			log,
 		});
+		signal.throwIfAborted();
 		if (!models.length) {
 			log(`startup onboarding model list returned no models for ${provider}`);
 			return;
 		}
-		const modelPick = await requestUiPick(state, {
-			title: `Select model (${provider})`,
-			items: models.map((model) => ({
-				id: model,
-				label: model,
-				detail: buildModelPickDetail(details?.[model]) || undefined,
-			})),
-			multi: false,
-		});
+		const modelPick = await requestUiPick(
+			state,
+			{
+				title: `Select model (${provider})`,
+				items: models.map((model) => ({
+					id: model,
+					label: model,
+					detail: buildModelPickDetail(details?.[model]) || undefined,
+				})),
+				multi: false,
+			},
+			signal,
+		);
+		signal.throwIfAborted();
 		const selectedModel = modelPick?.ids?.[0];
 		if (!selectedModel || !models.includes(selectedModel)) {
 			log("startup onboarding skipped (model not selected)");
@@ -344,9 +364,11 @@ export const createRuntimeHandlers = ({
 			return;
 		}
 		startupOnboardingStarted = true;
-		startupOnboardingPromise = runStartupOnboarding()
+		startupOnboardingPromise = runStartupOnboarding(startupOnboardingSignal)
 			.catch((error) => {
-				log(`startup onboarding failed: ${String(error)}`);
+				if (!startupOnboardingSignal.aborted) {
+					log(`startup onboarding failed: ${String(error)}`);
+				}
 			})
 			.finally(() => {
 				startupOnboardingPromise = null;
@@ -370,6 +392,7 @@ export const createRuntimeHandlers = ({
 		handleRunCancel,
 		handleSessionOpen,
 		afterSessionOpen,
+		cancelActiveRun,
 	} = createRunHandlers({
 		state,
 		getAgent,
@@ -385,27 +408,8 @@ export const createRuntimeHandlers = ({
 		log,
 		readRunLogs: environment.persistence.mode === "runtime",
 		supportsRepositoryScope: environment.workspace.filesystem === "enabled",
-		...(environment.events.live === "host"
-			? {
-					sendHistoryEvent: async (
-						runId: string,
-						seq: number,
-						event: AgentEvent,
-					): Promise<void> => {
-						const notify: RpcNotification = {
-							jsonrpc: "2.0",
-							method: "agent.event",
-							params: {
-								run_id: runId,
-								seq,
-								event,
-								meta: { replayed: true },
-							},
-						};
-						await sendNotificationAsync(state, notify);
-					},
-				}
-			: {}),
+		sendHistoryEvent: (runId, seq, event) =>
+			sendNotificationAsync(state, historyEventNotification(runId, seq, event)),
 		getCurrentWorkspaceRoot: () =>
 			state.lastUiContext?.workspace_root ??
 			state.agentsResolver?.getRootDir() ??
@@ -472,6 +476,9 @@ export const createRuntimeHandlers = ({
 		const parsed = parseRequestParams("initialize", raw);
 		if (!parsed.ok) return sendError(id, parsed.error);
 		const params = parsed.params;
+		const generation = state.approvalConnectionGeneration;
+		// A pipelined login can run while initialize is awaiting config reads.
+		state.connection.declareBrowserCapability(params.ui_capabilities);
 		let resolvedTui:
 			| {
 					theme?: string;
@@ -592,6 +599,11 @@ export const createRuntimeHandlers = ({
 				: {}),
 		};
 		sendRequestResult("initialize", id, result);
+		if (
+			state.connection.isInputClosed ||
+			state.approvalConnectionGeneration !== generation
+		)
+			return;
 		log(`initialize from ${params.client?.name ?? "unknown"}`);
 		state.lastClientInfo = params.client ?? null;
 		state.setUiCapabilities(params.ui_capabilities);
@@ -967,6 +979,7 @@ export const createRuntimeHandlers = ({
 	};
 
 	const processMessage = (msg: unknown): void => {
+		if (state.connection.isInputClosed) return;
 		if (!isRecord(msg)) {
 			log("invalid rpc message");
 			return;
@@ -1044,5 +1057,39 @@ export const createRuntimeHandlers = ({
 		}
 	};
 
-	return { processMessage };
+	let shutdown: Promise<void> | undefined;
+	return {
+		processMessage: (message: unknown) =>
+			withRpcConnection(state.connection, () => processMessage(message)),
+		shutdown: () => {
+			shutdown ??= (async () => {
+				startupOnboardingLifetime.abort();
+				const operations = Promise.allSettled([
+					waitForStartupOnboarding(),
+					cancelActiveRun(),
+					authHandlers.cancelPendingLogin(),
+				]);
+				let timeout: ReturnType<typeof setTimeout> | undefined;
+				try {
+					await Promise.race([
+						operations.then((results) => {
+							for (const result of results) {
+								if (result.status === "rejected")
+									log("rpc operation cleanup failed during shutdown");
+							}
+						}),
+						new Promise<void>((resolve) => {
+							timeout = setTimeout(() => {
+								log("rpc operation cleanup timed out during shutdown");
+								resolve();
+							}, 5000);
+						}),
+					]);
+				} finally {
+					clearTimeout(timeout);
+				}
+			})();
+			return shutdown;
+		},
+	};
 };

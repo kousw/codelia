@@ -9,6 +9,7 @@ pub(crate) enum PendingRpc {
     Initialize {
         resume_scope: Option<SessionListScope>,
     },
+    SandboxGet,
     AutoReview,
     ShellRules(ShellRuleRpc),
     ImageModelGet,
@@ -69,6 +70,7 @@ impl PendingRpc {
     pub fn slot(&self) -> Option<PendingRpcSlot> {
         match self {
             Self::Initialize { .. } => Some(PendingRpcSlot::Initialize),
+            Self::SandboxGet => Some(PendingRpcSlot::SandboxGet),
             Self::AutoReview => Some(PendingRpcSlot::AutoReview),
             Self::ShellRules(_) => Some(PendingRpcSlot::ShellRules),
             Self::ImageModelGet => Some(PendingRpcSlot::ImageModelGet),
@@ -109,6 +111,7 @@ impl PendingRpc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PendingRpcSlot {
     Initialize,
+    SandboxGet,
     AutoReview,
     ShellRules,
     ImageModelGet,
@@ -147,6 +150,7 @@ impl PendingRpcSlot {
     pub fn blocks_auto_start(self) -> bool {
         match self {
             Self::Initialize
+            | Self::SandboxGet
             | Self::RunStart
             | Self::RunCancel
             | Self::Upload

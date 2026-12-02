@@ -41,7 +41,7 @@ pub(crate) fn apply_runtime_msg(
                 reject_malformed(app, rejection, tx);
             }
         },
-        RuntimeMsg::RunControl(control) => apply_run_control(app, control),
+        RuntimeMsg::RunControl(control) => apply_run_control(app, control, tx),
         RuntimeMsg::Agent(event) => apply_agent_msg(app, event),
     }
     true
@@ -80,7 +80,7 @@ fn reject_malformed(app: &mut AppState, rejection: ClientToolRejection, tx: &mut
     }
 }
 
-fn apply_run_control(app: &mut AppState, msg: RunControlMsg) {
+fn apply_run_control(app: &mut AppState, msg: RunControlMsg, tx: &mut dyn RuntimeTx) {
     match msg {
         RunControlMsg::Status {
             status,
@@ -90,13 +90,16 @@ fn apply_run_control(app: &mut AppState, msg: RunControlMsg) {
             unconsumed_steer_ids,
             unconsumed_client_steer_ids,
         } => {
-            apply_status(
+            let terminal = apply_status(
                 app,
                 status,
                 run_id,
                 &unconsumed_steer_ids,
                 unconsumed_client_steer_ids.as_deref(),
             );
+            if terminal {
+                super::sandbox::request_remote_sandbox(app, tx);
+            }
             append_lines(app, lines, false);
             if let Some(error) = run_error {
                 show_run_error(app, error);
@@ -147,7 +150,7 @@ fn apply_status(
     run_id: Option<String>,
     unconsumed_steer_ids: &[String],
     unconsumed_client_steer_ids: Option<&[String]>,
-) {
+) -> bool {
     let terminal = matches!(status.as_str(), "completed" | "error" | "cancelled");
     if terminal {
         app.clear_stream_output();
@@ -175,6 +178,7 @@ fn apply_status(
         app.runtime_info.active_run_id = Some(run_id);
     }
     app.update_run_status(status);
+    terminal
 }
 
 fn show_run_error(app: &mut AppState, error: RunErrorPresentation) {

@@ -3,7 +3,7 @@ import type { ContextUsage } from "@codelia/shared-types";
 import type { RuntimeState } from "../runtime-state";
 import type { AgentTreeCoordinator } from "../subagents/coordinator";
 import { sendRequestResult } from "./protocol";
-import { getTransportBackpressureEvents, sendError } from "./transport";
+import { sendError } from "./transport";
 
 const emptyUsage = (state: RuntimeState): ContextUsage => ({
 	provider: state.currentModelProvider,
@@ -48,7 +48,7 @@ export const createTelemetryHandlers = ({
 					agent_init_phases: state.telemetry.getAgentInitPhases(),
 					active_subagents: subagentStats.active,
 					max_concurrent_subagents: subagentStats.maxConcurrent,
-					backpressure_events: getTransportBackpressureEvents(),
+					...state.connection.stats,
 					memory: {
 						rss_bytes: mem.rss,
 						heap_used_bytes: mem.heapUsed,

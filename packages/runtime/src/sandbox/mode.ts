@@ -16,6 +16,15 @@ export const defaultSandboxMode: SandboxModeInfo = Object.freeze({
 	source: "fallback",
 });
 
+export const configuredRuntimeSandboxMode = (
+	environment: EffectiveRuntimeEnvironment,
+): SandboxModeInfo | undefined => {
+	const value = environment.workspace.sandboxMode;
+	return value
+		? { value, source: environment.sandboxModeSource ?? "sdk" }
+		: undefined;
+};
+
 // A legacy approval preference cannot opt the user out of OS isolation.
 const fromLegacy = (legacy: ApprovalMode): SandboxMode =>
 	legacy === "minimal" ? "readonly" : "workspace-write";
@@ -56,8 +65,9 @@ export const resolveRuntimeSandboxMode = async (
 		store?: ProjectsPolicyStore;
 	} = {},
 ): Promise<SandboxModeInfo> => {
-	const { sandboxMode, root } = environment.workspace;
-	if (sandboxMode) return { value: sandboxMode, source: "sdk" };
+	const configured = configuredRuntimeSandboxMode(environment);
+	if (configured) return configured;
+	const { root } = environment.workspace;
 	if (environment.sourcePreset !== "tui-local" || !root)
 		return defaultSandboxMode;
 

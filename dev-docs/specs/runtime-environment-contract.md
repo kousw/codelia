@@ -436,6 +436,26 @@ CLI launchers. In-process hosts must use the side-effect-free
 server. `startRuntime(options)` resolves after startup wiring is complete and
 rejects when environment validation or startup fails.
 
+`RuntimeOptions.workingDir` and `sandboxMode` bind the workspace and sandbox
+at startup. An explicitly selected directory must resolve to an existing
+directory before authority-sensitive initialization. `codelia runtime stdio`
+accepts these values as CLI flags or as the first LF-terminated JSON record
+on stdin when invoked with `--startup-from-stdin`. The envelope requires
+`type: "runtime.startup"` and a nonblank `cwd` and permits an optional
+`sandbox_mode`. Extra fields are rejected. The envelope and workspace flags
+are mutually exclusive. Subsequent records are NDJSON JSON-RPC.
+The CLI enters the selected directory before runtime startup, so relative
+paths resolve from that workspace. A sandbox mode from flags or the envelope
+is reported with source `cli`. An SDK-specified mode defaults to source `sdk`.
+
+Hosts may inject a readable `input` and an ordered `transport` for RPC
+output. Input EOF cancels pending server requests and invalidates approval
+receipts. The output stays available to flush replies. With the default
+`connection-bound` lifetime, disconnect aborts the active run and stops
+pending sign-in before resource shutdown. With `lifetime: "leased"`, runtime
+resources remain owned by the process and are cleaned up on process shutdown.
+The host is responsible for keeping a leased process alive.
+
 Do not add "preset plus partial overrides" to the MVP shape. If a host needs a
 variant that differs from a preset, it should pass a full `contract` so there is
 no hidden merge policy. A convenience builder can be added later without making

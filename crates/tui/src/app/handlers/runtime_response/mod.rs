@@ -10,6 +10,7 @@ mod model;
 mod panel_builders;
 mod replay;
 mod run_control;
+pub(crate) mod sandbox;
 mod session;
 mod skills;
 mod steer;
@@ -53,6 +54,7 @@ pub(crate) fn can_auto_start_initial_message(app: &AppState) -> bool {
 pub(crate) struct RuntimeDrainOutcome {
     pub(crate) needs_redraw: bool,
     pub(crate) hit_cap: bool,
+    pub(crate) readers_closed: bool,
 }
 
 #[cfg(test)]
@@ -74,10 +76,31 @@ pub(crate) fn drain_runtime_messages(
 ) -> RuntimeDrainOutcome {
     let mut needs_redraw = false;
     let mut processed = 0usize;
+    let mut readers_closed = false;
     while processed < MAX_RUNTIME_LINES_PER_TICK {
         match rx.try_recv() {
             Ok(line) => {
                 processed += 1;
+                let prefix = codelia_runtime_client::RUNTIME_STDERR_PREFIX;
+                let line = match (
+                    app.remote.as_mut(),
+                    line.strip_prefix(prefix)
+                        .and_then(|line| line.strip_prefix(' ')),
+                ) {
+                    (Some(remote), Some(stderr)) if remote.awaiting_initialize => {
+                        remote.record_startup_stderr(stderr);
+                        continue;
+                    }
+                    (Some(_), Some(stderr)) => {
+                        let stderr = codelia_runtime_client::sanitize_remote_display(stderr);
+                        if stderr.starts_with(prefix) {
+                            stderr
+                        } else {
+                            format!("{prefix} {stderr}")
+                        }
+                    }
+                    _ => line,
+                };
                 // Applying a line can change the history slot or active run for the next line.
                 let msg = parse_runtime_output_with_history(
                     &line,
@@ -88,7 +111,11 @@ pub(crate) fn drain_runtime_messages(
                     needs_redraw = true;
                 }
             }
-            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                readers_closed = true;
+                break;
+            }
         }
     }
     let hit_cap = processed == MAX_RUNTIME_LINES_PER_TICK;
@@ -100,6 +127,7 @@ pub(crate) fn drain_runtime_messages(
     RuntimeDrainOutcome {
         needs_redraw,
         hit_cap,
+        readers_closed,
     }
 }
 
@@ -118,9 +146,7 @@ fn handle_initialize_response(
     };
     if let Some(result) = decode_response_result::<methods::Initialize>(app, result) {
         apply_initialize_result(app, &result);
-        if app.runtime_info.supports_worktree_management {
-            worktree::request_checkout(app, tx);
-        }
+        request_current_checkout(app, tx);
         if let Some(scope) = resume_scope {
             crate::app::handlers::panels::request_session_list(app, tx, scope);
         }
@@ -144,12 +170,22 @@ pub(super) fn push_protocol_mismatch(app: &mut AppState, error: &crate::protocol
     app.push_line(LogKind::Error, error.to_string());
 }
 
+pub(crate) fn request_current_checkout(app: &mut AppState, tx: &mut dyn RuntimeTx) {
+    if app.runtime_info.supports_worktree_management {
+        worktree::request_checkout(app, tx);
+    }
+}
+
 pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeResult) {
     if let Some(providers) = &result.model_providers {
         app.runtime_info.model_providers = providers.clone();
     }
 
-    if let Some(sandbox) = &result.sandbox_mode {
+    if let Some(sandbox) = result
+        .sandbox_mode
+        .as_ref()
+        .filter(|_| app.remote.is_none())
+    {
         let mode = sandbox.value.as_str();
         if matches!(mode, "readonly" | "workspace-write" | "full-access") {
             let message = match sandbox.legacy.as_ref().map(|legacy| legacy.as_str()) {
@@ -239,11 +275,21 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
         }
     }
 
-    let Some(caps) = &result.server_capabilities else {
-        return;
-    };
+    if let Some(caps) = &result.server_capabilities {
+        apply_server_capabilities(app, caps);
+    } else if app.remote.is_some() {
+        reset_remote_capabilities(app);
+    }
+}
+
+pub(crate) fn reset_remote_capabilities(app: &mut AppState) {
+    apply_server_capabilities(app, &Default::default());
+}
+
+fn apply_server_capabilities(app: &mut AppState, caps: &crate::protocol::ServerCapabilities) {
+    let remote = app.remote.is_some();
     let info = &mut app.runtime_info;
-    // Flags without a default keep their previous value when omitted.
+    // Omitted flags can be retained only for legacy local initialization.
     for (flag, target) in [
         (caps.supports_mcp_list, &mut info.supports_mcp_list),
         (caps.supports_skills_list, &mut info.supports_skills_list),
@@ -262,7 +308,7 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
             &mut info.supports_image_generation,
         ),
     ] {
-        if let Some(value) = flag {
+        if let Some(value) = flag.or_else(|| remote.then_some(false)) {
             *target = value;
         }
     }
@@ -271,6 +317,7 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
     info.supports_scoped_logout = caps.supports_scoped_logout.unwrap_or(false);
     info.supports_session_list_repository = caps.supports_session_list_repository.unwrap_or(false);
     info.supports_worktree_management = caps.supports_worktree_management.unwrap_or(false);
+    info.supports_sandbox_mode_management = caps.supports_sandbox_mode_management.unwrap_or(false);
     info.supports_session_lifecycle = caps.supports_session_lifecycle.unwrap_or(false);
     info.supports_auto_review_configure = caps.supports_auto_review_configure.unwrap_or(false);
     info.supports_project_allow_trust = caps.supports_project_allow_trust.unwrap_or(false);
@@ -295,6 +342,31 @@ mod scoped_logout_tests {
         fields["protocol_version"] = serde_json::json!("0");
         fields["server"] = serde_json::json!({"name": "runtime", "version": "test"});
         serde_json::from_value(fields).expect("initialize result")
+    }
+
+    #[test]
+    fn remote_initialize_clears_omitted_capabilities() {
+        let mut app = AppState {
+            remote: Some(crate::app::RemoteConnection::new(
+                codelia_runtime_client::RemoteTarget::parse("fixture").unwrap(),
+            )),
+            ..AppState::default()
+        };
+        apply_initialize_result(
+            &mut app,
+            &initialize_result(serde_json::json!({
+                "server_capabilities": {"supports_shell_tasks": true}
+            })),
+        );
+        assert!(app.runtime_info.supports_shell_tasks);
+        apply_initialize_result(
+            &mut app,
+            &initialize_result(serde_json::json!({
+                "server_capabilities": {"supports_worktree_management": true}
+            })),
+        );
+        assert!(!app.runtime_info.supports_shell_tasks);
+        assert!(app.runtime_info.supports_worktree_management);
     }
 
     #[test]
@@ -457,6 +529,7 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
             PendingRpc::TaskStatus => tasks::handle_task_status_response(app, response),
             PendingRpc::TaskCancel => tasks::handle_task_cancel_response(app, response),
             PendingRpc::ThemeSet => run_control::handle_theme_set_response(app, response),
+            PendingRpc::SandboxGet => sandbox::apply_sandbox_response(app, response),
             PendingRpc::AutoReview => auto_review::handle(app, response),
             PendingRpc::ShellRules(operation) => {
                 handlers::shell_rules::response(app, operation, response)
@@ -485,7 +558,11 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
                 artifact_id,
                 preview_revision,
             } => image::artifact(app, response, &artifact_id, preview_revision),
-            PendingRpc::RunStart => run_control::handle_run_start_response(app, response),
+            PendingRpc::RunStart => {
+                if run_control::handle_run_start_response(app, response) {
+                    sandbox::request_remote_sandbox(app, tx);
+                }
+            }
             PendingRpc::RunSteer { client_steer_id } => {
                 run_control::handle_run_steer_response(app, client_steer_id, response)
             }

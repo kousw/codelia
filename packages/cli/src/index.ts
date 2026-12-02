@@ -7,6 +7,7 @@ import {
 	validatePromptText,
 } from "./basic-options";
 import { resolveLoadedCliPackageRoot } from "./package-root";
+import { parseRemoteLaunchArgs } from "./tui/remote-options";
 import { parseWorktreeLaunchArgs } from "./tui/worktree-options";
 import { CLI_VERSION, CLI_VERSION_DISPLAY } from "./version";
 
@@ -31,6 +32,11 @@ const main = async (): Promise<void> => {
 			process.exitCode = await runMcpCommand(args.slice(1));
 			return;
 		}
+		case "runtime": {
+			const { runRuntimeCommand } = await import("./commands/runtime");
+			process.exitCode = await runRuntimeCommand(args.slice(1));
+			return;
+		}
 		case "session": {
 			const { runSessionCommand } = await import("./commands/session");
 			process.exitCode = await runSessionCommand(args.slice(1));
@@ -47,6 +53,7 @@ const main = async (): Promise<void> => {
 			return;
 		}
 		case "prompt": {
+			parseRemoteLaunchArgs(args);
 			parseWorktreeLaunchArgs(args);
 			const prompt = validatePromptText(resolvePromptText(args));
 			const sandboxMode = resolvePromptModeSandbox(args);
@@ -59,7 +66,8 @@ const main = async (): Promise<void> => {
 			return;
 		}
 		case "tui": {
-			const { worktree, forwardedArgs } = parseWorktreeLaunchArgs(args);
+			const { remote, forwardedArgs: localArgs } = parseRemoteLaunchArgs(args);
+			const { worktree, forwardedArgs } = parseWorktreeLaunchArgs(localArgs);
 			if (worktree) {
 				const action = resolveTopLevelAction(forwardedArgs);
 				if (action === "help" || action === "version") {
@@ -89,6 +97,10 @@ const main = async (): Promise<void> => {
 					tuiStarted = true;
 					return runTui(tuiArgs, prepared.session, packageRoot, options);
 				};
+				if (remote) {
+					process.exitCode = await launch(forwardedArgs, { remote });
+					return;
+				}
 				const { launchManagedWorktree, launchWithWorktreeOwnership } =
 					await import("./tui/worktree-launch");
 				if (worktree) {

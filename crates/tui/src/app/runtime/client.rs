@@ -1,10 +1,10 @@
 use crate::app::ModelFastMode;
 use crate::protocol::{
-    methods, AuthLogoutParams, ClientRequest, ClientToolCallFailure, ClientToolCallResult,
-    ClientToolCallSuccess, ClientToolDefinition, GoalContinueParams, InitializeParams, PeerInfo,
-    RunCancelParams, RunInput, RunStartParams, RunSteerParams, ServerRequestReply,
-    SessionHistoryParams, SessionListParams, SessionListScope, SessionOpenParams,
-    SessionUpdateParams, ThemeSetParams, UiCapabilities, PROTOCOL_VERSION,
+    methods, AuthLogoutParams, ClientToolCallFailure, ClientToolCallResult, ClientToolCallSuccess,
+    ClientToolDefinition, GoalContinueParams, InitializeParams, PeerInfo, RunCancelParams,
+    RunInput, RunStartParams, RunSteerParams, SessionHistoryParams, SessionListParams,
+    SessionListScope, SessionOpenParams, SessionUpdateParams, ThemeSetParams, UiCapabilities,
+    PROTOCOL_VERSION,
 };
 use crate::protocol::{
     ContextInspectParams, McpListParams, McpListScope, ShellExecParams, ShellTaskIdParams,
@@ -16,24 +16,10 @@ use crate::protocol::{UiConfirmResult, UiPickResult, UiPromptResult};
 use crate::protocol::{
     WorktreeCreateParams, WorktreeListParams, WorktreePruneParams, WorktreeRemoveParams,
 };
+pub(crate) use codelia_runtime_client::{send_reply, send_request, RuntimeTx};
 use serde_json::{json, Value};
 use std::env;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
-
-/// Synchronous runtime RPC transport and request ID allocator.
-///
-/// An error returned from `send_line` means delivery outcome is unknown (for example,
-/// buffered bytes may remain in `BufWriter` after a failed flush); callers must treat
-/// state as uncertain rather than retrying blindly.
-pub(crate) trait RuntimeTx {
-    fn next_id(&mut self) -> String;
-    fn send_line(&mut self, line: &str) -> io::Result<()>;
-}
+use std::io::{self, Write};
 
 fn split_args(value: &str) -> Vec<String> {
     match shell_words::split(value) {
@@ -54,9 +40,6 @@ fn split_args(value: &str) -> Vec<String> {
     }
 }
 
-type RuntimeSpawn = (Child, BufWriter<ChildStdin>, Receiver<String>);
-type RuntimeSpawnResult = io::Result<RuntimeSpawn>;
-pub(super) const RUNTIME_STDERR_PREFIX: &str = "[runtime]";
 const ASK_USER_CHOICE_TIMEOUT_MS: u64 = 15 * 60 * 1_000;
 
 fn tui_client_tools() -> Value {
@@ -280,47 +263,6 @@ fn should_include_tui_client_tools() -> bool {
     )
 }
 
-fn spawn_reader<T: std::io::Read + Send + 'static>(
-    reader: T,
-    prefix: Option<&'static str>,
-    tx: mpsc::Sender<String>,
-    on_line: Option<Arc<dyn Fn() + Send + Sync>>,
-) {
-    thread::spawn(move || {
-        let mut reader = BufReader::new(reader);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let trimmed = line.trim_end();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let output = if let Some(tag) = prefix {
-                        if trimmed.starts_with(tag) {
-                            trimmed.to_string()
-                        } else {
-                            format!("{tag} {trimmed}")
-                        }
-                    } else {
-                        trimmed.to_string()
-                    };
-                    // Drain the old pipes after a switch so the runtime can finish
-                    // writing shutdown diagnostics while it handles stdin EOF.
-                    if tx.send(output).is_ok() {
-                        if let Some(notify) = &on_line {
-                            notify();
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
-}
-
 pub(crate) struct RuntimeLaunchConfig<'a> {
     pub(crate) command: &'a str,
     pub(crate) args: &'a [String],
@@ -350,63 +292,6 @@ pub(crate) fn resolve_runtime_command(
     )
 }
 
-pub(crate) fn spawn_runtime(
-    mut command: Command,
-    on_line: Option<Arc<dyn Fn() + Send + Sync>>,
-) -> RuntimeSpawnResult {
-    command
-        .env(
-            "CODELIA_NATIVE_TUI_PARENT_PID",
-            std::process::id().to_string(),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-
-    let child_stdin = BufWriter::new(child.stdin.take().expect("stdin missing"));
-    let child_stdout = child.stdout.take().expect("stdout missing");
-    let child_stderr = child.stderr.take().expect("stderr missing");
-    let (tx, rx) = mpsc::channel::<String>();
-    spawn_reader(child_stdout, None, tx.clone(), on_line.clone());
-    spawn_reader(child_stderr, Some(RUNTIME_STDERR_PREFIX), tx, on_line);
-
-    Ok((child, child_stdin, rx))
-}
-
-#[cfg(test)]
-pub fn shutdown_runtime(
-    child: &mut Child,
-    child_stdin: BufWriter<std::process::ChildStdin>,
-    grace: Duration,
-) -> io::Result<()> {
-    // EOF lets runtime cancel owned tasks and close MCP before its process exits.
-    drop(child_stdin);
-    wait_for_runtime_exit(child, grace)
-}
-
-pub(super) fn wait_for_runtime_exit(child: &mut Child, grace: Duration) -> io::Result<()> {
-    let deadline = Instant::now() + grace;
-    loop {
-        if child.try_wait()?.is_some() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        thread::sleep(
-            Duration::from_millis(20).min(deadline.saturating_duration_since(Instant::now())),
-        );
-    }
-    if let Err(error) = child.kill() {
-        if child.try_wait()?.is_none() {
-            return Err(error);
-        }
-    }
-    child.wait()?;
-    Ok(())
-}
-
 /// Converts a JSON value assembled by the TUI (composer input, client tool
 /// definitions) into its wire type before sending. A mismatch is a TUI bug and
 /// fails the send without writing anything.
@@ -433,24 +318,6 @@ fn client_tool_definitions(method: &str) -> io::Result<Option<Vec<ClientToolDefi
     wire_value(method, "tools", tui_client_tools()).map(Some)
 }
 
-/// Writes a catalogued UI -> runtime request.
-pub(crate) fn send_request<R: ClientRequest>(
-    tx: &mut dyn RuntimeTx,
-    id: &str,
-    params: &R::Params,
-) -> std::io::Result<()> {
-    tx.send_line(&crate::protocol::request_line::<R>(id, params))
-}
-
-/// Writes the result of a catalogued runtime -> UI request.
-pub(crate) fn send_reply<R: ServerRequestReply>(
-    tx: &mut dyn RuntimeTx,
-    id: &str,
-    result: &R::Result,
-) -> std::io::Result<()> {
-    tx.send_line(&crate::protocol::reply_line::<R>(id, result))
-}
-
 pub(crate) fn initialize_params() -> InitializeParams {
     InitializeParams {
         protocol_version: Some(PROTOCOL_VERSION.to_owned()),
@@ -473,6 +340,15 @@ pub(crate) fn initialize_params() -> InitializeParams {
 
 pub fn send_initialize(tx: &mut dyn RuntimeTx, id: &str) -> std::io::Result<()> {
     send_request::<methods::Initialize>(tx, id, &initialize_params())
+}
+
+pub(crate) fn send_remote_initialize(tx: &mut dyn RuntimeTx, id: &str) -> io::Result<()> {
+    let mut params = initialize_params();
+    params
+        .ui_capabilities
+        .get_or_insert_with(UiCapabilities::default)
+        .can_open_local_browser = Some(false);
+    send_request::<methods::Initialize>(tx, id, &params)
 }
 
 pub fn send_confirm_response(
@@ -639,7 +515,7 @@ pub fn send_session_list(
 }
 
 pub fn send_worktree_list(tx: &mut dyn RuntimeTx, id: &str) -> io::Result<()> {
-    send_request::<methods::WorktreeList>(tx, id, &WorktreeListParams {})
+    send_request::<methods::WorktreeList>(tx, id, &WorktreeListParams::default())
 }
 
 pub fn send_worktree_create(
@@ -917,8 +793,7 @@ impl RuntimeTx for MockRuntimeTx {
 mod tests {
     use super::{
         initialize_params, resolve_runtime_command, should_include_tui_client_tools_from_values,
-        shutdown_runtime, split_args, tui_client_tools, RuntimeLaunchConfig,
-        ASK_USER_CHOICE_TIMEOUT_MS,
+        split_args, tui_client_tools, RuntimeLaunchConfig, ASK_USER_CHOICE_TIMEOUT_MS,
     };
     use serde_json::json;
 
@@ -966,49 +841,6 @@ mod tests {
             .expect("ui_capabilities");
         assert_eq!(caps.supports_text_delta, Some(true));
         assert_eq!(caps.supports_goals, Some(true));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn runtime_shutdown_closes_stdin_and_waits_for_cleanup() {
-        use std::io::{BufWriter, Read};
-        use std::process::{Command, Stdio};
-        use std::time::Duration;
-
-        let mut child = Command::new("sh")
-            .args(["-c", "while IFS= read -r line; do :; done; printf cleaned"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn runtime fixture");
-        let writer = BufWriter::new(child.stdin.take().expect("stdin"));
-        shutdown_runtime(&mut child, writer, Duration::from_secs(2)).expect("shutdown");
-        let mut output = String::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut output)
-            .unwrap();
-        assert_eq!(output, "cleaned");
-        assert!(child.try_wait().unwrap().unwrap().success());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn runtime_shutdown_kills_and_reaps_unresponsive_child() {
-        use std::io::BufWriter;
-        use std::process::{Command, Stdio};
-        use std::time::Duration;
-
-        let mut child = Command::new("sh")
-            .args(["-c", "while :; do :; done"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("spawn runtime fixture");
-        let writer = BufWriter::new(child.stdin.take().expect("stdin"));
-        shutdown_runtime(&mut child, writer, Duration::from_millis(60)).expect("shutdown");
-        assert!(!child.try_wait().unwrap().unwrap().success());
     }
 
     #[test]

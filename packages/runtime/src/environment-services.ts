@@ -197,7 +197,10 @@ export const createEnvironmentAuthResolver = async (
 ): Promise<{
 	hasAnyAvailableAuth: () => boolean | Promise<boolean>;
 	resolveProvider: (preferred?: string | null) => Promise<SupportedProvider>;
-	resolveProviderAuth: (provider: SupportedProvider) => Promise<ProviderAuth>;
+	resolveProviderAuth: (
+		provider: SupportedProvider,
+		signal?: AbortSignal,
+	) => Promise<ProviderAuth>;
 	getOpenAiAccessToken?: () => Promise<{ token: string; accountId?: string }>;
 }> => {
 	if (state.effectiveEnvironment.auth.model === "host") {

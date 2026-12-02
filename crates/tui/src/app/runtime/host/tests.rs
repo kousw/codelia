@@ -1,9 +1,12 @@
 use super::super::RuntimeLaunchConfig;
 use super::*;
+use crate::protocol::WorktreeEntry;
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -139,7 +142,7 @@ impl Fixture {
     }
 
     fn target(&self) -> WorktreeOpenTarget {
-        WorktreeOpenTarget::from_entry(&self.entry(), self.root.to_str()).unwrap()
+        WorktreeOpenTarget::from_entry(&self.entry(), self.root.to_str(), false).unwrap()
     }
 }
 
@@ -203,7 +206,7 @@ fn verified_candidate_promotes_with_global_ids_and_closes_previous_stdin() {
     std::os::unix::fs::symlink(&fixture.target, &alias).unwrap();
     let mut entry = fixture.entry();
     entry.path = alias.to_str().unwrap().into();
-    let target = WorktreeOpenTarget::from_entry(&entry, fixture.root.to_str()).unwrap();
+    let target = WorktreeOpenTarget::from_entry(&entry, fixture.root.to_str(), false).unwrap();
     runtime.begin(target).unwrap();
     let response = read_response(&mut runtime);
     assert_eq!(response.id, "1");
@@ -347,7 +350,7 @@ fn shutdown_discards_an_unverified_process_and_closes_active_connection() {
     let response = begin(&mut runtime, &fixture);
     assert!(runtime.poll_switch(Some(response), None).is_none());
     let active_pid = runtime.child_pid();
-    let pending_pid = runtime.pending.as_ref().unwrap().connection.child.id();
+    let pending_pid = runtime.pending.as_ref().unwrap().connection.stream.pid();
     runtime.shutdown().unwrap();
     // The test owns this freshly spawned process and the host must reap it.
     assert_eq!(unsafe { libc::kill(pending_pid as libc::pid_t, 0) }, -1);
@@ -381,7 +384,7 @@ fn main_checkout_promotes_when_both_roots_and_kind_match() {
     entry.is_main = true;
     entry.managed = false;
     runtime
-        .begin(WorktreeOpenTarget::from_entry(&entry, fixture.target.to_str()).unwrap())
+        .begin(WorktreeOpenTarget::from_entry(&entry, fixture.target.to_str(), false).unwrap())
         .unwrap();
     let response = read_response(&mut runtime);
     let promotion = complete(&mut runtime, response).unwrap();
@@ -430,12 +433,12 @@ fn cancelled_candidate_can_finish_its_stdin_eof_cleanup() {
     let original_pid = runtime.child_pid();
     let response = begin(&mut runtime, &fixture);
     assert!(runtime.poll_switch(Some(response), None).is_none());
-    let candidate_pid = runtime.pending.as_ref().unwrap().connection.child.id();
+    let candidate_pid = runtime.pending.as_ref().unwrap().connection.stream.pid();
 
     runtime.cancel_switch();
 
     assert!(runtime.pending.is_none());
-    assert_eq!(runtime.reapers.len(), 1);
+    assert_eq!(runtime.client.reaping_count(), 1);
     assert_eq!(runtime.child_pid(), original_pid);
     assert!(runtime.poll_switch(None, None).is_none());
     assert_eq!(ping(&mut runtime), "3");

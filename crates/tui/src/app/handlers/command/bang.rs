@@ -88,7 +88,13 @@ pub(super) fn handle_bang_command(
         return false;
     }
     let id = tx.next_id();
-    app.push_line(LogKind::Status, format!("bang exec started: {}", command));
+    let location = app.remote.as_ref().map_or_else(String::new, |remote| {
+        format!(" on {}", remote.workspace_label())
+    });
+    app.push_line(
+        LogKind::Status,
+        format!("bang exec started{location}: {command}"),
+    );
     if app.runtime_info.supports_shell_tasks {
         app.rpc_pending.insert(id.clone(), PendingRpc::ShellStart);
         if let Err(error) = send_shell_start(tx, &id, &command, None) {

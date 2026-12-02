@@ -290,14 +290,15 @@ export const createMcpOAuthSession = async (
 		onCode: completeFromCodeOnce,
 	});
 	let stopped = false;
-	const stop = () => {
+	const stop = (closeConnections = false) => {
 		if (stopped) return;
 		stopped = true;
-		options.signal?.removeEventListener("abort", stop);
-		callbackServer.stop();
+		options.signal?.removeEventListener("abort", onAbort);
+		callbackServer.stop(closeConnections);
 	};
-	options.signal?.addEventListener("abort", stop, { once: true });
-	if (options.signal?.aborted) stop();
+	const onAbort = () => stop(true);
+	options.signal?.addEventListener("abort", onAbort, { once: true });
+	if (options.signal?.aborted) stop(true);
 
 	return {
 		authUrl,

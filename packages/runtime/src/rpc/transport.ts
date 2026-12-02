@@ -11,7 +11,15 @@ import type {
 } from "@codelia/protocol";
 import { debugLog, log } from "../logger";
 import type { RuntimeState } from "../runtime-state";
+import type { ClientConnection } from "./connection";
 import { notificationMessage } from "./protocol";
+
+const rpcConnection = new AsyncLocalStorage<ClientConnection>();
+
+export const withRpcConnection = <T>(
+	connection: ClientConnection,
+	callback: () => T,
+): T => rpcConnection.run(connection, callback);
 
 type ResponseContext = { id: string; sent: boolean };
 const responseContext = new AsyncLocalStorage<ResponseContext>();
@@ -36,13 +44,6 @@ const describeRpcMessage = (msg: RpcMessage): string => {
 	}
 	return "unknown";
 };
-
-const serializeMessage = (
-	msg: RpcMessage,
-): { payload: string; label: string } => ({
-	payload: `${JSON.stringify(msg)}\n`,
-	label: describeRpcMessage(msg),
-});
 
 const hostNotificationQueues = new WeakMap<RuntimeState, Promise<void>>();
 
@@ -77,7 +78,7 @@ const sendNotification = (
 		void enqueueHostNotification(state, notify);
 		return;
 	}
-	send(notify);
+	state.connection.send(notify);
 };
 
 export const sendNotificationAsync = async (
@@ -88,43 +89,18 @@ export const sendNotificationAsync = async (
 		await enqueueHostNotification(state, notify);
 		return;
 	}
-	await sendAsync(notify);
+	await state.connection.sendAsync(notify);
 };
 
-let transportBackpressureEvents = 0;
-
-export const getTransportBackpressureEvents = (): number =>
-	transportBackpressureEvents;
-
-export const send = (msg: RpcMessage): void => {
-	const { payload, label } = serializeMessage(msg);
-	const writable = process.stdout.write(payload, (error) => {
-		if (error) {
-			debugLog(`transport.write.error label=${label} message=${error.message}`);
-		}
-	});
-	if (!writable) {
-		transportBackpressureEvents += 1;
-		debugLog(`transport.backpressure label=${label} bytes=${payload.length}`);
-	}
+const boundConnection = (msg: RpcMessage): ClientConnection | undefined => {
+	const connection = rpcConnection.getStore();
+	if (!connection) log(`transport.unbound label=${describeRpcMessage(msg)}`);
+	return connection;
 };
 
-export const sendAsync = async (msg: RpcMessage): Promise<void> =>
-	new Promise((resolve) => {
-		const { payload, label } = serializeMessage(msg);
-		const writable = process.stdout.write(payload, (error) => {
-			if (error) {
-				debugLog(
-					`transport.write.error label=${label} message=${error.message}`,
-				);
-			}
-			resolve();
-		});
-		if (!writable) {
-			transportBackpressureEvents += 1;
-			debugLog(`transport.backpressure label=${label} bytes=${payload.length}`);
-		}
-	});
+export const sendAsync = async (msg: RpcMessage): Promise<void> => {
+	await boundConnection(msg)?.sendAsync(msg);
+};
 
 export const sendError = (id: string, error: RpcError): void => {
 	const response: RpcResponse = { jsonrpc: "2.0", id, error };
@@ -142,7 +118,9 @@ const sendResponse = (response: RpcResponse): void => {
 		debugLog(`transport.duplicate-response id=${response.id}`);
 		return;
 	}
-	send(response);
+	const connection = boundConnection(response);
+	if (!connection) return;
+	connection.send(response);
 	if (current?.id === response.id) current.sent = true;
 };
 

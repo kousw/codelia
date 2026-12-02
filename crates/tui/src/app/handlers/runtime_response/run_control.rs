@@ -254,7 +254,7 @@ fn requeue_dispatching_prompt(app: &mut AppState, reason: &str, retry_safe: bool
     }
 }
 
-pub(crate) fn handle_run_start_response(app: &mut AppState, response: RpcResponse) {
+pub(crate) fn handle_run_start_response(app: &mut AppState, response: RpcResponse) -> bool {
     if let Some(error) = response.error {
         app.update_run_status("error".to_string());
         app.runtime_info.active_run_id = None;
@@ -266,7 +266,7 @@ pub(crate) fn handle_run_start_response(app: &mut AppState, response: RpcRespons
             error.get("code").and_then(Value::as_i64) == Some(rpc_error_code::RUNTIME_BUSY);
         requeue_dispatching_prompt(app, reason, retry_safe);
         push_rpc_error(app, "run.start", &error);
-        return;
+        return false;
     }
     if let Some(result) = response.result {
         let result = match crate::protocol::decode_result::<methods::RunStart>(result) {
@@ -276,20 +276,25 @@ pub(crate) fn handle_run_start_response(app: &mut AppState, response: RpcRespons
                 app.runtime_info.active_run_id = None;
                 requeue_dispatching_prompt(app, "run.start returned an unexpected result", false);
                 super::push_protocol_mismatch(app, &error);
-                return;
+                return false;
             }
         };
+        if let Some(session_id) = result.session_id {
+            app.bind_remote_session(Some(session_id));
+        }
         app.runtime_info.active_run_id = Some(result.run_id);
         app.dispatching_prompt = None;
         app.next_queue_dispatch_retry_at = None;
         if app.run_status.as_deref() == Some("starting") {
             app.update_run_status("running".to_string());
         }
+        true
     } else {
         app.update_run_status("error".to_string());
         app.runtime_info.active_run_id = None;
         requeue_dispatching_prompt(app, "run.start returned no result", false);
         app.push_line(LogKind::Error, "run.start returned no result");
+        false
     }
 }
 
@@ -344,7 +349,7 @@ pub(crate) fn handle_run_steer_response(
         }
         let queue_id = steer.submission.queue_id.clone();
         if code == Some(rpc_error_code::RUN_NOT_FOUND) {
-            crate::app::handlers::command::insert_pending_prompt_ordered(
+            crate::app::insert_pending_prompt_ordered(
                 &mut app.pending_prompt_queue,
                 steer.submission,
             );
@@ -434,6 +439,7 @@ pub(super) fn handle_logout_response(app: &mut AppState, response: RpcResponse) 
         app.discard_composer_attachments();
         app.runtime_info.attachment_session_epoch += 1;
         app.runtime_info.session_id = None;
+        app.bind_remote_session(None);
         app.runtime_info.last_llm_tps = None;
         app.context_left_percent = None;
         app.telemetry.reset_session();

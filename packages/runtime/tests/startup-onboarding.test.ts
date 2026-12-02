@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import type { Agent } from "@codelia/core";
 import type { RpcMessage, RpcRequest, RpcResponse } from "@codelia/protocol";
+import { AuthStore } from "../src/auth/store";
+import { ClientConnection } from "../src/rpc/connection";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { RuntimeState } from "../src/runtime-state";
 
@@ -152,6 +154,174 @@ const withTempEnv = async () => {
 };
 
 describe("startup onboarding", () => {
+	test.each(["EOF", "shutdown"] as const)(
+		"%s cancels device-code onboarding before credentials can be saved",
+		async (reason) => {
+			const env = await withTempEnv();
+			const capture = createStdoutCapture();
+			const originalFetch = globalThis.fetch;
+			const state = new RuntimeState();
+			const handlers = createRuntimeHandlers({
+				state,
+				getAgent: async () => {
+					throw new Error("onboarding must not create an agent");
+				},
+				log: () => {},
+				buildProviderModelList: async () => {
+					modelListRequested = true;
+					return { models: [] };
+				},
+			});
+			let modelListRequested = false;
+			const requests: string[] = [];
+			let pendingFetch:
+				| { signal?: AbortSignal | null; resolve: (response: Response) => void }
+				| undefined;
+			globalThis.fetch = (async (input, init) => {
+				const endpoint = new URL(String(input)).pathname;
+				requests.push(endpoint);
+				if (endpoint.endsWith("/usercode")) {
+					return Response.json({
+						device_auth_id: "fixture",
+						user_code: "FIXTURE",
+						interval: 60,
+					});
+				}
+				if (endpoint.endsWith("/deviceauth/token") && reason === "shutdown") {
+					return Response.json({
+						authorization_code: "fixture-code",
+						code_challenge: "fixture-challenge",
+						code_verifier: "fixture-verifier",
+					});
+				}
+				return new Promise<Response>((resolve) => {
+					pendingFetch = { signal: init?.signal, resolve };
+				});
+			}) as typeof fetch;
+			capture.start();
+			try {
+				await handlers.processMessage({
+					jsonrpc: "2.0",
+					id: "init-device-code",
+					method: "initialize",
+					params: {
+						client: { name: "test", version: "1.0.0" },
+						ui_capabilities: {
+							can_open_local_browser: false,
+							supports_confirm: true,
+							supports_pick: true,
+							supports_prompt: true,
+						},
+					},
+				} satisfies RpcRequest);
+				const provider = await capture.waitForRequest("ui.pick.request");
+				await handlers.processMessage({
+					jsonrpc: "2.0",
+					id: provider.id,
+					result: { ids: ["openai"] },
+				});
+				const method = await capture.waitForRequest(
+					"ui.pick.request",
+					(request) => request.id !== provider.id,
+				);
+				await handlers.processMessage({
+					jsonrpc: "2.0",
+					id: method.id,
+					result: { ids: ["device_code"] },
+				});
+				const confirm = await capture.waitForRequest("ui.confirm.request");
+				await handlers.processMessage({
+					jsonrpc: "2.0",
+					id: confirm.id,
+					result: { ok: true },
+				});
+				await waitFor(() => !!pendingFetch);
+				const request = pendingFetch!;
+				if (reason === "EOF") state.connection.endInput();
+				else void handlers.shutdown();
+				expect(request.signal?.aborted).toBe(true);
+				request.resolve(
+					reason === "EOF"
+						? new Response(null, { status: 404 })
+						: Response.json({
+								access_token: "fixture-access",
+								refresh_token: "fixture-refresh",
+							}),
+				);
+				await handlers.shutdown();
+				expect(requests).toEqual([
+					"/api/accounts/deviceauth/usercode",
+					"/api/accounts/deviceauth/token",
+					...(reason === "shutdown" ? ["/oauth/token"] : []),
+				]);
+				expect(
+					(await new AuthStore().loadV2()).providers.openai,
+				).toBeUndefined();
+				expect(modelListRequested).toBe(false);
+			} finally {
+				state.connection.endInput();
+				pendingFetch?.resolve(new Response(null, { status: 404 }));
+				await handlers.shutdown();
+				capture.stop();
+				globalThis.fetch = originalFetch;
+				await env.cleanup();
+			}
+		},
+	);
+
+	test("EOF during initialize preserves the reply and leaves onboarding inactive", async () => {
+		const env = await withTempEnv();
+		try {
+			const reply = Promise.withResolvers<RpcResponse>();
+			const requests: RpcRequest[] = [];
+			const connection = new ClientConnection({
+				write: (line, done) => {
+					const message: RpcMessage = JSON.parse(line);
+					if (isRpcResponse(message)) reply.resolve(message);
+					if (isRpcRequest(message)) requests.push(message);
+					done();
+					return true;
+				},
+			});
+			const state = new RuntimeState(connection);
+			let initialized = false;
+			const handlers = createRuntimeHandlers({
+				state,
+				getAgent: async () => {
+					throw new Error("initialize must not create an agent");
+				},
+				log: () => {},
+				onInitialized: () => {
+					initialized = true;
+				},
+			});
+			handlers.processMessage({
+				jsonrpc: "2.0",
+				id: "init",
+				method: "initialize",
+				params: {
+					client: { name: "test", version: "1.0.0" },
+					ui_capabilities: {
+						can_open_local_browser: false,
+						supports_pick: true,
+						supports_prompt: true,
+					},
+				},
+			} satisfies RpcRequest);
+			// Browser capability is recorded synchronously before the config reads.
+			expect(state.canOpenLocalBrowser).toBe(false);
+			connection.endInput();
+			expect(await reply.promise).toMatchObject({ id: "init", result: {} });
+			expect(state.lastClientInfo).toBeNull();
+			expect(state.uiCapabilities).toBeNull();
+			expect(state.approvalConnectionGeneration).toBe(0);
+			expect(initialized).toBe(false);
+			expect(requests).toEqual([]);
+		} finally {
+			await env.cleanup();
+		}
+	});
+
 	test("initialize includes resolved tui theme from config", async () => {
 		const env = await withTempEnv();
 		const capture = createStdoutCapture();

@@ -83,7 +83,9 @@ const openAuthLock = async (
 	lockPath: string,
 	timeoutMs: number,
 	pollMs: number,
+	signal?: AbortSignal,
 ): Promise<SqliteAdapter> => {
+	signal?.throwIfAborted();
 	await ensureCredentialsDirectory(path.dirname(lockPath));
 	await initializeLockFile(lockPath);
 	await verifyLockFile(lockPath);
@@ -97,11 +99,13 @@ const openAuthLock = async (
 			),
 		);
 	}
+	signal?.throwIfAborted();
 	const db = await openSqlite(lockPath);
 	const deadline = performance.now() + timeoutMs;
 	try {
 		db.exec("PRAGMA busy_timeout = 0");
 		for (;;) {
+			signal?.throwIfAborted();
 			try {
 				db.exec("BEGIN IMMEDIATE");
 				return db;
@@ -109,7 +113,7 @@ const openAuthLock = async (
 				if (!isSqliteBusy(error) || performance.now() >= deadline) {
 					throw error;
 				}
-				await delay(pollMs);
+				await delay(pollMs, undefined, { signal });
 			}
 		}
 	} catch (error) {
@@ -118,27 +122,58 @@ const openAuthLock = async (
 	}
 };
 
+const waitForPrevious = async (
+	previous: Promise<void>,
+	signal?: AbortSignal,
+): Promise<void> => {
+	signal?.throwIfAborted();
+	if (!signal) {
+		await previous;
+		return;
+	}
+	await new Promise<void>((resolve, reject) => {
+		const onAbort = () => reject(signal.reason ?? new Error("Aborted"));
+		if (signal.aborted) {
+			onAbort();
+			return;
+		}
+		signal.addEventListener("abort", onAbort, { once: true });
+		previous.finally(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		});
+	});
+};
+
 const enqueueInProcess = async <T>(
 	key: string,
 	fn: () => Promise<T>,
+	signal?: AbortSignal,
 ): Promise<T> => {
+	signal?.throwIfAborted();
 	const previous = inProcessQueues.get(key) ?? Promise.resolve();
-	const next = previous.then(fn, fn);
-	const settled = next.then(
-		() => undefined,
-		() => undefined,
-	);
-	inProcessQueues.set(key, settled);
+	let releaseSlot!: () => void;
+	const slot = new Promise<void>((resolve) => {
+		releaseSlot = resolve;
+	});
+	const nextTail = previous.finally(() => slot);
+	inProcessQueues.set(key, nextTail);
+	void nextTail.finally(() => {
+		if (inProcessQueues.get(key) === nextTail) inProcessQueues.delete(key);
+	});
 	try {
-		return await next;
+		await waitForPrevious(previous, signal);
+		signal?.throwIfAborted();
+		return await fn();
 	} finally {
-		if (inProcessQueues.get(key) === settled) inProcessQueues.delete(key);
+		releaseSlot();
 	}
 };
 
 export type AuthLockOptions = {
 	timeoutMs?: number;
 	pollMs?: number;
+	signal?: AbortSignal;
 };
 
 /**
@@ -153,17 +188,22 @@ export const withAuthStoreLock = <T>(
 	const resolved = path.resolve(lockPath);
 	const timeoutMs = options.timeoutMs ?? DEFAULT_AUTH_LOCK_TIMEOUT_MS;
 	const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
-	return enqueueInProcess(resolved, async () => {
-		const db = await openAuthLock(resolved, timeoutMs, pollMs);
-		try {
-			return await fn();
-		} finally {
+	const { signal } = options;
+	return enqueueInProcess(
+		resolved,
+		async () => {
+			const db = await openAuthLock(resolved, timeoutMs, pollMs, signal);
 			try {
-				db.exec("ROLLBACK");
-			} catch {
-				// Ignore rollback errors if no transaction is active.
+				return await fn();
+			} finally {
+				try {
+					db.exec("ROLLBACK");
+				} catch {
+					// Ignore rollback errors if no transaction is active.
+				}
+				db.close();
 			}
-			db.close();
-		}
-	});
+		},
+		signal,
+	);
 };

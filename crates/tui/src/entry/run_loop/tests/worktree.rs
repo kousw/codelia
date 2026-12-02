@@ -182,7 +182,7 @@ fn run_loop_escape_cancels_preflight_and_keeps_the_original_runtime() {
         &mut app,
         &mut terminal,
         ResolvedTerminalMode::Alternate,
-        &mut LoopRuntime::Host(&mut runtime),
+        &mut LoopRuntime::Host(&mut runtime, None),
         &mut None,
         &mut io,
     )
@@ -197,5 +197,65 @@ fn run_loop_escape_cancels_preflight_and_keeps_the_original_runtime() {
         .log
         .iter()
         .any(|line| line.plain_text() == "Opening checkout cancelled."));
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn local_runtime_write_error_exits_run_loop_even_while_child_is_alive() {
+    let args = [
+        "-c".to_owned(),
+        "exec 0<&-; echo '[runtime] ready'; exec sleep 5".to_owned(),
+    ];
+    let config = crate::app::runtime::RuntimeLaunchConfig {
+        command: "sh",
+        args: &args,
+    };
+    let launch = crate::app::runtime::launch::RuntimeLaunch::capture(Some(&config), None).unwrap();
+    let mut runtime =
+        crate::app::runtime::host::RuntimeHost::start(launch, std::sync::Arc::new(|| {})).unwrap();
+    assert_eq!(
+        runtime
+            .active_parts()
+            .0
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap(),
+        "[runtime] ready"
+    );
+    let _ = runtime
+        .active_parts()
+        .1
+        .send_line("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"initialize\"}\n");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while runtime.write_error().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(runtime.write_error().is_some());
+
+    let mut app = AppState {
+        terminal_uses_alternate_screen: true,
+        ..AppState::default()
+    };
+    let mut io = TestIo::new([]);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    run_loop(
+        &mut app,
+        &mut terminal,
+        ResolvedTerminalMode::Alternate,
+        &mut LoopRuntime::Host(&mut runtime, None),
+        &mut None,
+        &mut io,
+    )
+    .unwrap();
+
+    assert!(
+        app.log
+            .iter()
+            .any(|line| line.plain_text().contains("Runtime write failed")),
+        "expected local write failure notice in log: {:?}",
+        app.log
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+    );
     runtime.shutdown().unwrap();
 }

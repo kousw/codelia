@@ -221,7 +221,9 @@ export class AuthResolver {
 
 	async resolveProviderAuth(
 		provider: SupportedProvider,
+		signal?: AbortSignal,
 	): Promise<ProviderAuth> {
+		signal?.throwIfAborted();
 		if (!this.availableProviders.includes(provider))
 			throw new Error(`Unsupported provider: ${provider}`);
 		const existing = getChatProviderAuth(this.auth, provider);
@@ -233,9 +235,13 @@ export class AuthResolver {
 		}
 
 		if (provider === "openai") {
-			return this.promptOpenAiAuth();
+			return this.promptOpenAiAuth(signal);
 		}
-		return this.promptApiKey(provider, this.getApiKeyPromptLabel(provider));
+		return this.promptApiKey(
+			provider,
+			this.getApiKeyPromptLabel(provider),
+			signal,
+		);
 	}
 
 	private envApiKey(provider: string): string | undefined {
@@ -315,7 +321,7 @@ export class AuthResolver {
 		return { token: oauth.access_token, accountId: oauth.account_id };
 	}
 
-	private async promptOpenAiAuth(): Promise<ProviderAuth> {
+	private async promptOpenAiAuth(signal?: AbortSignal): Promise<ProviderAuth> {
 		const supportsPick = !!this.state.uiCapabilities?.supports_pick;
 		const supportsPrompt = !!this.state.uiCapabilities?.supports_prompt;
 		if (!supportsPick || !supportsPrompt) {
@@ -325,113 +331,129 @@ export class AuthResolver {
 			this.state.runtimeWorkingDir ?? undefined,
 		).catch(() => undefined);
 		const prefersDeviceCode =
-			resolveOAuthBrowserMode(configuredBrowser) === "manual";
-		const pick = await requestUiPick(this.state, {
-			title: "How would you like to connect OpenAI?",
-			items: prefersDeviceCode
-				? [
-						{
-							id: "device_code",
-							label: "ChatGPT Plus/Pro (device code)",
-							detail:
-								"Best for SSH/headless terminals; no localhost callback needed",
-						},
-						{
-							id: "oauth",
-							label: "ChatGPT Plus/Pro (OAuth)",
-							detail:
-								"Browser sign-in with localhost callback or pasted callback URL",
-						},
-						{
-							id: "api_key",
-							label: "OpenAI API key",
-							detail: "Use a standard OpenAI API key from platform settings",
-						},
-					]
-				: [
-						{
-							id: "oauth",
-							label: "ChatGPT Plus/Pro (OAuth)",
-							detail: "Recommended for local browser sign-in",
-						},
-						{
-							id: "device_code",
-							label: "ChatGPT Plus/Pro (device code)",
-							detail:
-								"Best for SSH/headless terminals; no localhost callback needed",
-						},
-						{
-							id: "api_key",
-							label: "OpenAI API key",
-							detail: "Use a standard OpenAI API key from platform settings",
-						},
-					],
-			multi: false,
-		});
+			resolveOAuthBrowserMode(
+				configuredBrowser,
+				undefined,
+				this.state.canOpenLocalBrowser,
+			) === "manual";
+		const pick = await requestUiPick(
+			this.state,
+			{
+				title: "How would you like to connect OpenAI?",
+				items: prefersDeviceCode
+					? [
+							{
+								id: "device_code",
+								label: "ChatGPT Plus/Pro (device code)",
+								detail:
+									"Best for SSH/headless terminals; no localhost callback needed",
+							},
+							{
+								id: "oauth",
+								label: "ChatGPT Plus/Pro (OAuth)",
+								detail:
+									"Browser sign-in with localhost callback or pasted callback URL",
+							},
+							{
+								id: "api_key",
+								label: "OpenAI API key",
+								detail: "Use a standard OpenAI API key from platform settings",
+							},
+						]
+					: [
+							{
+								id: "oauth",
+								label: "ChatGPT Plus/Pro (OAuth)",
+								detail: "Recommended for local browser sign-in",
+							},
+							{
+								id: "device_code",
+								label: "ChatGPT Plus/Pro (device code)",
+								detail:
+									"Best for SSH/headless terminals; no localhost callback needed",
+							},
+							{
+								id: "api_key",
+								label: "OpenAI API key",
+								detail: "Use a standard OpenAI API key from platform settings",
+							},
+						],
+				multi: false,
+			},
+			signal,
+		);
+		signal?.throwIfAborted();
 		const method = pick?.ids?.[0];
 		if (!method) {
 			throw new Error("auth selection cancelled");
 		}
 		if (method === "api_key") {
-			return this.promptApiKey("openai", "OpenAI API key");
+			return this.promptApiKey("openai", "OpenAI API key", signal);
 		}
 		if (method === "device_code") {
-			return this.promptOpenAiDeviceCode();
+			return this.promptOpenAiDeviceCode(signal);
 		}
 		if (method !== "oauth") {
 			throw new Error("unknown auth method");
 		}
-		return this.promptOpenAiOAuth();
+		return this.promptOpenAiOAuth(signal);
 	}
 
-	private async promptOpenAiDeviceCode(): Promise<ProviderAuth> {
+	private async promptOpenAiDeviceCode(
+		signal?: AbortSignal,
+	): Promise<ProviderAuth> {
 		const supportsConfirm = !!this.state.uiCapabilities?.supports_confirm;
 		if (!supportsConfirm) {
 			throw new Error("UI does not support device code confirmation");
 		}
-		const session = await createOpenAiDeviceCodeSession();
+		const session = await createOpenAiDeviceCodeSession(signal);
 		const configuredBrowser = await resolveAuthOAuthBrowser(
 			this.state.runtimeWorkingDir ?? undefined,
 		).catch(() => undefined);
-		const shouldAutoOpen = shouldAutoOpenOAuthBrowser(configuredBrowser);
-		const confirm = await requestUiConfirm(this.state, {
-			title: "OpenAI device code",
-			message: [
-				"Open this link in a browser and sign in:",
-				"",
-				session.verificationUrl,
-				"",
-				"Then enter this one-time code (expires in 15 minutes):",
-				"",
-				session.userCode,
-				"",
-				"Device codes are a common phishing target. Never share this code.",
-			].join("\n"),
-			confirm_label: shouldAutoOpen ? "Open browser" : "Continue",
-			cancel_label: "Cancel",
-			allow_remember: false,
-			allow_reason: false,
-		});
+		const shouldAutoOpen = shouldAutoOpenOAuthBrowser(
+			configuredBrowser,
+			undefined,
+			this.state.canOpenLocalBrowser,
+		);
+		const confirm = await requestUiConfirm(
+			this.state,
+			{
+				title: "OpenAI device code",
+				message: [
+					"Open this link in a browser and sign in:",
+					"",
+					session.verificationUrl,
+					"",
+					"Then enter this one-time code (expires in 15 minutes):",
+					"",
+					session.userCode,
+					"",
+					"Device codes are a common phishing target. Never share this code.",
+				].join("\n"),
+				confirm_label: shouldAutoOpen ? "Open browser" : "Continue",
+				cancel_label: "Cancel",
+				allow_remember: false,
+				allow_reason: false,
+			},
+			signal,
+		);
+		signal?.throwIfAborted();
 		if (!confirm?.ok) {
 			throw new Error("device code login cancelled");
 		}
-		if (shouldAutoOpen) {
+		if (shouldAutoOpen && this.state.canOpenLocalBrowser !== false) {
 			openBrowser(session.verificationUrl);
 		}
-		const tokens = await session.complete();
-		const accountId = extractAccountId(tokens);
-		const oauth: OAuthTokens = {
-			access_token: tokens.access_token,
-			refresh_token: tokens.refresh_token,
-			expires_at: Date.now() + (tokens.expires_in ?? 3600) * 1000,
-			...(accountId ? { account_id: accountId } : {}),
+		const tokens = await session.complete(signal);
+		const auth: ProviderAuth = {
+			method: "oauth",
+			oauth: toStoredOpenAiOAuth(tokens),
 		};
-		const auth: ProviderAuth = { method: "oauth", oauth };
-		await this.setProviderAuth("openai", auth);
+		await this.setProviderAuth("openai", auth, signal);
 		return auth;
 	}
 
-	private async promptOpenAiOAuth(): Promise<ProviderAuth> {
+	private async promptOpenAiOAuth(signal?: AbortSignal): Promise<ProviderAuth> {
 		const supportsConfirm = !!this.state.uiCapabilities?.supports_confirm;
 		const supportsPrompt = !!this.state.uiCapabilities?.supports_prompt;
 		if (!supportsConfirm) {
@@ -440,11 +462,18 @@ export class AuthResolver {
 		const configuredBrowser = await resolveAuthOAuthBrowser(
 			this.state.runtimeWorkingDir ?? undefined,
 		).catch(() => undefined);
-		const shouldAutoOpen = shouldAutoOpenOAuthBrowser(configuredBrowser);
+		const shouldAutoOpen = shouldAutoOpenOAuthBrowser(
+			configuredBrowser,
+			undefined,
+			this.state.canOpenLocalBrowser,
+		);
 		const canPasteCallback = !shouldAutoOpen && supportsPrompt;
 		const session = await createOAuthSession({
 			callbackMode: canPasteCallback ? "paste" : "server",
+			signal,
 		});
+		const abort = () => session.stop(true);
+		signal?.addEventListener("abort", abort, { once: true });
 		const messageLines = [
 			shouldAutoOpen
 				? "You're almost done. Open your browser to continue sign in."
@@ -454,31 +483,39 @@ export class AuthResolver {
 			"",
 			session.authUrl,
 		];
-		const confirm = await requestUiConfirm(this.state, {
-			title: "OpenAI OAuth",
-			message: messageLines.join("\n"),
-			confirm_label: shouldAutoOpen ? "Open browser" : "I opened it",
-			cancel_label: "Cancel",
-			allow_remember: false,
-			allow_reason: false,
-		});
-		if (!confirm?.ok) {
-			session.stop();
-			throw new Error("OAuth cancelled");
-		}
-		if (shouldAutoOpen) {
-			openBrowser(session.authUrl);
-		}
 		let tokens: OpenAiTokenResponse;
 		try {
+			const confirm = await requestUiConfirm(
+				this.state,
+				{
+					title: "OpenAI OAuth",
+					message: messageLines.join("\n"),
+					confirm_label: shouldAutoOpen ? "Open browser" : "I opened it",
+					cancel_label: "Cancel",
+					allow_remember: false,
+					allow_reason: false,
+				},
+				signal,
+			);
+			signal?.throwIfAborted();
+			if (!confirm?.ok) {
+				throw new Error("OAuth cancelled");
+			}
+			if (shouldAutoOpen && this.state.canOpenLocalBrowser !== false) {
+				openBrowser(session.authUrl);
+			}
 			if (canPasteCallback) {
-				const prompt = await requestUiPrompt(this.state, {
-					title: "OpenAI OAuth callback",
-					message:
-						"After sign in completes, paste the full redirected URL from the browser address bar. You can also paste just code=...&state=....",
-					multiline: false,
-					secret: true,
-				});
+				const prompt = await requestUiPrompt(
+					this.state,
+					{
+						title: "OpenAI OAuth callback",
+						message:
+							"After sign in completes, paste the full redirected URL from the browser address bar. You can also paste just code=...&state=....",
+						multiline: false,
+						secret: true,
+					},
+					signal,
+				);
 				const value = prompt?.value?.trim();
 				if (!value) {
 					throw new Error("OAuth cancelled");
@@ -487,53 +524,54 @@ export class AuthResolver {
 			} else {
 				tokens = await session.waitForTokens();
 			}
-		} catch (err) {
+		} finally {
+			signal?.removeEventListener("abort", abort);
 			session.stop();
-			throw err;
 		}
-		session.stop();
-		const accountId = extractAccountId(tokens);
-		const oauth: OAuthTokens = {
-			access_token: tokens.access_token,
-			refresh_token: tokens.refresh_token,
-			expires_at: Date.now() + (tokens.expires_in ?? 3600) * 1000,
-			...(accountId ? { account_id: accountId } : {}),
+		const auth: ProviderAuth = {
+			method: "oauth",
+			oauth: toStoredOpenAiOAuth(tokens),
 		};
-		const auth: ProviderAuth = { method: "oauth", oauth };
-		await this.setProviderAuth("openai", auth);
+		await this.setProviderAuth("openai", auth, signal);
 		return auth;
 	}
 
 	private async promptApiKey(
 		provider: SupportedProvider,
 		label: string,
+		signal?: AbortSignal,
 	): Promise<ProviderAuth> {
 		const supportsPrompt = !!this.state.uiCapabilities?.supports_prompt;
 		if (!supportsPrompt) {
 			throw new Error("UI does not support auth prompts");
 		}
-		const prompt = await requestUiPrompt(this.state, {
-			title: label,
-			message: `Paste your API key to continue. You can change it later with /logout ${provider}.`,
-			secret: true,
-		});
+		const prompt = await requestUiPrompt(
+			this.state,
+			{
+				title: label,
+				message: `Paste your API key to continue. You can change it later with /logout ${provider}.`,
+				secret: true,
+			},
+			signal,
+		);
 		const value = prompt?.value?.trim() ?? "";
 		if (!value) {
 			throw new Error("API key entry cancelled");
 		}
 		const auth = configuredApiKeyAuth(provider, value);
-		await this.setProviderAuth(provider, auth);
+		await this.setProviderAuth(provider, auth, signal);
 		return auth;
 	}
 
 	private async setProviderAuth(
 		provider: SupportedProvider,
 		auth: ProviderAuth,
+		signal?: AbortSignal,
 	): Promise<void> {
 		// Another provider may have been logged out since this resolver was created.
 		this.auth = await this.store.updateV2((latest) => {
 			setProviderChatAuth(latest, provider, auth);
 			return latest;
-		});
+		}, signal);
 	}
 }

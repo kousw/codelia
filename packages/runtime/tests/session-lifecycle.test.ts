@@ -10,27 +10,23 @@ import {
 	SessionStateStoreImpl,
 	SessionStoreWriterImpl,
 } from "@codelia/storage";
+import { ClientConnection } from "../src/rpc/connection";
 import { createHistoryHandlers } from "../src/rpc/history";
 import { createSessionUpdateHandler } from "../src/rpc/session-lifecycle";
+import { withRpcConnection } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
 
 async function capture(action: () => Promise<void>) {
-	const previous = process.stdout.write;
-	const lines: string[] = [];
-	process.stdout.write = ((chunk: string | Uint8Array) => {
-		lines.push(String(chunk));
-		return true;
-	}) as typeof process.stdout.write;
-	try {
-		await action();
-	} finally {
-		process.stdout.write = previous;
-	}
-	return lines
-		.join("")
-		.split("\n")
-		.filter(Boolean)
-		.map((line) => JSON.parse(line));
+	const replies: ReturnType<typeof JSON.parse>[] = [];
+	const connection = new ClientConnection({
+		write: (line, done) => {
+			replies.push(JSON.parse(line));
+			done();
+			return true;
+		},
+	});
+	await withRpcConnection(connection, action);
+	return replies;
 }
 
 test("invalid lifecycle updates and active-session archive cannot mutate storage", async () => {

@@ -22,6 +22,11 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         summary: "Configure Auto approve, check its status or turn it off",
     },
     SlashCommandSpec {
+        command: "/reconnect",
+        usage: "/reconnect",
+        summary: "Reconnect a disconnected SSH runtime (F5 keeps the composer draft)",
+    },
+    SlashCommandSpec {
         command: "/update",
         usage: "/update",
         summary: "Show the local CLI version and set the update mode",

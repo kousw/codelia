@@ -48,6 +48,7 @@ export const RuntimePerfSnapshotSchema = z
 		active_subagents: wireInt(),
 		max_concurrent_subagents: wireInt(),
 		backpressure_events: wireInt(),
+		dropped_delta_events: wireInt().optional(),
 		memory: RuntimeMemoryUsageSchema,
 	})
 	.meta({ id: "RuntimePerfSnapshot" });

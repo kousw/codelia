@@ -309,6 +309,13 @@ pub(super) fn handle_queue_command<'a>(
         return;
     };
 
+    if !app.runtime_ready() && matches!(subcommand, "steer" | "retry") {
+        app.push_line(
+            LogKind::Status,
+            "SSH runtime is unavailable. Wait for the connection or use /reconnect.",
+        );
+        return;
+    }
     match subcommand {
         "pick" if parts.next().is_none() => open_queue_steer_picker(app),
         "mode" => {

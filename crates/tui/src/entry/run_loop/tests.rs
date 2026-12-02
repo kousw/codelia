@@ -12,6 +12,8 @@ use std::sync::mpsc;
 type TestTerminal = Terminal<TestBackend>;
 
 #[cfg(unix)]
+mod remote;
+#[cfg(unix)]
 mod worktree;
 
 #[derive(Debug, PartialEq, Eq)]

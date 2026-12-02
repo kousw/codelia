@@ -42,7 +42,10 @@ pub(super) fn handle_session_open_response(
     }
     if let Some(result) = response.result {
         match decode_result::<methods::SessionOpen>(result) {
-            Ok(_) => app.telemetry.reset_session(),
+            Ok(opened) => {
+                app.bind_remote_session(Some(opened.session_id));
+                app.telemetry.reset_session();
+            }
             Err(error) => {
                 super::push_protocol_mismatch(app, &error);
                 return;

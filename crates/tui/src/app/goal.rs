@@ -407,6 +407,14 @@ pub(crate) fn handle_response(app: &mut AppState, response: &RpcResponse) -> boo
         ) && app.runtime_info.session_id.is_none()
         {
             app.runtime_info.session_id.clone_from(&snapshot.session_id);
+            if matches!(
+                kind,
+                Request::Change {
+                    bind_new_session: true
+                }
+            ) {
+                app.bind_remote_session(snapshot.session_id.clone());
+            }
         }
         if matches!(kind, Request::Change { .. }) && snapshot.can_continue {
             app.goal.suspended = false;

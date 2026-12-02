@@ -159,11 +159,15 @@ availability.
 
 UI side:
 - `supports_confirm`, `supports_prompt`, `supports_pick`
+- `can_open_local_browser: false` forces manual sign-in for this connection,
+  including when config requests automatic opening. OpenAI onboarding offers
+  device code first. Omission preserves the existing browser-mode defaults.
 - `supports_markdown`, `supports_images`
 - `supports_text_delta` (opt-in to provisional `text.delta` / `reasoning.delta`
   events; see 5.2)
-- Planned extension for remote-runtime mode: `supports_clipboard_read`
-  (see `dev-docs/specs/tui-remote-runtime-ssh.md`)
+- The TUI reads typed file selections from its own clipboard after
+  `Alt+V` and stages them for client-initiated `attachment.upload.*` RPCs.
+  The same upload flow works over SSH. See [Input attachments](./input-attachments.md).
 - `supports_auth_management` (client shows its own sign-in UI via `auth.*`;
   runtime skips startup onboarding, see 5.16)
 - `supports_context_usage` (opt-in to `run.context.usage` notifications, see 5.19)
@@ -739,8 +743,10 @@ triggers auth prompts). Returns `TelemetryGetResult` (`session_id`,
 `active_run_id`, `context` with breakdown, `session_summary`, `run_summary`,
 `recent_calls` (bounded to 64), `recent_tools` (bounded to 64), and `runtime`
 perf snapshot containing `startup_phases`, `agent_init_phases`,
-`active_subagents`, `max_concurrent_subagents`, `backpressure_events`, and
-`memory`). Used by TUI `/stats` (`/diag`) and Desktop telemetry panels.
+`active_subagents`, `max_concurrent_subagents`, `backpressure_events`,
+optional `dropped_delta_events`, and `memory`). The backpressure and delta-drop
+counters apply to the active connection. Used by TUI `/stats` (`/diag`) and
+Desktop telemetry panels.
 Authoritative schema is in `packages/protocol/src/telemetry.ts`.
 
 Notes:
@@ -1029,7 +1035,9 @@ type AuthLoginResult =
   without network validation and is never logged.
 - `oauth` / `device_code` return `pending` as soon as the URL/code exists; one
   pending login per runtime (a second gets `-32001`). `open_browser` defaults to
-  false (the client opens the URL). `callback: "loopback"` (default) uses the
+  false (the client opens the URL). The runtime ignores a browser-opening
+  request from a connection with `can_open_local_browser: false`.
+  `callback: "loopback"` (default) uses the
   localhost callback server; `paste` requires `auth.login.complete`.
 - Completion is reported once by the `auth.login.status` notification:
   `{ login_id, provider, method, status: "completed" | "failed" | "cancelled", message? }`
@@ -1257,7 +1265,7 @@ workspace and back the TUI's `/worktree` panel.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `worktree.list` | `{}` | Worktree entries with path, branch or detached state, current/primary/managed flags, ownership, Git lock, and cleanliness data |
+| `worktree.list` | `{workspace_only?: boolean}` | Canonical workspace and checkout paths, plus branch or detached state, current/primary/managed flags, ownership, Git lock, and cleanliness data. With `workspace_only`, the runtime returns its canonical startup workspace root and an empty list without consulting Git. Stale entries may retain their registered paths. |
 | `worktree.create` | `{ name?, base_ref?, detach? }` | The new entry and resolved `base_sha`, plus file inclusion and setup results when available |
 | `worktree.remove` | `{ target, force? }` | The removed path and the deleted branch, if any |
 | `worktree.prune` | `{}` | Counts for pruned state files, cleared stale PIDs, and removed empty directories |
@@ -1401,9 +1409,6 @@ When developing TUI/desktop as a “coding agent UI” you will likely need:
 - **Workspace API**: `workspace.list/read/search` for UI to display file tree / preview
 - **History API**: Get and export conversation history/tool history
 - **Task/ToDo**: `todos.update` etc. that works with planning tools
-- **Clipboard**: Handle copy/paste explicitly (useful in TUI)
-  - Planned concrete request for remote-runtime mode:
-    `ui.clipboard.read` (see `dev-docs/specs/tui-remote-runtime-ssh.md`)
 - **Shell execution**: user-initiated direct execution path
   - Implemented concrete request: `shell.exec`
     (see `dev-docs/specs/tui-bang-shell-mode.md`)

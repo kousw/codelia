@@ -83,6 +83,12 @@ describe("oauth utils", () => {
 		expect(resolveOAuthBrowserMode("manual", {})).toBe("manual");
 	});
 
+	test("a client without a local browser forces manual OAuth even with an auto override", () => {
+		expect(resolveOAuthBrowserMode(undefined, {}, false)).toBe("manual");
+		expect(shouldAutoOpenOAuthBrowser("auto", {}, false)).toBe(false);
+		expect(resolveOAuthBrowserMode("auto", {}, true)).toBe("auto");
+	});
+
 	test("readOAuthCallbackCode accepts full callback URLs and query strings", () => {
 		expect(
 			readOAuthCallbackCode(

@@ -10,7 +10,7 @@ import { createMcpOAuthSession, type McpOAuthSession } from "./oauth";
 
 export type McpOAuthPromptGateway = {
 	runId?: string;
-	supportsPrompt: boolean;
+	supportsPrompt: () => boolean;
 	waitForConfirmSupport: () => Promise<boolean>;
 	confirm: (params: UiConfirmRequestParams) => Promise<UiConfirmResult | null>;
 	prompt: (params: UiPromptRequestParams) => Promise<UiPromptResult | null>;
@@ -44,7 +44,7 @@ export const requestMcpOAuthTokens = async (
 	if (
 		!nextOAuth.client_id &&
 		!nextOAuth.registration_url &&
-		gateway.supportsPrompt
+		gateway.supportsPrompt()
 	) {
 		const prompt = await gateway.prompt({
 			run_id: gateway.runId,
@@ -69,7 +69,7 @@ export const requestMcpOAuthTokens = async (
 	}
 
 	const shouldAutoOpen = gateway.shouldAutoOpenBrowser();
-	const canPasteCallback = !shouldAutoOpen && gateway.supportsPrompt;
+	const canPasteCallback = !shouldAutoOpen && gateway.supportsPrompt();
 	let session: McpOAuthSession;
 	try {
 		session = await createMcpOAuthSession(
@@ -126,7 +126,7 @@ export const requestMcpOAuthTokens = async (
 			allow_reason: false,
 		});
 		if (signal?.aborted || !confirm?.ok) return null;
-		if (shouldAutoOpen) {
+		if (shouldAutoOpen && gateway.shouldAutoOpenBrowser()) {
 			gateway.openBrowser(session.authUrl);
 		}
 		if (canPasteCallback) {

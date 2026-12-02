@@ -1,8 +1,8 @@
 use crate::app::state::worktree::WorktreeOpenAvailability;
 use crate::app::state::{worktree_branch_label, WorktreeActionPickerState, WorktreeListPanelState};
 use crate::protocol::WorktreeEntry;
+use codelia_runtime_client::sanitize_remote_display;
 
-use super::dialogs::visible_approval_message;
 use super::types::PanelView;
 
 pub(super) fn list_view(panel: &WorktreeListPanelState) -> PanelView {
@@ -26,7 +26,9 @@ fn row(worktree: &WorktreeEntry) -> String {
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .unwrap_or(&worktree.path);
-    let mut row = format!("{} | {dir}", worktree_branch_label(worktree));
+    let branch = sanitize_remote_display(&worktree_branch_label(worktree));
+    let dir = sanitize_remote_display(dir);
+    let mut row = format!("{branch} | {dir}");
     for (active, badge) in [
         (worktree.is_main, " [main]"),
         (worktree.is_current, " [current]"),
@@ -62,10 +64,7 @@ pub(super) fn action_view(
         return PanelView {
             title: Some("Confirm force removal".into()),
             lines: vec![
-                format!(
-                    "Path: {}",
-                    visible_approval_message(&worktree.path.replace('\n', "\\n"))
-                ),
+                format!("Path: {}", sanitize_remote_display(&worktree.path)),
                 format!("Active: {active} · Dirty: {dirty}"),
                 "Local changes will be discarded. Y remove · Esc cancel".into(),
             ],
@@ -97,7 +96,10 @@ pub(super) fn action_view(
     let header_index = removal_block.map(|_| 0);
     let selected = picker.selected + usize::from(header_index.is_some());
     PanelView {
-        title: Some(format!("Worktree {}", picker.worktree.path)),
+        title: Some(format!(
+            "Worktree {}",
+            sanitize_remote_display(&picker.worktree.path)
+        )),
         lines,
         header_index,
         selected: Some(selected),
@@ -153,6 +155,57 @@ mod tests {
         assert!(text.contains("> (detached) | feature [main] [current] [managed] [active] [locked] [dirty] [prunable]"));
         assert!(text.contains("+ New worktree"));
         assert!(text.contains("Prune stale worktrees"));
+    }
+
+    #[test]
+    fn worktree_panels_sanitize_paths_without_changing_the_rpc_target() {
+        use crate::app::handlers::worktree::handle_action_key;
+        use crate::app::runtime::MockRuntimeTx;
+        use crate::app::{AppState, LocalPanel};
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let raw_path = "/srv/fea\u{202e}t\u{1b}ure\u{200b}";
+        let mut entry = worktree();
+        entry.path = raw_path.into();
+        entry.branch = Some("ba\u{2067}d\nranch".into());
+        entry.detached = false;
+        entry.is_main = false;
+        entry.is_current = false;
+        entry.locked = false;
+        let list = WorktreeListPanelState {
+            worktrees: vec![entry.clone()],
+            ..Default::default()
+        };
+        assert!(render(list_view(&list)).contains("badranch | feature"));
+        let mut picker = WorktreeActionPickerState {
+            worktree: entry,
+            list,
+            selected: 3,
+            confirm_force_remove: false,
+        };
+        assert_eq!(
+            action_view(&picker, WorktreeOpenAvailability::Available)
+                .title
+                .as_deref(),
+            Some("Worktree /srv/feature")
+        );
+        picker.confirm_force_remove = true;
+        assert!(
+            render(action_view(&picker, WorktreeOpenAvailability::Available))
+                .contains("Path: /srv/feature")
+        );
+
+        let mut app = AppState::default();
+        app.runtime_info.supports_worktree_management = true;
+        app.overlays.local_panel = Some(LocalPanel::WorktreeActionPicker(picker));
+        let mut tx = MockRuntimeTx::default();
+        assert!(handle_action_key(
+            &mut app,
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            &mut tx
+        ));
+        assert_eq!(tx.sent[0]["params"]["target"], raw_path);
     }
 
     #[test]

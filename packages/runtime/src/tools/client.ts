@@ -83,6 +83,7 @@ export const createClientToolAdapters = ({
 	if (!tools?.length) return [];
 	const nativeTui =
 		state.effectiveEnvironment.sourcePreset === "tui-local" &&
+		state.canOpenLocalBrowser !== false &&
 		state.lastClientInfo?.name === "codelia-tui" &&
 		process.env.CODELIA_NATIVE_TUI_PARENT_PID === String(process.ppid);
 	const existingNames = new Set(existingTools.map((tool) => tool.name));

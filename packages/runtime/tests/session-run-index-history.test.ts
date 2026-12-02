@@ -10,6 +10,8 @@ import {
 	SessionStateStoreImpl,
 	SessionStoreWriterImpl,
 } from "@codelia/storage";
+import { ClientConnection } from "../src/rpc/connection";
+import { withRpcConnection } from "../src/rpc/transport";
 import { createHistoryHandlers } from "../src/rpc/history";
 
 const ENV_KEYS = [
@@ -142,17 +144,17 @@ async function history(
 			replay.push({ runId, seq, event });
 		},
 	});
-	const write = process.stdout.write;
 	let output = "";
-	process.stdout.write = ((chunk: string | Uint8Array) => {
-		output += String(chunk);
-		return true;
-	}) as typeof process.stdout.write;
-	try {
-		await handler.handleSessionHistory("h", params);
-	} finally {
-		process.stdout.write = write;
-	}
+	const connection = new ClientConnection({
+		write: (line, done) => {
+			output += line;
+			done();
+			return true;
+		},
+	});
+	await withRpcConnection(connection, () =>
+		handler.handleSessionHistory("h", params),
+	);
 	const response = JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
 	return { replay, result: response.result };
 }

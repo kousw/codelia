@@ -29,6 +29,7 @@ implemented behavior.
 | [`runtime-environment-contract.md`](./runtime-environment-contract.md) | Partial | Implemented MVP embedding boundary plus future axes |
 | [`ui-protocol.md`](./ui-protocol.md) | Mixed | Implemented runtime protocol and planned extensions |
 | [`protocol-codegen.md`](./protocol-codegen.md) | Implemented | Zod protocol schemas, method catalog, standalone `crates/protocol` crate, method table and shared fixtures (B-024) |
+| [`runtime-client.md`](./runtime-client.md) | Partial | Shared Rust runtime-connection crate (`crates/runtime-client`) architecture, invariants, and TUI/GPUI consumer contract |
 | [`storage-layout.md`](./storage-layout.md) | Unstated | Local storage layout and ownership |
 
 ## Agent, context, and orchestration
@@ -120,7 +121,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`tui-inline-scrollback-validation.md`](./tui-inline-scrollback-validation.md) | Implemented | Inline scrollback validation record |
 | [`tui-input-queueing.md`](./tui-input-queueing.md) | Implemented | Local in-memory prompt FIFO and queue commands |
 | [`tui-run-steer.md`](./tui-run-steer.md) | Implemented | Mid-run steer injection at safe step boundaries with queue fallback |
-| [`tui-remote-runtime-ssh.md`](./tui-remote-runtime-ssh.md) | Proposed | Remote runtime over SSH |
+| [`tui-remote-runtime-ssh.md`](./tui-remote-runtime-ssh.md) | Partial | Remote runtime over SSH (Stage 0 + Stage 1 implemented; Stage 2+ resident attach/resync planned) |
 | [`tui-wrap-indent-continuation.md`](./tui-wrap-indent-continuation.md) | Proposed | Wrapped-line indentation |
 
 ## Desktop

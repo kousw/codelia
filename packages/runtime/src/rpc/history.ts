@@ -23,7 +23,7 @@ import {
 } from "@codelia/storage";
 import { repositorySessionMatcher } from "../worktree/session-roots";
 import { sendRequestResult } from "./protocol";
-import { send, sendError } from "./transport";
+import { sendAsync, sendError } from "./transport";
 
 export type SessionRunIndexReader = {
 	/** Root that entry `rel_path` values are relative to. */
@@ -289,23 +289,20 @@ const collectIndexedSessionRuns = async (
 
 const readJsonl = readRunLogLines;
 
-const sendHistoryEvent = (
+export const historyEventNotification = (
 	runId: string,
 	seq: number,
 	event: AgentEvent,
-): void => {
-	const notify: RpcNotification = {
-		jsonrpc: "2.0",
-		method: "agent.event",
-		params: {
-			run_id: runId,
-			seq,
-			event,
-			meta: { replayed: true },
-		},
-	};
-	send(notify);
-};
+): RpcNotification => ({
+	jsonrpc: "2.0",
+	method: "agent.event",
+	params: {
+		run_id: runId,
+		seq,
+		event,
+		meta: { replayed: true },
+	},
+});
 
 export const createHistoryHandlers = ({
 	sessionStateStore,
@@ -317,7 +314,8 @@ export const createHistoryHandlers = ({
 	getCurrentWorkspaceRoot,
 	supportsRepositoryScope = false,
 	buildResumeDiffSummary,
-	sendHistoryEvent: emitHistoryEvent = sendHistoryEvent,
+	sendHistoryEvent: emitHistoryEvent = (runId, seq, event) =>
+		sendAsync(historyEventNotification(runId, seq, event)),
 }: HistoryHandlersDeps): {
 	handleSessionList: (id: string, params: SessionListParams) => Promise<void>;
 	handleSessionHistory: (

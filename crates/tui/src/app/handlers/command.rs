@@ -64,6 +64,19 @@ pub(crate) fn handle_enter(
     tx: &mut dyn RuntimeTx,
     effects: &mut Vec<Effect>,
 ) -> bool {
+    let raw_input = app.input.current().to_string();
+    let trimmed = raw_input.trim().to_string();
+    let mut parts = trimmed.split_whitespace();
+    let command = parts.next().unwrap_or_default();
+    if !app.bang_input_mode && command == "/reconnect" {
+        if parts.next().is_some() {
+            app.push_line(LogKind::Status, "usage: /reconnect");
+        } else {
+            app.request_reconnect();
+            app.input.clear();
+        }
+        return true;
+    }
     if app.has_pending_clipboard_import() {
         app.push_line(
             LogKind::Status,
@@ -71,15 +84,23 @@ pub(crate) fn handle_enter(
         );
         return true;
     }
-    let raw_input = app.input.current().to_string();
-    let trimmed = raw_input.trim().to_string();
     if trimmed.is_empty() {
         app.input.clear();
         return true;
     }
-
-    let mut parts = trimmed.split_whitespace();
-    let command = parts.next().unwrap_or_default();
+    if !app.runtime_ready()
+        && (app.bang_input_mode
+            || !matches!(
+                command,
+                "/image" | "/help" | "/errors" | "/update" | "/perf" | "/queue"
+            ))
+    {
+        app.push_line(
+            LogKind::Status,
+            "SSH runtime is unavailable. Wait for the connection or use /reconnect.",
+        );
+        return true;
+    }
     if app.referenced_attachment_count() > 0
         && (app.bang_input_mode
             || trimmed.starts_with('!')
@@ -181,13 +202,6 @@ pub(crate) fn start_prompt_run(
     raw_input: &str,
 ) -> bool {
     prompt::start_prompt_run(app, tx, raw_input)
-}
-
-pub(crate) fn insert_pending_prompt_ordered(
-    queue: &mut std::collections::VecDeque<crate::app::PendingPromptRun>,
-    item: crate::app::PendingPromptRun,
-) {
-    prompt::insert_pending_prompt_ordered(queue, item);
 }
 
 #[cfg(test)]
@@ -502,6 +516,30 @@ mod tests {
                 .iter()
                 .any(|line| line.plain_text().contains(QUEUE_EMPTY_MESSAGE)));
         });
+    }
+
+    #[test]
+    fn disconnected_ssh_can_list_and_cancel_queued_prompts() {
+        let mut app = AppState {
+            remote: Some(crate::app::RemoteConnection::new(
+                codelia_runtime_client::RemoteTarget::parse("fixture").unwrap(),
+            )),
+            ..AppState::default()
+        };
+        app.remote_disconnected("EOF".into());
+        app.pending_prompt_queue.push_back(queued_prompt(
+            "q1",
+            0,
+            json!({"type":"text","text":"queued input"}),
+        ));
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("/queue");
+        assert!(handle_enter(&mut app, &mut tx, &mut Vec::new()));
+        assert!(app.log.last().unwrap().plain_text().contains("q1"));
+        app.input.set_from("/queue cancel q1");
+        assert!(handle_enter(&mut app, &mut tx, &mut Vec::new()));
+        assert!(app.pending_prompt_queue.is_empty());
+        assert!(tx.sent.is_empty());
     }
 
     #[test]

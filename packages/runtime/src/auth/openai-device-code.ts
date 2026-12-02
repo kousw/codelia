@@ -66,13 +66,16 @@ const readResponseSnippet = async (response: Response): Promise<string> => {
 	return text ? text.slice(0, 500) : "(empty)";
 };
 
-const requestDeviceCodeStart = async (): Promise<{
+const requestDeviceCodeStart = async (
+	signal?: AbortSignal,
+): Promise<{
 	deviceAuthId: string;
 	userCode: string;
 	intervalSeconds: number;
 }> => {
 	const response = await fetch(`${ISSUER}/api/accounts/deviceauth/usercode`, {
 		method: "POST",
+		...(signal ? { signal } : {}),
 		headers: {
 			"Content-Type": "application/json",
 			Accept: "application/json",
@@ -164,32 +167,37 @@ const pollDeviceCodeAuthorization = async (
 	throw new Error("OpenAI device code login timed out after 15 minutes");
 };
 
-export const createOpenAiDeviceCodeSession =
-	async (): Promise<OpenAiDeviceCodeSession> => {
-		const start = await requestDeviceCodeStart();
-		return {
-			verificationUrl: `${ISSUER}/codex/device`,
-			userCode: start.userCode,
-			complete: async (signal) => {
-				const authCode = await pollDeviceCodeAuthorization(
-					start.deviceAuthId,
-					start.userCode,
-					start.intervalSeconds,
-					signal,
-				).catch((error: unknown) => {
-					if (signal?.aborted) throw cancelledError();
-					throw error;
-				});
+export const createOpenAiDeviceCodeSession = async (
+	signal?: AbortSignal,
+): Promise<OpenAiDeviceCodeSession> => {
+	const start = await requestDeviceCodeStart(signal);
+	return {
+		verificationUrl: `${ISSUER}/codex/device`,
+		userCode: start.userCode,
+		complete: async (signal) => {
+			const authCode = await pollDeviceCodeAuthorization(
+				start.deviceAuthId,
+				start.userCode,
+				start.intervalSeconds,
+				signal,
+			).catch((error: unknown) => {
 				if (signal?.aborted) throw cancelledError();
-				const pkce: OAuthPkce = {
-					challenge: authCode.code_challenge,
-					verifier: authCode.code_verifier,
-				};
-				return exchangeCodeForTokens(
-					authCode.authorization_code,
-					`${ISSUER}/deviceauth/callback`,
-					pkce,
-				);
-			},
-		};
+				throw error;
+			});
+			if (signal?.aborted) throw cancelledError();
+			const pkce: OAuthPkce = {
+				challenge: authCode.code_challenge,
+				verifier: authCode.code_verifier,
+			};
+			return exchangeCodeForTokens(
+				authCode.authorization_code,
+				`${ISSUER}/deviceauth/callback`,
+				pkce,
+				signal,
+			).catch((error: unknown) => {
+				if (signal?.aborted) throw cancelledError();
+				throw error;
+			});
+		},
 	};
+};

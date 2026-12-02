@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { Readable } from "node:stream";
 import type { PermissionsConfig, SubagentConfig } from "@codelia/config";
 import type {
 	RunEventStoreFactory,
@@ -24,6 +25,7 @@ import type {
 	ResolvedSkillsConfig,
 	WriteTarget,
 } from "./config";
+import type { RpcTransport } from "./rpc/connection";
 import type { SubagentExecutorFactory } from "./subagents/contracts";
 import type { TaskManager } from "./tasks";
 
@@ -176,7 +178,16 @@ export type RuntimeHostAdapters = {
 	toolProviders?: ToolProvider[];
 };
 
+export type RuntimeLifetime = "connection-bound" | "leased";
+
 export type RuntimeOptions = {
+	lifetime?: RuntimeLifetime;
+	input?: Readable;
+	transport?: RpcTransport;
+	workingDir?: string;
+	sandboxMode?: SandboxMode;
+	/** Supplied by the CLI when it has already parsed the startup settings. */
+	sandboxModeSource?: "cli";
 	environment?: RuntimeEnvironmentInput;
 	adapters?: RuntimeHostAdapters;
 };
@@ -198,6 +209,7 @@ export type EffectiveEnvironmentSummary = {
 
 export type EffectiveRuntimeEnvironment = RuntimeEnvironmentContract & {
 	sourcePreset?: RuntimeEnvironmentPreset;
+	sandboxModeSource?: "cli";
 	adapters: RuntimeHostAdapters;
 	resolvedTools: {
 		modelVisible: string[];
@@ -380,6 +392,10 @@ export const resolveRuntimeEnvironment = (
 			adapters.shellPath.includes("\0"))
 	)
 		throw new Error("Invalid adapters.shellPath");
+	if (options.workingDir !== undefined)
+		contract.workspace.root = options.workingDir;
+	if (options.sandboxMode !== undefined)
+		contract.workspace.sandboxMode = options.sandboxMode;
 	if (
 		contract.workspace.sandboxMode !== undefined &&
 		!parseSandboxMode(contract.workspace.sandboxMode)
@@ -478,6 +494,9 @@ export const resolveRuntimeEnvironment = (
 	return {
 		...contract,
 		...(sourcePreset ? { sourcePreset } : {}),
+		...(options.sandboxMode !== undefined && options.sandboxModeSource === "cli"
+			? { sandboxModeSource: "cli" }
+			: {}),
 		adapters,
 		resolvedTools,
 		summary,

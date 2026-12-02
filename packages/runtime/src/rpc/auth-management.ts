@@ -64,7 +64,8 @@ type PendingLogin = {
 	provider: string;
 	method: "oauth" | "device_code";
 	settled: boolean;
-	stop: () => void;
+	stop: (closeConnections?: boolean) => void;
+	cleanup?: () => void;
 	completeFromInput?: (input: string) => Promise<OpenAiTokenResponse>;
 };
 
@@ -100,15 +101,17 @@ const invalidateForProvider = (state: RuntimeState, provider: string): void => {
 const saveProviderAuth = async (
 	provider: string,
 	auth: ProviderAuth,
+	signal?: AbortSignal,
 ): Promise<void> => {
 	await new AuthStore().updateV2((file) => {
 		setProviderChatAuth(file, provider, auth);
-	});
+	}, signal);
 };
 
 export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 	let pending: PendingLogin | null = null;
 	let loginSeq = 0;
+	let loginAdmissionClosed = false;
 
 	const rejectUnsupported = (id: string): boolean => {
 		if (supportsAuthManagement(state)) return false;
@@ -137,14 +140,16 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 		);
 	};
 
-	const settle = (login: PendingLogin): boolean => {
+	const settle = (login: PendingLogin, closeConnections = false): boolean => {
 		if (login.settled) return false;
 		login.settled = true;
+		login.cleanup?.();
+		login.cleanup = undefined;
 		if (pending === login) pending = null;
 		try {
-			login.stop();
+			login.stop(closeConnections);
 		} catch {
-			/* stopping is best effort */
+			log("auth callback cleanup failed");
 		}
 		return true;
 	};
@@ -157,10 +162,14 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 		// success while the credential is still written.
 		if (!settle(login)) return;
 		try {
-			await saveProviderAuth(login.provider, {
-				method: "oauth",
-				oauth: toStoredOpenAiOAuth(tokens),
-			});
+			await saveProviderAuth(
+				login.provider,
+				{
+					method: "oauth",
+					oauth: toStoredOpenAiOAuth(tokens),
+				},
+				state.connection.inputSignal,
+			);
 		} catch {
 			notifyLogin(login, "failed", "saving credentials failed");
 			return;
@@ -380,6 +389,13 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 			});
 			return;
 		}
+		if (loginAdmissionClosed || state.connection.isInputClosed) {
+			sendError(id, {
+				code: RPC_ERROR_CODE.USER_CANCELLED,
+				message: "client disconnected",
+			});
+			return;
+		}
 		if (!providers.includes(provider)) {
 			sendError(id, {
 				code: RPC_ERROR_CODE.INVALID_PARAMS,
@@ -407,19 +423,29 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 				});
 				return;
 			}
-			let saved: "saved" | "busy";
+			let saved: "saved" | "busy" | "cancelled";
 			try {
 				// Recheck idleness under the admission lock so no run starts mid-write.
 				saved = await state.withAdmissionLock(async () => {
+					if (loginAdmissionClosed || state.connection.isInputClosed)
+						return "cancelled" as const;
 					if (state.activeRunId) return "busy" as const;
 					await saveProviderAuth(
 						provider,
 						configuredApiKeyAuth(provider, apiKey),
+						state.connection.inputSignal,
 					);
 					invalidateForProvider(state, provider);
 					return "saved" as const;
 				});
 			} catch {
+				if (loginAdmissionClosed || state.connection.isInputClosed) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.USER_CANCELLED,
+						message: "login cancelled",
+					});
+					return;
+				}
 				sendError(id, {
 					code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
 					message: "saving credentials failed",
@@ -430,6 +456,13 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 				sendError(id, {
 					code: RPC_ERROR_CODE.RUNTIME_BUSY,
 					message: "runtime busy",
+				});
+				return;
+			}
+			if (saved === "cancelled") {
+				sendError(id, {
+					code: RPC_ERROR_CODE.USER_CANCELLED,
+					message: "login cancelled",
 				});
 				return;
 			}
@@ -461,7 +494,16 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 			return;
 		}
 		const openInBrowser = typed.open_browser === true;
+		const connectionSignal = state.connection.inputSignal;
+		if (loginAdmissionClosed || connectionSignal.aborted) {
+			sendError(id, {
+				code: RPC_ERROR_CODE.USER_CANCELLED,
+				message: "client disconnected",
+			});
+			return;
+		}
 		loginSeq += 1;
+		const abort = new AbortController();
 		// Reserve the single pending slot before any await so concurrent requests
 		// cannot both start a login; session hooks are attached once it exists.
 		const login: PendingLogin = {
@@ -469,16 +511,23 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 			provider,
 			method,
 			settled: false,
-			stop: () => {},
+			stop: () => abort.abort(),
+		};
+		const onDisconnect = () => {
+			settle(login, true);
+		};
+		connectionSignal.addEventListener("abort", onDisconnect, { once: true });
+		login.cleanup = () => {
+			connectionSignal.removeEventListener("abort", onDisconnect);
 		};
 		pending = login;
 		/** True when the login was cancelled while its session was being created. */
-		const cancelledDuringSetup = (stop: () => void): boolean => {
+		const cancelledDuringSetup = (stop: PendingLogin["stop"]): boolean => {
 			if (!login.settled) {
 				login.stop = stop;
 				return false;
 			}
-			stop();
+			stop(true);
 			sendError(id, {
 				code: RPC_ERROR_CODE.USER_CANCELLED,
 				message: "login cancelled",
@@ -489,8 +538,15 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 			if (method === "oauth") {
 				const session = await createOAuthSession({
 					callbackMode: typed.callback === "paste" ? "paste" : "server",
+					signal: abort.signal,
 				});
-				if (cancelledDuringSetup(session.stop)) return;
+				if (
+					cancelledDuringSetup((closeConnections) => {
+						abort.abort();
+						session.stop(closeConnections);
+					})
+				)
+					return;
 				login.completeFromInput = session.completeFromInput;
 				sendRequestResult("auth.login", id, {
 					status: "pending",
@@ -499,7 +555,8 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 					method,
 					auth_url: session.authUrl,
 				} satisfies AuthLoginResult);
-				if (openInBrowser) openBrowser(session.authUrl);
+				if (openInBrowser && state.canOpenLocalBrowser !== false)
+					openBrowser(session.authUrl);
 				if (typed.callback !== "paste") {
 					session.waitForTokens().then(
 						(tokens) => finishLogin(login, tokens),
@@ -507,8 +564,7 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 					);
 				}
 			} else {
-				const session = await createOpenAiDeviceCodeSession();
-				const abort = new AbortController();
+				const session = await createOpenAiDeviceCodeSession(abort.signal);
 				if (cancelledDuringSetup(() => abort.abort())) return;
 				sendRequestResult("auth.login", id, {
 					status: "pending",
@@ -518,7 +574,8 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 					verification_url: session.verificationUrl,
 					user_code: session.userCode,
 				} satisfies AuthLoginResult);
-				if (openInBrowser) openBrowser(session.verificationUrl);
+				if (openInBrowser && state.canOpenLocalBrowser !== false)
+					openBrowser(session.verificationUrl);
 				session.complete(abort.signal).then(
 					(tokens) => finishLogin(login, tokens),
 					(error) => failLogin(login, error),
@@ -526,8 +583,15 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 			}
 			log(`auth.login pending provider=${provider} method=${method}`);
 		} catch (error) {
-			login.settled = true;
-			if (pending === login) pending = null;
+			const cancelled = login.settled;
+			settle(login);
+			if (cancelled) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.USER_CANCELLED,
+					message: "login cancelled",
+				});
+				return;
+			}
 			sendError(id, {
 				code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
 				message: `auth login failed: ${failureMessage(error)}`,
@@ -592,7 +656,7 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 			sendRequestResult("auth.login.cancel", id, { cancelled: false });
 			return;
 		}
-		settle(login);
+		settle(login, true);
 		sendRequestResult("auth.login.cancel", id, { cancelled: true });
 		notifyLogin(login, "cancelled");
 		log(`auth.login cancelled provider=${login.provider}`);
@@ -721,9 +785,23 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 		}
 	};
 
+	const loginRequests = new Set<Promise<void>>();
 	return {
 		handleStatus,
-		handleLogin,
+		handleLogin: async (id: string, raw: unknown) => {
+			const request = handleLogin(id, raw);
+			loginRequests.add(request);
+			try {
+				await request;
+			} finally {
+				loginRequests.delete(request);
+			}
+		},
+		cancelPendingLogin: async () => {
+			loginAdmissionClosed = true;
+			if (pending) settle(pending, true);
+			await Promise.allSettled(loginRequests);
+		},
 		handleLoginComplete,
 		handleLoginCancel,
 		handleResolveConflict,

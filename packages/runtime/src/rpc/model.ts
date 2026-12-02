@@ -264,7 +264,10 @@ const resolveOpenRouterApiKeyWithPrompt = async ({
 		throw new Error("OpenRouter API key is required");
 	}
 	const authResolver = await createEnvironmentAuthResolver(state, log);
-	const auth = await authResolver.resolveProviderAuth("openrouter");
+	const auth = await authResolver.resolveProviderAuth(
+		"openrouter",
+		state.connection.inputSignal,
+	);
 	if (auth.method !== "api_key") {
 		throw new Error("OpenRouter API key is required");
 	}

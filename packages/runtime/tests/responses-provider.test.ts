@@ -12,6 +12,7 @@ import { resolveEffectiveModelConfig } from "../src/effective-model";
 import { createRuntimeModel } from "../src/model-factory";
 import { buildModelRegistry } from "../src/model-registry";
 import { buildProviderModelList, createModelHandlers } from "../src/rpc/model";
+import { withRpcConnection } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
 import { AgentTreeCoordinator } from "../src/subagents/coordinator";
 import { createProcessSubagentFactory } from "../src/subagents/process-executor";
@@ -154,28 +155,38 @@ describe("configured Responses endpoints", () => {
 			return true;
 		}) as typeof process.stdout.write;
 		try {
-			await handlers.handleModelList("list", {
-				provider: "home",
-				include_details: true,
-			});
-			await handlers.handleModelSet("set", {
-				provider: "home",
-				name: "model",
-				scope: "session",
-				reasoning: "high",
-			});
-			await handlers.handleModelSet("bad-effort", {
-				provider: "home",
-				name: "model",
-				scope: "session",
-				reasoning: "max",
-			});
-			await handlers.handleModelSet("bad-model", {
-				provider: "home",
-				name: "missing",
-				scope: "session",
-			});
-			await handlers.handleModelList("bad-provider", { provider: "missing" });
+			await withRpcConnection(state.connection, () =>
+				handlers.handleModelList("list", {
+					provider: "home",
+					include_details: true,
+				}),
+			);
+			await withRpcConnection(state.connection, () =>
+				handlers.handleModelSet("set", {
+					provider: "home",
+					name: "model",
+					scope: "session",
+					reasoning: "high",
+				}),
+			);
+			await withRpcConnection(state.connection, () =>
+				handlers.handleModelSet("bad-effort", {
+					provider: "home",
+					name: "model",
+					scope: "session",
+					reasoning: "max",
+				}),
+			);
+			await withRpcConnection(state.connection, () =>
+				handlers.handleModelSet("bad-model", {
+					provider: "home",
+					name: "missing",
+					scope: "session",
+				}),
+			);
+			await withRpcConnection(state.connection, () =>
+				handlers.handleModelList("bad-provider", { provider: "missing" }),
+			);
 		} finally {
 			process.stdout.write = original;
 		}
@@ -306,7 +317,9 @@ describe("configured Responses endpoints", () => {
 				return true;
 			}) as typeof process.stdout.write;
 			try {
-				await handlers.handleModelSet("set", params);
+				await withRpcConnection(state.connection, () =>
+					handlers.handleModelSet("set", params),
+				);
 			} finally {
 				process.stdout.write = original;
 			}

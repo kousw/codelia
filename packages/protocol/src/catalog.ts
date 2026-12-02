@@ -3,7 +3,7 @@
 // the Rust types. Enforcement of gates stays in the runtime and clients.
 // See dev-docs/specs/protocol-codegen.md section 4.
 import { GoalOfferSchema, GoalSnapshotSchema } from "@codelia/shared-types";
-import type { z } from "zod";
+import { z } from "zod";
 import {
 	AttachmentUploadBeginParamsSchema,
 	AttachmentUploadBeginResultSchema,
@@ -152,13 +152,17 @@ import {
 	WorktreeCreateParamsSchema,
 	WorktreeCreateResultSchema,
 	WorktreeErrorDataSchema,
-	WorktreeListParamsSchema,
 	WorktreeListResultSchema,
 	WorktreePruneParamsSchema,
 	WorktreePruneResultSchema,
 	WorktreeRemoveParamsSchema,
 	WorktreeRemoveResultSchema,
 } from "./worktree";
+
+export const WorktreeListParamsSchema = z
+	.strictObject({ workspace_only: z.boolean().optional() })
+	.meta({ id: "WorktreeListParams" });
+export type WorktreeListParams = z.infer<typeof WorktreeListParamsSchema>;
 
 /** Side that sends the request or notification. */
 export type ProtocolSide = "ui" | "runtime";

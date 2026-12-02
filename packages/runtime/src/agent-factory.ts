@@ -92,8 +92,8 @@ import {
 	SkillsResolver,
 } from "./skills";
 import type { AgentTreeCoordinator } from "./subagents/coordinator";
-import { subagentSpawnSchema } from "./subagents/spawn-input";
 import { formatAgentMessages } from "./subagents/mailbox";
+import { subagentSpawnSchema } from "./subagents/spawn-input";
 import type { TaskManager } from "./tasks";
 import { composeRuntimeTools, loadRuntimeHostTools } from "./tool-composition";
 import { createTools } from "./tools";
@@ -133,6 +133,9 @@ export const requestMcpOAuthTokens = async (
 	errorMessage: string,
 	signal?: AbortSignal,
 ): Promise<McpOAuthTokens | null> => {
+	const effectiveSignal = signal
+		? AbortSignal.any([signal, state.connection.inputSignal])
+		: state.connection.inputSignal;
 	const configuredBrowser =
 		state.effectiveEnvironment.config.source === "disabled"
 			? undefined
@@ -141,15 +144,27 @@ export const requestMcpOAuthTokens = async (
 				).catch(() => undefined);
 	const gateway: McpOAuthPromptGateway = {
 		runId: state.activeRunId ?? undefined,
-		supportsPrompt: !!state.uiCapabilities?.supports_prompt,
-		waitForConfirmSupport: () => waitForUiConfirmSupport(state, 5_000, signal),
-		confirm: (params) => requestUiConfirm(state, params, signal),
-		prompt: (params) => requestUiPrompt(state, params, signal),
-		shouldAutoOpenBrowser: () => shouldAutoOpenOAuthBrowser(configuredBrowser),
+		supportsPrompt: () => !!state.uiCapabilities?.supports_prompt,
+		waitForConfirmSupport: () =>
+			waitForUiConfirmSupport(state, 5_000, effectiveSignal),
+		confirm: (params) => requestUiConfirm(state, params, effectiveSignal),
+		prompt: (params) => requestUiPrompt(state, params, effectiveSignal),
+		shouldAutoOpenBrowser: () =>
+			shouldAutoOpenOAuthBrowser(
+				configuredBrowser,
+				undefined,
+				state.canOpenLocalBrowser,
+			),
 		openBrowser,
 		log,
 	};
-	return runMcpOAuthPrompt(gateway, serverId, oauth, errorMessage, signal);
+	return runMcpOAuthPrompt(
+		gateway,
+		serverId,
+		oauth,
+		errorMessage,
+		effectiveSignal,
+	);
 };
 
 export const requestMcpOAuthTokensWithRunStatus = async (
@@ -491,7 +506,10 @@ export const createAgentFactory = (
 			}
 			const authResolver = await createEnvironmentAuthResolver(state, log);
 			const provider = await authResolver.resolveProvider(modelConfig.provider);
-			const providerAuth = await authResolver.resolveProviderAuth(provider);
+			const providerAuth = await authResolver.resolveProviderAuth(
+				provider,
+				state.connection.inputSignal,
+			);
 			const cachedAuthProviders = new Set([provider]);
 			const imageStore =
 				isTuiLocalEnvironment(environment) && workspaceRoot

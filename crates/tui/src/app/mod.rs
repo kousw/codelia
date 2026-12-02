@@ -22,7 +22,9 @@ pub(crate) mod view;
 
 mod app_state;
 
-pub(crate) use app_state::{PendingRpc, PendingRpcSlot};
+pub(crate) use app_state::{
+    insert_pending_prompt_ordered, PendingRpc, PendingRpcSlot, RemoteConnection,
+};
 
 pub(crate) use crate::app::state::{
     ConfirmDialogState, ConfirmMode, ConfirmSlot, ContextPanelState, CursorPhase, LocalPanel,

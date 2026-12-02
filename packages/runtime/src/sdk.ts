@@ -1,3 +1,4 @@
+export { parseSandboxMode } from "@codelia/shared-types";
 export type { AttachmentStore, StoredAttachment } from "@codelia/storage";
 export type { AttachmentUploadPolicy } from "./attachments/service";
 export { type ResolvedWorktreeConfig, resolveWorktreeConfig } from "./config";
@@ -10,6 +11,7 @@ export {
 	type RuntimeEnvironmentPreset,
 	type RuntimeEventSink,
 	type RuntimeHostAdapters,
+	type RuntimeLifetime,
 	type RuntimeOptions,
 	type RuntimeStores,
 	resolveRuntimeEnvironment,
@@ -50,7 +52,9 @@ export {
 	type ShellProtection,
 } from "./permissions/shell-backend";
 export type { ToolAuthority, ToolEffect } from "./permissions/tool-approval";
+export type { RpcTransport } from "./rpc/connection";
 export { startRuntime } from "./runtime";
+export { readStartupEnvelopeFromStream } from "./startup-envelope";
 export type {
 	SubagentChannel,
 	SubagentExecutorFactory,

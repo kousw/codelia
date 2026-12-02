@@ -1,3 +1,4 @@
+import { realpath, stat } from "node:fs/promises";
 import {
 	cleanupRunLogs,
 	isTrustedGlobalConfigLocationSync,
@@ -22,7 +23,9 @@ import {
 	runtimeResourcePolicy,
 	runtimeResourceReader,
 } from "./permissions/runtime-resource-policy";
+import { ClientConnection, createStdioTransport } from "./rpc/connection";
 import { createRuntimeHandlers } from "./rpc/handlers";
+import { attachRpcInput, observeRpcInputErrors } from "./rpc/input";
 import { supportsWorktreeManagement } from "./rpc/worktree";
 import { RuntimeState } from "./runtime-state";
 import { resolveRuntimeSandboxMode } from "./sandbox/mode";
@@ -42,7 +45,34 @@ import { claimRuntimeWorktreeOwnership } from "./worktree/runtime-ownership";
 export const startRuntime = async (
 	options: RuntimeOptions = {},
 ): Promise<void> => {
-	const state = new RuntimeState();
+	const { lifetime = "connection-bound", input = process.stdin } = options;
+	if (lifetime !== "connection-bound" && lifetime !== "leased") {
+		throw new Error("Invalid runtime lifetime");
+	}
+	observeRpcInputErrors(input);
+	// Validate a caller-selected directory before opening config, stores, or MCP.
+	if (options.workingDir !== undefined) {
+		try {
+			const workingDir = await realpath(options.workingDir);
+			if (!(await stat(workingDir)).isDirectory()) throw new Error();
+			options = { ...options, workingDir };
+		} catch {
+			throw new Error(
+				"Runtime working directory must be an accessible directory",
+			);
+		}
+	}
+	let earlyDisconnectReason: string | undefined;
+	let onDisconnect = (reason: string): void => {
+		earlyDisconnectReason = reason;
+	};
+	const connection = new ClientConnection(
+		options.transport ?? createStdioTransport(),
+		{
+			onClose: (reason) => onDisconnect(reason),
+		},
+	);
+	const state = new RuntimeState(connection);
 	state.setRuntimeEnvironment(options);
 	const environment = state.effectiveEnvironment;
 	const sandboxModeStart = performance.now();
@@ -181,61 +211,6 @@ export const startRuntime = async (
 		environment.sourcePreset,
 		workingDir,
 	);
-	let shutdownPromise: Promise<void> | null = null;
-	const shutdownResources = async (reason: string): Promise<void> => {
-		resolveClientInitialized(false);
-		if (shutdownPromise) {
-			await shutdownPromise;
-			return;
-		}
-		// Closing the connection cancels pending setup consent and running setup.
-		state.setUiCapabilities();
-		shutdownPromise = (async () => {
-			const results = await Promise.allSettled([
-				(async () => {
-					if (!taskManager) return;
-					const result = await taskManager.shutdown();
-					if (result.cancelled > 0 || result.errors.length > 0) {
-						log(
-							`tasks.shutdown reason=${reason} cancelled=${result.cancelled} errors=${result.errors.length}`,
-						);
-						for (const error of result.errors) {
-							log(
-								`tasks.shutdown error task_id=${error.task_id}: ${error.error}`,
-							);
-						}
-					}
-				})(),
-				mcpManager?.close(),
-				state.attachments?.close(),
-			]);
-			const names = ["tasks", "mcp", "attachments"];
-			for (const [index, result] of results.entries()) {
-				if (result.status === "rejected") {
-					log(`${names[index]}.shutdown failed`);
-				}
-			}
-			await releaseWorktreeOwnership?.();
-		})();
-		await shutdownPromise;
-	};
-
-	const shutdownSignals: NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
-	if (environment.sourcePreset === "tui-local") shutdownSignals.push("SIGHUP");
-	const handleShutdownSignal = (signal: NodeJS.Signals): void => {
-		for (const name of shutdownSignals) process.off(name, handleShutdownSignal);
-		void shutdownResources(signal).finally(() => {
-			process.kill(process.pid, signal);
-		});
-	};
-	for (const signal of shutdownSignals)
-		process.on(signal, handleShutdownSignal);
-	process.once("beforeExit", () => {
-		void shutdownResources("beforeExit");
-	});
-	process.stdin.once("end", () => {
-		void shutdownResources("stdin.end");
-	});
 
 	if (
 		environment.persistence.mode === "runtime" &&
@@ -256,21 +231,6 @@ export const startRuntime = async (
 			.catch((error) => log(`session log cleanup failed: ${String(error)}`));
 	}
 
-	if (mcpManager) {
-		void mcpManager
-			.start({
-				onStatus: (message) => log(`mcp: ${message}`),
-				requestOAuthTokens: ({ server_id, oauth, error, signal }) =>
-					requestMcpOAuthTokensWithRunStatus(
-						state,
-						server_id,
-						oauth,
-						error,
-						signal,
-					),
-			})
-			.catch(() => log("mcp startup failed"));
-	}
 	const factory =
 		environment.adapters.subagentExecutorFactory ??
 		(environment.sourcePreset === "tui-local" &&
@@ -294,7 +254,7 @@ export const startRuntime = async (
 		taskManager,
 		subagents,
 	});
-	const { processMessage } = createRuntimeHandlers({
+	const handlers = createRuntimeHandlers({
 		state,
 		getAgent,
 		subagents,
@@ -320,24 +280,112 @@ export const startRuntime = async (
 			: {}),
 	});
 
-	log("runtime started");
-	process.stdin.setEncoding("utf8");
-	let buffer = "";
-	process.stdin.on("data", (chunk) => {
-		buffer += chunk;
-		let index = buffer.indexOf("\n");
-		while (index >= 0) {
-			const line = buffer.slice(0, index).trim();
-			buffer = buffer.slice(index + 1);
-			if (line) {
-				try {
-					const msg: unknown = JSON.parse(line);
-					processMessage(msg);
-				} catch (error) {
-					log(`invalid json: ${String(error)}`);
-				}
+	let stopReading: (() => void) | undefined;
+	let connectionInvalidated = false;
+	const invalidateConnection = () => {
+		if (connectionInvalidated) return;
+		connectionInvalidated = true;
+		stopReading?.();
+		resolveClientInitialized(false);
+		connection.endInput();
+		state.setUiCapabilities();
+	};
+	let shutdownPromise: Promise<void> | undefined;
+	const shutdownResources = (reason: string): Promise<void> => {
+		shutdownPromise ??= (async () => {
+			invalidateConnection();
+			await handlers.shutdown();
+			const results = await Promise.allSettled([
+				(async () => {
+					if (!taskManager) return;
+					const result = await taskManager.shutdown();
+					if (result.cancelled > 0 || result.errors.length > 0) {
+						log(
+							`tasks.shutdown reason=${reason} cancelled=${result.cancelled} errors=${result.errors.length}`,
+						);
+						for (const error of result.errors) {
+							log(
+								`tasks.shutdown error task_id=${error.task_id}: ${error.error}`,
+							);
+						}
+					}
+				})(),
+				mcpManager?.close(),
+				state.attachments?.close(),
+			]);
+			const names = ["tasks", "mcp", "attachments"];
+			for (const [index, result] of results.entries()) {
+				if (result.status === "rejected")
+					log(`${names[index]}.shutdown failed`);
 			}
-			index = buffer.indexOf("\n");
+			await releaseWorktreeOwnership?.();
+		})().finally(removeProcessListeners);
+		return shutdownPromise;
+	};
+	onDisconnect = (reason) => {
+		if (connectionInvalidated) return;
+		invalidateConnection();
+		// Leased hosts own process lifetime, including keeping it alive when using
+		// the default stdio transport. Input EOF still permits pending stdout replies.
+		if (lifetime === "connection-bound") {
+			void shutdownResources(reason).catch(() =>
+				log("runtime shutdown failed"),
+			);
 		}
-	});
+	};
+
+	const shutdownSignals: NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
+	if (environment.sourcePreset === "tui-local") shutdownSignals.push("SIGHUP");
+	const handleShutdownSignal = (signal: NodeJS.Signals): void => {
+		removeSignalListeners();
+		void shutdownResources(signal).then(
+			() => process.kill(process.pid, signal),
+			() => {
+				log("runtime shutdown failed");
+				process.kill(process.pid, signal);
+			},
+		);
+	};
+	const handleStdioError = () => connection.close("write_failed");
+	const handleBeforeExit = () => {
+		void shutdownResources("beforeExit").catch(() =>
+			log("runtime shutdown failed"),
+		);
+	};
+	const removeSignalListeners = () => {
+		for (const signal of shutdownSignals)
+			process.off(signal, handleShutdownSignal);
+	};
+	const removeProcessListeners = () => {
+		removeSignalListeners();
+		if (!options.transport) process.stdout.off("error", handleStdioError);
+		process.off("beforeExit", handleBeforeExit);
+	};
+	for (const signal of shutdownSignals)
+		process.on(signal, handleShutdownSignal);
+	if (!options.transport) process.stdout.on("error", handleStdioError);
+	process.once("beforeExit", handleBeforeExit);
+	if (earlyDisconnectReason) onDisconnect(earlyDisconnectReason);
+
+	log("runtime started");
+	if (!connection.isInputClosed) {
+		stopReading = attachRpcInput(input, handlers.processMessage, onDisconnect);
+		// A buffered request can fail its first write while attach is still returning.
+		if (connection.isInputClosed) stopReading();
+	}
+	if (mcpManager && !connection.isInputClosed) {
+		void mcpManager
+			.start({
+				onStatus: (message) => log(`mcp: ${message}`),
+				requestOAuthTokens: ({ server_id, oauth, error, signal }) =>
+					requestMcpOAuthTokensWithRunStatus(
+						state,
+						server_id,
+						oauth,
+						error,
+						signal,
+					),
+			})
+			.catch(() => log("mcp startup failed"));
+	}
 };

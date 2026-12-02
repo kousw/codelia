@@ -10,7 +10,9 @@ import type {
 } from "@codelia/protocol";
 import { ensureStorageDirs, resolveStoragePaths } from "@codelia/storage";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
+import { ClientConnection } from "../src/rpc/connection";
 import { createHistoryHandlers } from "../src/rpc/history";
+import { withRpcConnection } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -53,7 +55,15 @@ const createStdoutCapture = () => {
 		return true;
 	};
 
+	const connection = new ClientConnection({
+		write: (line, done) => {
+			write(line);
+			done();
+			return true;
+		},
+	});
 	return {
+		run: <T>(action: () => T) => withRpcConnection(connection, action),
 		start() {
 			process.stdout.write = write;
 		},
@@ -148,8 +158,8 @@ describe("session.history", () => {
 		const capture = createStdoutCapture();
 		capture.start();
 		try {
-			await handleSessionList("list-current", {});
-			await handleSessionList("list-all", { scope: "all" });
+			await capture.run(() => handleSessionList("list-current", {}));
+			await capture.run(() => handleSessionList("list-all", { scope: "all" }));
 		} finally {
 			capture.stop();
 		}
@@ -216,7 +226,9 @@ describe("session.history", () => {
 		const capture = createStdoutCapture();
 		capture.start();
 		try {
-			await handleSessionList("list-no-workspace", { scope: "repository" });
+			await capture.run(() =>
+				handleSessionList("list-no-workspace", { scope: "repository" }),
+			);
 		} finally {
 			capture.stop();
 		}
@@ -276,11 +288,13 @@ describe("session.history", () => {
 			const capture = createStdoutCapture();
 			capture.start();
 			try {
-				await handleSessionHistory("history-resume-diff", {
-					session_id: sessionId,
-					max_runs: 10,
-					max_events: 10,
-				});
+				await capture.run(() =>
+					handleSessionHistory("history-resume-diff", {
+						session_id: sessionId,
+						max_runs: 10,
+						max_events: 10,
+					}),
+				);
 			} finally {
 				capture.stop();
 			}
@@ -667,11 +681,13 @@ describe("session.history", () => {
 			const capture = createStdoutCapture();
 			capture.start();
 			try {
-				await handleSessionHistory("history-1", {
-					session_id: sessionId,
-					max_runs: 10,
-					max_events: 10,
-				});
+				await capture.run(() =>
+					handleSessionHistory("history-1", {
+						session_id: sessionId,
+						max_runs: 10,
+						max_events: 10,
+					}),
+				);
 			} finally {
 				capture.stop();
 			}
@@ -758,9 +774,11 @@ describe("session.history", () => {
 			const capture = createStdoutCapture();
 			capture.start();
 			try {
-				await handleSessionHistory("legacy-tool-history", {
-					session_id: sessionId,
-				});
+				await capture.run(() =>
+					handleSessionHistory("legacy-tool-history", {
+						session_id: sessionId,
+					}),
+				);
 			} finally {
 				capture.stop();
 			}
@@ -859,11 +877,13 @@ describe("session.history", () => {
 			const capture = createStdoutCapture();
 			capture.start();
 			try {
-				await handleSessionHistory("history-tail", {
-					session_id: sessionId,
-					max_runs: 10,
-					max_events: 2,
-				});
+				await capture.run(() =>
+					handleSessionHistory("history-tail", {
+						session_id: sessionId,
+						max_runs: 10,
+						max_events: 2,
+					}),
+				);
 			} finally {
 				capture.stop();
 			}
@@ -973,11 +993,13 @@ describe("session.history", () => {
 			const capture = createStdoutCapture();
 			capture.start();
 			try {
-				await handleSessionHistory("history-parts", {
-					session_id: sessionId,
-					max_runs: 10,
-					max_events: 10,
-				});
+				await capture.run(() =>
+					handleSessionHistory("history-parts", {
+						session_id: sessionId,
+						max_runs: 10,
+						max_events: 10,
+					}),
+				);
 			} finally {
 				capture.stop();
 			}
@@ -1004,4 +1026,78 @@ describe("session.history", () => {
 			await cleanup();
 		}
 	});
+});
+
+test("session.history replays 600 events in order while the transport drains on the next tick", async () => {
+	const fixture = await withTempStorageEnv();
+	try {
+		const runDir = path.join(fixture.paths.sessionsDir, "2026", "02", "08");
+		await fs.mkdir(runDir, { recursive: true });
+		const runId = "long-run";
+		const eventCount = 600;
+		const events = Array.from({ length: eventCount }, (_, seq) => ({
+			run_id: runId,
+			seq,
+			event: { type: "text", content: `event ${seq}` },
+		}));
+		const records = [
+			{ type: "header", run_id: runId, session_id: "long-session" },
+			...events.map((event) => ({ type: "agent.event", ...event })),
+		];
+		await fs.writeFile(
+			path.join(runDir, `${runId}.jsonl`),
+			`${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+		);
+
+		const frames: RpcMessage[] = [];
+		const finished = Promise.withResolvers<void>();
+		const connection = new ClientConnection(
+			{
+				write: (line, done) => {
+					const message: RpcMessage = JSON.parse(line);
+					frames.push(message);
+					setImmediate(() => {
+						done();
+						if (isRpcResponse(message)) finished.resolve();
+					});
+					return false;
+				},
+				close: (reason) => finished.reject(new Error(reason)),
+			},
+			{ maxQueuedFrames: 8 },
+		);
+		const handlers = createRuntimeHandlers({
+			state: new RuntimeState(connection),
+			log: () => {},
+			sessionStateStore: {
+				list: async () => [],
+				load: async () => null,
+				save: async () => {},
+			},
+			getAgent: async () => {
+				throw new Error("history is read-only");
+			},
+		});
+		handlers.processMessage({
+			jsonrpc: "2.0",
+			id: "history",
+			method: "session.history",
+			params: { session_id: "long-session" },
+		});
+		await finished.promise;
+		expect(frames.slice(0, -1)).toEqual(
+			events.map((event) => ({
+				jsonrpc: "2.0",
+				method: "agent.event",
+				params: { ...event, meta: { replayed: true } },
+			})),
+		);
+		expect(frames.at(-1)).toEqual({
+			jsonrpc: "2.0",
+			id: "history",
+			result: { runs: 1, events_sent: eventCount },
+		});
+	} finally {
+		await fixture.cleanup();
+	}
 });

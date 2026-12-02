@@ -5,7 +5,6 @@ import type {
 import { log } from "../logger";
 import type { RuntimeState } from "../runtime-state";
 import { notificationMessage, parseUiResult, requestMessage } from "./protocol";
-import { send } from "./transport";
 
 export const requestClientToolCall = async (
 	state: RuntimeState,
@@ -13,9 +12,10 @@ export const requestClientToolCall = async (
 	timeoutMs?: number,
 ): Promise<ClientToolCallResult> => {
 	const id = state.nextUiRequestId();
-	send(requestMessage("client.tool.call", id, params));
-	const raw = await state.waitForUiResponse<unknown>(id, timeoutMs, () => {
-		send(
+	const request = requestMessage("client.tool.call", id, params);
+	const response = state.connection.request(request, timeoutMs, (wasSent) => {
+		if (!wasSent) return;
+		state.connection.send(
 			notificationMessage("client.tool.cancel", {
 				request_id: id,
 				run_id: params.run_id,
@@ -24,7 +24,7 @@ export const requestClientToolCall = async (
 			}),
 		);
 	});
-	const parsed = parseUiResult("client.tool.call", raw);
+	const parsed = parseUiResult("client.tool.call", await response);
 	if (parsed.ok) return parsed.result;
 	// Issues name fields and expected kinds only, never the client's values.
 	log(

@@ -8,6 +8,7 @@ import {
 	resolvePlatformTuiPackageName,
 	resolveTuiCommand,
 	TUI_LAUNCH_CONTEXT_FLAG,
+	splitTuiCommandArgs,
 } from "../src/tui/launcher";
 import { NOOP_LAUNCH_UPDATE_SESSION } from "../src/update/launch";
 
@@ -112,19 +113,35 @@ describe("buildTuiArgs", () => {
 		]);
 	});
 
-	test("keeps CODELIA_TUI_ARGS wrapper arguments before the launch context", () => {
+	test("keeps Cargo's delimiter before the TUI launch context and TUI delimiter", () => {
+		for (const rawArgs of [
+			["run", "--manifest-path", "crates/tui/Cargo.toml", "--", "--"],
+			["--offline", "run", "--", "--"],
+			["+nightly", "-q", "-C", "crates/tui", "run", "--", "--"],
+		]) {
+			const { wrapperArgs, tuiArgs } = splitTuiCommandArgs("cargo", rawArgs);
+			const args = [
+				...wrapperArgs,
+				...buildTuiArgs({ cli_version: "1.2.3" }, ["--resume"], tuiArgs),
+			];
+			expect(args).toEqual([
+				...rawArgs.slice(0, rawArgs.length - 1),
+				`${TUI_LAUNCH_CONTEXT_FLAG}={"cli_version":"1.2.3"}`,
+				"--",
+				"--resume",
+			]);
+		}
+	});
+
+	test("keeps launch context in flag position when prefix ends with a dangling value flag and forwarded is empty", () => {
 		const args = buildTuiArgs(
 			{ cli_version: "1.2.3" },
-			["--resume"],
-			["run", "--manifest-path", "crates/tui/Cargo.toml", "--"],
+			[],
+			["--initial-message"],
 		);
 		expect(args).toEqual([
-			"run",
-			"--manifest-path",
-			"crates/tui/Cargo.toml",
-			"--",
 			`${TUI_LAUNCH_CONTEXT_FLAG}={"cli_version":"1.2.3"}`,
-			"--resume",
+			"--initial-message",
 		]);
 	});
 

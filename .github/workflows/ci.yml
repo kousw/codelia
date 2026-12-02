@@ -50,10 +50,13 @@ jobs:
           workspaces: |
             crates/tui
             crates/protocol
+            crates/runtime-client
       - name: Test shared protocol on minimum supported Rust
         run: |
           rustup toolchain install 1.93.1 --profile minimal
           cargo +1.93.1 test --locked --manifest-path crates/protocol/Cargo.toml
+      - name: Test shared runtime client on minimum supported Rust
+        run: cargo +1.93.1 test --locked --manifest-path crates/runtime-client/Cargo.toml
       - name: Build
         run: cargo build --locked --manifest-path crates/tui/Cargo.toml
       - name: Test

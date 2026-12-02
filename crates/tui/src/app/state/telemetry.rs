@@ -399,6 +399,7 @@ mod tests {
                 agent_init_phases: Vec::new(),
                 active_subagents: 0,
                 max_concurrent_subagents: 8,
+                dropped_delta_events: None,
                 backpressure_events: 0,
                 memory: RuntimeMemoryUsage {
                     rss_bytes: 0,
