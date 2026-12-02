@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "codelia-tui"
-version = "0.1.94"
+version = "0.1.95"
 dependencies = [
  "arboard",
  "base64",
