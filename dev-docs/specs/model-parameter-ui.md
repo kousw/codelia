@@ -34,9 +34,9 @@
 ### 3.3 Google model-specific mapping
 
 - Preserve explicit `low|medium|high` as `thinking_level` for all registered Google models.
-- `gemini-4-hydrogen` additionally supports native `xhigh`; canonical `max` maps to `xhigh`.
-- Carbon, Argon, and the older registered models map `xhigh|max` to `high` with fallback logging.
-- Unset reasoning omits the API field so model defaults remain effective (Carbon `medium`, Hydrogen `high`, Flash-Lite `minimal`).
+- Hydrogen and Neon accept native `xhigh`. Canonical `max` maps to `xhigh`.
+- Carbon and Argon map `xhigh|max` to `high` with fallback logging.
+- Unset reasoning omits the API field so model defaults remain effective (Carbon and Argon `medium`, Hydrogen and Neon `high`).
 
 ### 3.4 Anthropic model-specific mapping
 

@@ -5,6 +5,7 @@ export const GOOGLE_MODELS: ModelSpec[] = [
 	GOOGLE_DEFAULT_MODEL,
 	"gemini-4-carbon",
 	"gemini-4-argon",
+	"gemini-4-neon",
 ].map((id) => ({
 	id,
 	provider: "google",
