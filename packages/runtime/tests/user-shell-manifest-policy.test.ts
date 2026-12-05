@@ -589,6 +589,66 @@ describe("manifest alias expansion, selective binding, deny-taint, and Auto Revi
 			rmSync(fakeHome, { recursive: true, force: true });
 		}
 	});
+
+	test("createShellAuthorizer handles custom non-standard shell dialects without throwing TypeError", async () => {
+		const workspace = realpathSync(
+			mkdtempSync(path.join(os.tmpdir(), "codelia-fixture-dialect-")),
+		);
+		const storageRoot = realpathSync(
+			mkdtempSync(path.join(os.tmpdir(), "codelia-fixture-storage-")),
+		);
+		const prevEnv = {
+			CODELIA_LAYOUT: process.env.CODELIA_LAYOUT,
+			XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+			XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+			XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+			XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+		};
+		process.env.CODELIA_LAYOUT = "xdg";
+		process.env.XDG_CONFIG_HOME = path.join(storageRoot, "config");
+		process.env.XDG_DATA_HOME = path.join(storageRoot, "data");
+		process.env.XDG_CACHE_HOME = path.join(storageRoot, "cache");
+		process.env.XDG_STATE_HOME = path.join(storageRoot, "state");
+		try {
+			const refusingBackend: ProtectedShellBackend = {
+				supportsReadOnlyPaths: true,
+				supports: () => true,
+				supportsInvocation: () => false,
+				launch: () => {
+					throw new Error("should not launch");
+				},
+			};
+			const authorize = createShellAuthorizer({
+				root: workspace,
+				sandboxMode: "readonly",
+				backend: refusingBackend,
+				resolveSource: (source) => ({
+					kind: "source",
+					source,
+					executable: realpathSync(process.execPath),
+					options: [],
+					dialect: "fixture" as unknown as "bash",
+				}),
+			});
+			await expect(
+				authorize(
+					{
+						cwd: workspace,
+						origin: "parent_agent",
+						source: "printf ok",
+					},
+					async () => "ok",
+				),
+			).rejects.toThrow("sandbox_unavailable");
+		} finally {
+			for (const [key, value] of Object.entries(prevEnv)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			rmSync(workspace, { recursive: true, force: true });
+			rmSync(storageRoot, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("execution environment description and shell.snapshot RPC lifecycle", () => {

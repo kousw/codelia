@@ -170,7 +170,13 @@ const sanitizeApprovalJustification = (
 const isVerifiedCleanSourceInvocation = (
 	invocation: Extract<ShellInvocation, { kind: "source" }>,
 ): boolean => {
-	if (invocation.dialect === "unsupported") return false;
+	if (
+		invocation.dialect !== "bash" &&
+		invocation.dialect !== "zsh" &&
+		invocation.dialect !== "posix"
+	) {
+		return false;
+	}
 	const expectedOptions = cleanShellOptions(invocation.dialect);
 	if (
 		invocation.options.length !== expectedOptions.length ||

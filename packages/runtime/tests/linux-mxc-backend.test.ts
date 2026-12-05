@@ -841,6 +841,7 @@ describe.skipIf(!liveLinuxMxc)("Linux MXC Bubblewrap live acceptance", () => {
 		for (const dir of [
 			fakeHome,
 			workspace,
+			path.join(workspace, ".git"),
 			path.join(workspace, ".codelia"),
 			xdgConfig,
 			xdgData,
@@ -849,6 +850,10 @@ describe.skipIf(!liveLinuxMxc)("Linux MXC Bubblewrap live acceptance", () => {
 		]) {
 			mkdirSync(dir, { recursive: true });
 		}
+		writeFileSync(
+			path.join(workspace, ".git", "HEAD"),
+			"ref: refs/heads/main\n",
+		);
 		writeFileSync(
 			path.join(fakeHome, ".bash_profile"),
 			'[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n',
