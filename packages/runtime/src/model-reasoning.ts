@@ -403,7 +403,7 @@ export const resolveGoogleReasoning = ({
 	const resolution = resolveReasoningAgainstSupportedLevels({
 		requested,
 		supportedLevels:
-			model === "gemini-4-hydrogen"
+			model === "gemini-4-hydrogen" || model === "gemini-4-neon"
 				? ["low", "medium", "high", "xhigh"]
 				: ["low", "medium", "high"],
 	});

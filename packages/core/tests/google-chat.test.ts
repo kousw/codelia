@@ -42,12 +42,17 @@ test("Google streaming EOF without terminal event fails closed", async () => {
 		};
 		yield { event_type: "step.stop", index: 0 };
 	})();
-	await expect(collectGoogleStream(stream, "gemini-4-hydrogen")).rejects.toThrow(
-		"before completion",
-	);
+	await expect(
+		collectGoogleStream(stream, "gemini-4-hydrogen"),
+	).rejects.toThrow("before completion");
 });
 
-test("stateless Google turn preserves signed thought, call identity and tool result on replay", async () => {
+test.each(["gemini-4-hydrogen", "gemini-4-neon"])(
+	"%s preserves signed thought, call identity and tool result on replay",
+	assertSignedToolReplay,
+);
+
+async function assertSignedToolReplay(model: string) {
 	const captured: unknown[] = [];
 	const client = {
 		interactions: {
@@ -89,7 +94,7 @@ test("stateless Google turn preserves signed thought, call identity and tool res
 							event_type: "interaction.completed",
 							interaction: {
 								status: "requires_action",
-								model: "gemini-4-hydrogen",
+								model,
 								usage: reply.usage,
 							},
 						};
@@ -110,14 +115,14 @@ test("stateless Google turn preserves signed thought, call identity and tool res
 						yield { event_type: "step.stop", index: 0 };
 						yield {
 							event_type: "interaction.completed",
-							interaction: { status: "completed", model: "gemini-4-hydrogen" },
+							interaction: { status: "completed", model },
 						};
 					}
 				})();
 			},
 		},
 	} as unknown as GoogleGenAI;
-	const google = new ChatGoogle({ apiKey: "fixture", client });
+	const google = new ChatGoogle({ apiKey: "fixture", model, client });
 	const first = await google.ainvoke({
 		messages: [{ role: "user", content: "Read a.txt" }],
 		tools: [
@@ -150,10 +155,14 @@ test("stateless Google turn preserves signed thought, call identity and tool res
 		{ role: "assistant", content: [{ type: "text", text: "done" }] },
 	]);
 	expect(captured[0]).toMatchObject({
+		tools: [
+			{ type: "function", name: "read_file", parameters: { type: "object" } },
+		],
 		store: false,
-		model: "gemini-4-hydrogen",
+		model,
 	});
 	expect(captured[1]).toMatchObject({
+		model,
 		store: false,
 		input: [
 			{ type: "user_input" },
@@ -167,7 +176,7 @@ test("stateless Google turn preserves signed thought, call identity and tool res
 			},
 		],
 	});
-});
+}
 
 test("failed and truncated Google interactions never become successful turns", () => {
 	for (const status of ["failed", "incomplete", "cancelled", "in_progress"])
