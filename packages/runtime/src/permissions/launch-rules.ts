@@ -84,30 +84,104 @@ const displayLiteral = (value: string | readonly string[]): string =>
 			.join(""),
 	);
 
-// Ask the selected, runtime-owned Bash about its own language, including
-// platform-specific builtins. No command or environment from the request runs.
-let bashNames: { identity: string; names: Set<string> } | undefined;
-function isExternalBashWord(shell: string, word: string): boolean {
+// Ask the selected, runtime-owned shell about its own builtins/keywords so
+// saved exact launch rules work across bash, zsh, and posix sh without
+// misclassifying builtins as external executables.
+const POSIX_BUILTINS_AND_KEYWORDS = new Set([
+	".",
+	":",
+	"[",
+	"alias",
+	"bg",
+	"break",
+	"case",
+	"cd",
+	"command",
+	"continue",
+	"do",
+	"done",
+	"echo",
+	"elif",
+	"else",
+	"esac",
+	"eval",
+	"exec",
+	"exit",
+	"export",
+	"false",
+	"fc",
+	"fg",
+	"fi",
+	"for",
+	"getopts",
+	"hash",
+	"if",
+	"in",
+	"jobs",
+	"kill",
+	"local",
+	"newgrp",
+	"printf",
+	"pwd",
+	"read",
+	"readonly",
+	"return",
+	"set",
+	"shift",
+	"test",
+	"then",
+	"times",
+	"trap",
+	"true",
+	"type",
+	"ulimit",
+	"umask",
+	"unalias",
+	"unset",
+	"until",
+	"wait",
+	"while",
+	"!",
+	"{",
+	"}",
+]);
+const shellBuiltinNamesCache = new Map<string, Set<string>>();
+function isExternalShellWord(
+	shell: string,
+	dialect: "bash" | "zsh" | "posix" | "unsupported",
+	word: string,
+): boolean {
+	if (dialect === "unsupported") return false;
 	if (path.isAbsolute(word)) return true;
 	if (!/^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/u.test(word)) return false;
-	const identity = fileIdentity(shell);
-	if (bashNames?.identity !== identity) {
-		const result = spawnSync(
-			shell,
-			["--noprofile", "--norc", "-c", "compgen -b; compgen -k"],
-			{
-				cwd: "/",
-				env: {},
-				encoding: "utf8",
-				timeout: 1000,
-				maxBuffer: 16384,
-			},
-		);
-		if (result.status !== 0 || !result.stdout.includes("enable\n"))
-			return false;
-		bashNames = { identity, names: new Set(result.stdout.trim().split("\n")) };
+	if (dialect === "posix") {
+		return !POSIX_BUILTINS_AND_KEYWORDS.has(word);
 	}
-	return !bashNames.names.has(word);
+	const identity = fileIdentity(shell);
+	const cacheKey = `${dialect}:${identity}`;
+	let names = shellBuiltinNamesCache.get(cacheKey);
+	if (!names) {
+		const probeArgs =
+			dialect === "zsh"
+				? [
+						"-f",
+						"-c",
+						"zmodload zsh/parameter && print -r -l -- ${(k)builtins} ${(k)dis_builtins} ${(k)reswords}",
+					]
+				: ["--noprofile", "--norc", "-c", "compgen -b; compgen -k"];
+		const result = spawnSync(shell, probeArgs, {
+			cwd: "/",
+			env: {},
+			encoding: "utf8",
+			timeout: 1000,
+			maxBuffer: 32768,
+		});
+		const marker = dialect === "zsh" ? "builtin\n" : "enable\n";
+		if (result.status !== 0 || !result.stdout.includes(marker)) return false;
+		names = new Set(result.stdout.trim().split("\n"));
+		shellBuiltinNamesCache.set(cacheKey, names);
+	}
+	return !names.has(word);
 }
 
 export function exactCommandWords(
@@ -117,7 +191,7 @@ export function exactCommandWords(
 	const words = singleCommandWords(invocation, analysis);
 	return words &&
 		(invocation.kind === "argv" ||
-			isExternalBashWord(invocation.executable, words[0]))
+			isExternalShellWord(invocation.executable, invocation.dialect, words[0]))
 		? words
 		: undefined;
 }

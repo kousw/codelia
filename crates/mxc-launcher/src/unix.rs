@@ -36,13 +36,13 @@ fn control() -> io::Result<UnixStream> {
     Ok(unsafe { UnixStream::from_raw_fd(CONTROL_FD) })
 }
 
-pub fn build_environment_with_path(
+pub fn build_minimal_environment(
     request: &LaunchRequest,
     path_env: String,
 ) -> Vec<(String, String)> {
-    let mut environment = vec![
+    vec![
         ("PATH".to_string(), path_env),
-        ("LANG".to_string(), "C".to_string()),
+        ("LANG".to_string(), request.resolved_lang()),
         (
             "HOME".to_string(),
             request
@@ -53,14 +53,21 @@ pub fn build_environment_with_path(
         ("TMPDIR".to_string(), request.scratch.clone()),
         ("XDG_CACHE_HOME".to_string(), request.scratch.clone()),
         ("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string()),
-    ];
+    ]
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub fn build_environment_with_path(
+    request: &LaunchRequest,
+    path_env: String,
+) -> Vec<(String, String)> {
+    let mut environment = build_minimal_environment(request, path_env);
     environment.extend(
-        [
-            ("CARGO_HOME", request.cargo_home.clone()),
-            ("RUSTUP_HOME", request.rustup_home.clone()),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| value.map(|value| (name.to_string(), value))),
+        request
+            .env
+            .iter()
+            .filter(|(name, _)| name.as_str() != "LANG")
+            .map(|(name, value)| (name.clone(), value.clone())),
     );
     environment
 }
@@ -261,7 +268,9 @@ fn run_probe(request: LaunchRequest) -> io::Result<u8> {
     let response = response?;
     match report {
         WorkerReport::Finished(code) if response.success() => Ok(code),
-        _ => Err(io::Error::other("probe did not confirm containment cleanup")),
+        _ => Err(io::Error::other(
+            "probe did not confirm containment cleanup",
+        )),
     }
 }
 
@@ -333,7 +342,7 @@ pub fn main() -> ExitCode {
         signal_handlers();
     }
     let result = match operation.as_deref() {
-        Some("--probe-v3") => run_probe(platform::probe_request(extra_arg)),
+        Some("--probe-v4") => run_probe(platform::probe_request(extra_arg)),
         Some("--worker") => control().and_then(|mut socket| match worker(&mut socket) {
             Ok(()) => Ok(0),
             Err(error) => {

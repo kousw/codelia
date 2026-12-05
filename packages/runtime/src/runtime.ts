@@ -26,6 +26,7 @@ import {
 import { ClientConnection, createStdioTransport } from "./rpc/connection";
 import { createRuntimeHandlers } from "./rpc/handlers";
 import { attachRpcInput, observeRpcInputErrors } from "./rpc/input";
+import { parseRuntimeEnvOrigin } from "./rpc/shell-snapshot";
 import { supportsWorktreeManagement } from "./rpc/worktree";
 import { RuntimeState } from "./runtime-state";
 import { resolveRuntimeSandboxMode } from "./sandbox/mode";
@@ -75,6 +76,9 @@ export const startRuntime = async (
 	const state = new RuntimeState(connection);
 	state.setRuntimeEnvironment(options);
 	const environment = state.effectiveEnvironment;
+	if (environment.sourcePreset === "tui-local") {
+		state.shellSnapshotEnvOrigin = parseRuntimeEnvOrigin();
+	}
 	const sandboxModeStart = performance.now();
 	state.sandboxMode = await resolveRuntimeSandboxMode(environment);
 	state.telemetry.recordStartupPhase(

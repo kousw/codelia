@@ -24,6 +24,7 @@ impl RuntimeLaunch {
     pub(crate) fn capture(
         launch: Option<&RuntimeLaunchConfig<'_>>,
         sandbox_mode: Option<(&str, &str)>,
+        env_origin: Option<&str>,
     ) -> io::Result<Self> {
         let mut launch = Self::resolve(
             launch,
@@ -34,14 +35,25 @@ impl RuntimeLaunch {
             std::env::var_os("CODELIA_SANDBOX_ROOT").as_deref(),
             std::env::var_os("PATH").as_deref(),
         );
-        if let Some((flag, mode)) = sandbox_mode {
-            launch.args.extend([flag.into(), mode.into()]);
-        }
+        launch.append_runtime_flags(sandbox_mode, env_origin);
         launch.path_env = PATH_ENV
             .into_iter()
             .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
             .collect();
         Ok(launch)
+    }
+
+    pub(super) fn append_runtime_flags(
+        &mut self,
+        sandbox_mode: Option<(&str, &str)>,
+        env_origin: Option<&str>,
+    ) {
+        if let Some((flag, mode)) = sandbox_mode {
+            self.args.extend([flag.into(), mode.into()]);
+        }
+        if let Some(origin) = env_origin {
+            self.args.push(format!("--internal-env-origin={origin}"));
+        }
     }
 
     pub(super) fn resolve(

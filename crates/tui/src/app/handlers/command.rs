@@ -5,6 +5,7 @@ mod image;
 mod prompt;
 mod queue;
 mod session;
+mod shell_snapshot;
 mod slash;
 pub(crate) mod upload;
 mod worktree;
@@ -125,6 +126,8 @@ pub(crate) fn handle_enter(
     } else if command == "/permissions" {
         clear_input =
             super::shell_rules::command(app, tx, &raw_input.trim_start()[command.len()..]);
+    } else if command == "/shell" {
+        shell_snapshot::handle(app, tx, trimmed[command.len()..].trim());
     } else if command == "/image" {
         super::image_preview::handle_command(app, trimmed["/image".len()..].trim());
     } else if command == "/image-model" {

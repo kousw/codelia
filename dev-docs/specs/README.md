@@ -81,6 +81,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`mcp.md`](./mcp.md) | Unstated | MCP host integration |
 | [`skills.md`](./skills.md) | Partial | Implemented skills phases and follow-ups |
 | [Command approval and local execution](./command-approval-and-auto-review.md) · [Illustrated guide](./command-approval-implementation.html) · [Illustrated guide (Japanese)](./command-approval-implementation.ja.html) · [Engineering notes and test evidence (Japanese)](./command-approval-reference.ja.md) | Implemented | Current local admission, OS protections, saved rules, migration and platform coverage |
+| [`user-shell-and-confined-sandbox.md`](./user-shell-and-confined-sandbox.md) | Partial | Language-agnostic user-shell snapshot, confined env delivery (`mxc-launcher` v4), `shell.snapshot.*` RPCs, and manifest deny-taint / Auto Review contracts (POSIX implemented; Windows follow-ups tracked) |
 | [`permission-model.md`](./permission-model.md) | Partial | Permission model for sandbox-first Auto approve: the sandbox mode as the delegated scope, OS-enforced boundaries for everything outside it, one-time permission requests reviewed at that boundary, deny handling, evaluation gates, and residual risks |
 | [`sandbox-isolation.md`](./sandbox-isolation.md) | Proposed | Worker isolation design and platform constraints |
 | [`windows-mxc-qualification.md`](./windows-mxc-qualification.md) | Partial | Pinned Windows ProcessContainer qualification harness, observed ACL/IPC scope, and outstanding native acceptance |

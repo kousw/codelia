@@ -1,7 +1,9 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import type { SandboxMode } from "@codelia/shared-types";
+import { resolveShellConfig } from "../config";
 import { debugLog, log } from "../logger";
+import { ensureRuntimeShellSnapshot } from "../rpc/shell-snapshot";
 import { requestUiPick } from "../rpc/ui-requests";
 import type { RuntimeState } from "../runtime-state";
 import { createDirectoryMutationBroker } from "../sandbox/file-mutations";
@@ -178,7 +180,7 @@ export const runtimeApprovalDispatcher = (
 				request.route.additional.some(isUnsandboxedShellResource);
 			const labels = {
 				allow_once: unsandboxed
-					? "Run once (unsandboxed)"
+					? "Run once without sandbox"
 					: request.shellStage
 						? "Run once"
 						: "Allow once",
@@ -200,27 +202,61 @@ export const runtimeApprovalDispatcher = (
 							(unsandboxed ? "unsandboxed_escalation" : request.route.reason)
 					] ?? "This operation requires your confirmation.");
 			const shell = request.subject === "shell";
-			const preview = [
-				...(request.shellStage === "rule" && request.saveDescription
-					? [`Future allowance: ${request.saveDescription}`, ""]
+			const splitShellPreview = (): [string, string | undefined] => {
+				const separator = request.preview.indexOf("\n\n");
+				if (separator === -1) return [request.preview, undefined];
+				return [
+					request.preview.slice(0, separator),
+					request.preview.slice(separator + 2),
+				];
+			};
+			const [shellCommandBlock, shellDetailBlock] = shell
+				? splitShellPreview()
+				: ["", undefined];
+			const explanationLines = [
+				...(request.justification
+					? [`Agent reason: ${request.justification}`]
 					: []),
-				...(shell ? [`Command: ${request.preview}`, ""] : []),
-				...(request.shellStage === "unavailable"
-					? ["A reusable rule could not be prepared for this command."]
-					: []),
-				request.reviewReason
-					? `${reason} Reviewer explanation: ${request.reviewReason}`
-					: reason,
+				`Reason: ${
+					request.reviewReason
+						? `${reason} Reviewer explanation: ${request.reviewReason}`
+						: reason
+				}`,
 				...(request.reviewWithheldForPrivacy
 					? ["Review evidence stayed local. Decide this request once."]
 					: []),
-				...(!shell ? [request.preview] : []),
-				`Execution profile: ${request.route.profile}`,
-				...request.route.additional.map(
-					({ operation, target }) => `Once only: ${operation} ${target}`,
-				),
-				`Expires: ${new Date(request.expiresAt).toISOString()}`,
-			].join("\n");
+				...(request.shellStage === "unavailable"
+					? ["A reusable rule could not be prepared for this command."]
+					: []),
+			];
+			const preview = shell
+				? [
+						...(request.shellStage === "rule" && request.saveDescription
+							? [`Future allowance: ${request.saveDescription}`, ""]
+							: []),
+						`Command: ${shellCommandBlock}`,
+						"",
+						...explanationLines,
+						"",
+						...(shellDetailBlock ? [shellDetailBlock] : []),
+						`Execution profile: ${request.route.profile}`,
+						...request.route.additional.map(
+							({ operation, target }) => `Once only: ${operation} ${target}`,
+						),
+						`Expires: ${new Date(request.expiresAt).toISOString()}`,
+					].join("\n")
+				: [
+						...(request.shellStage === "rule" && request.saveDescription
+							? [`Future allowance: ${request.saveDescription}`, ""]
+							: []),
+						...explanationLines,
+						request.preview,
+						`Execution profile: ${request.route.profile}`,
+						...request.route.additional.map(
+							({ operation, target }) => `Once only: ${operation} ${target}`,
+						),
+						`Expires: ${new Date(request.expiresAt).toISOString()}`,
+					].join("\n");
 			const reply = await requestUiPick(
 				state,
 				{
@@ -233,8 +269,8 @@ export const runtimeApprovalDispatcher = (
 							? "Save this command allowance?"
 							: unsandboxed
 								? request.protectedPathsEnforced === false
-									? "Approve unsandboxed shell? (protected paths not enforced)"
-									: "Approve unsandboxed shell?"
+									? "Run shell without sandbox? (protected paths not enforced)"
+									: "Run shell without sandbox?"
 								: `Approve ${request.subject}?`,
 					message: preview,
 					approval: true,
@@ -473,10 +509,22 @@ export const authorizeRuntimeShell =
 				throw new Error("approval_expired");
 			return snapshot;
 		};
-		const [policy, resourcePolicy] = await Promise.all([
+		const [policy, resourcePolicy, shellConfig] = await Promise.all([
 			child?.policy() ?? shellPolicySnapshot(state, root, version),
 			child?.resources() ?? runtimeResourcePolicy(state, root),
+			environment.config.source === "runtime-default"
+				? resolveShellConfig(root)
+				: Promise.resolve(undefined),
 		]);
+		const shellResolver =
+			environment.config.source === "runtime-default" &&
+			environment.workspace.process === "runtime" &&
+			!adapters.approvalShellSource
+				? await ensureRuntimeShellSnapshot(state, {
+						shellConfig,
+						extraProtectedPaths: resourcePolicy.protectedPaths,
+					})
+				: state.shellSnapshotResolver;
 		const checkedPolicy = () => {
 			if (currentPolicyVersion() !== version)
 				throw new Error("approval_expired");
@@ -548,6 +596,8 @@ export const authorizeRuntimeShell =
 				: undefined,
 			sandboxMode,
 			shellPath: adapters.shellPath,
+			shellEnvPolicy: shellConfig?.env,
+			shellEpoch: shellResolver?.getEpoch(),
 			allowSharedGitObjects:
 				!child?.isolated &&
 				effectiveMode.value === "workspace-write" &&

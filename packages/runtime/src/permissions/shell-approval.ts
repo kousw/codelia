@@ -69,7 +69,27 @@ import {
 	isRootControlledSharedExecutable,
 } from "./shell-path";
 import { resolveSystemBash } from "./system-bash";
-import { toolchainHomes } from "./toolchain-homes";
+import {
+	resolveConfinedEnvironment,
+	resolveFullAccessEnvironment,
+	type ShellEnvPolicy,
+} from "./user-shell/env-filter";
+import {
+	extractReadableEnvDirectories,
+	registerLaunchEnvironment,
+} from "./user-shell/launch-env-store";
+import {
+	evaluateManifestDenyTaint,
+	expandSnapshotAliases,
+	inspectEscalatedSnapshotFunctions,
+	isInvocationBindableWithManifest,
+} from "./user-shell/manifest-policy";
+import {
+	cleanShellOptions,
+	currentSystemConfigIdentity,
+	resolveSystemShell,
+} from "./user-shell/system-shell";
+import type { EnvironmentEpoch } from "./user-shell/types";
 import { isShellPermissionRule, matchBashRule } from "./utils";
 
 export type ShellAuthority = Readonly<{
@@ -106,6 +126,8 @@ export type ShellApprovalInput = {
 	additionalWriteRoots?: readonly string[];
 	/** Parent-agent request to run this one launch outside the sandbox. */
 	escalation?: "unsandboxed";
+	/** Optional caller-supplied display-only explanation for human confirmation. */
+	justification?: string;
 	/** Initial ceiling of an admitted child, supplied only by its parent channel. */
 	childSandboxCeiling?: "readonly" | "workspace-write";
 	/** Target and protection snapshot supplied by the child task's parent channel. */
@@ -128,15 +150,48 @@ const safePreview = (invocation: ShellInvocation): string =>
 		? invocation.source
 		: JSON.stringify([invocation.executable, ...invocation.args]);
 
-const isFixedBashInvocation = (
+const MAX_APPROVAL_JUSTIFICATION_CHARS = 240;
+
+const sanitizeApprovalJustification = (
+	value: string | undefined,
+): string | undefined => {
+	if (!value) return undefined;
+	const cleaned = value
+		.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "")
+		.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+		.replace(/\s+/gu, " ")
+		.trim();
+	if (!cleaned) return undefined;
+	return cleaned.length > MAX_APPROVAL_JUSTIFICATION_CHARS
+		? `${cleaned.slice(0, MAX_APPROVAL_JUSTIFICATION_CHARS - 1).trimEnd()}…`
+		: cleaned;
+};
+
+const isVerifiedCleanSourceInvocation = (
 	invocation: Extract<ShellInvocation, { kind: "source" }>,
-) =>
-	invocation.dialect === "bash" &&
-	invocation.options.length === 3 &&
-	invocation.options[0] === "--noprofile" &&
-	invocation.options[1] === "--norc" &&
-	invocation.options[2] === "-c" &&
-	invocation.executable === resolveSystemBash();
+): boolean => {
+	if (
+		invocation.dialect !== "bash" &&
+		invocation.dialect !== "zsh" &&
+		invocation.dialect !== "posix"
+	) {
+		return false;
+	}
+	const expectedOptions = cleanShellOptions(invocation.dialect);
+	if (
+		invocation.options.length !== expectedOptions.length ||
+		invocation.options.some((opt, index) => opt !== expectedOptions[index])
+	) {
+		return false;
+	}
+	if (invocation.dialect === "bash") {
+		return invocation.executable === resolveSystemBash();
+	}
+	const resolved = resolveSystemShell(invocation.dialect);
+	return (
+		resolved !== undefined && invocation.executable === resolved.executable
+	);
+};
 
 const fixedBashBuiltins = new Set([
 	"pwd",
@@ -165,9 +220,11 @@ export const createShellAuthorizer =
 		hostWorkspaceWrite,
 		sandboxMode = "workspace-write",
 		shellPath,
+		shellEnvPolicy,
+		shellEpoch,
 		launchRules,
 		proposeLaunchRule,
-		resolveSource = platformShellSource,
+		resolveSource,
 		autoReviewEnabled,
 		confinedLaunchRevision,
 		confinedLaunchUnavailable,
@@ -198,6 +255,8 @@ export const createShellAuthorizer =
 		hostWorkspaceWrite?: ShellAuthority["workspaceWrite"];
 		sandboxMode?: SandboxMode;
 		shellPath?: string;
+		shellEnvPolicy?: ShellEnvPolicy;
+		shellEpoch?: EnvironmentEpoch;
 		launchRules?: LaunchRuleStore;
 		proposeLaunchRule?: (
 			request: ApprovalRequest,
@@ -240,7 +299,22 @@ export const createShellAuthorizer =
 		const cwdIdentity = directoryIdentity(cwd);
 		const rootIdentity = directoryIdentity(workspace);
 		const stdin = input.stdin ?? "closed";
-		const binPaths = shellBinPaths(shellPath);
+		const isFullAccess = sandboxMode === "full-access" || escalated;
+		const sourceEnv =
+			isFullAccess && input.argv !== undefined
+				? process.env
+				: (shellEpoch?.env ?? process.env);
+		const resolvedLaunchEnv = isFullAccess
+			? resolveFullAccessEnvironment(sourceEnv, shellEnvPolicy)
+			: resolveConfinedEnvironment(sourceEnv, shellEnvPolicy);
+		const effectivePathEnv =
+			shellPath ??
+			resolvedLaunchEnv.pathOverride ??
+			(shellEpoch?.pathEnv ? shellEpoch.pathEnv : undefined);
+		const binPaths = shellBinPaths(effectivePathEnv);
+		const effectiveResolveSource =
+			resolveSource ??
+			((source: string) => platformShellSource(source, shellEpoch));
 		const extraWrite = [
 			...new Set(
 				(input.additionalWriteRoots ?? []).map((entry) =>
@@ -258,7 +332,7 @@ export const createShellAuthorizer =
 		const invocation: ShellInvocation =
 			input.source !== undefined
 				? (() => {
-						const selected = resolveSource(input.source);
+						const selected = effectiveResolveSource(input.source);
 						if (selected.kind !== "source" || selected.source !== input.source)
 							throw new Error("unbound_shell_source");
 						return Object.freeze({
@@ -287,11 +361,25 @@ export const createShellAuthorizer =
 			? fileIdentity(serviceLaunch.invocation.executable)
 			: undefined;
 		const analyzed = analyzeShell(invocation);
+		const epochMatchesInvocation =
+			invocation.kind === "source" &&
+			shellEpoch !== undefined &&
+			invocation.executable === shellEpoch.shell.executable &&
+			invocation.dialect === shellEpoch.shell.dialect;
+		const activeManifest = epochMatchesInvocation
+			? shellEpoch.manifest
+			: undefined;
+		const aliasExpansion = activeManifest
+			? expandSnapshotAliases(analyzed.operations, activeManifest)
+			: {
+					operations: analyzed.operations,
+					complexOrCyclicAlias: false,
+					expandedAliases: [],
+				};
+		const expandedOperations = aliasExpansion.operations;
 		const trustedBun = (() => {
 			if (
-				!analyzed.operations.some(
-					({ argv }) => path.basename(argv[0]) === "bun",
-				)
+				!expandedOperations.some(({ argv }) => path.basename(argv[0]) === "bun")
 			)
 				return undefined;
 			try {
@@ -300,15 +388,31 @@ export const createShellAuthorizer =
 				return undefined;
 			}
 		})();
+		const normalizedOperations = expandedOperations.map((operation) => {
+			const [command, ...args] = operation.argv;
+			return trustedBun && command === trustedBun
+				? { ...operation, argv: ["bun", ...args] }
+				: operation;
+		});
+		const escalatedSnapshotFunctions = inspectEscalatedSnapshotFunctions(
+			normalizedOperations,
+			activeManifest,
+		);
 		const analysis = {
 			...analyzed,
-			operations: analyzed.operations.map((operation) => {
-				const [command, ...args] = operation.argv;
-				return trustedBun && command === trustedBun
-					? { ...operation, argv: ["bun", ...args] }
-					: operation;
-			}),
+			opaque: analyzed.opaque || aliasExpansion.complexOrCyclicAlias,
+			operations: normalizedOperations,
 		};
+		const effectiveAnalysisForEffects =
+			escalatedSnapshotFunctions.transitiveOperations.length > 0
+				? {
+						...analysis,
+						operations: [
+							...analysis.operations,
+							...escalatedSnapshotFunctions.transitiveOperations,
+						],
+					}
+				: analysis;
 		const invocationIdentity = (() => {
 			try {
 				return fileIdentity(invocation.executable);
@@ -316,7 +420,7 @@ export const createShellAuthorizer =
 				return undefined;
 			}
 		})();
-		const effects = classifyShellOperations(analysis);
+		const effects = classifyShellOperations(effectiveAnalysisForEffects);
 		const destructive = effects.humanOnly === "destructive";
 		const externalMutation = effects.humanOnly === "external_mutation";
 		const service = input.origin === "mcp_service";
@@ -362,10 +466,14 @@ export const createShellAuthorizer =
 		const pathProtection = resolvePathProtection();
 		const { protectedPaths } = pathProtection;
 		const pathBinding = JSON.stringify(pathProtection);
-		const rustHomes =
+		const extraReadableDirs =
 			profile === "full-access"
-				? toolchainHomes(process.env, null)
-				: toolchainHomes();
+				? []
+				: extractReadableEnvDirectories(resolvedLaunchEnv.env);
+		const launchEnvId = registerLaunchEnvironment({
+			env: resolvedLaunchEnv.env,
+			extraReadableDirs,
+		});
 		const protection: ShellProtection = Object.freeze({
 			profile,
 			root: workspace,
@@ -373,13 +481,27 @@ export const createShellAuthorizer =
 			...pathProtection,
 			stdin,
 			binPaths,
-			...(rustHomes.CARGO_HOME || rustHomes.RUSTUP_HOME
-				? { toolchainHomes: rustHomes }
+			envDigest: resolvedLaunchEnv.digest,
+			launchEnvId,
+			...(epochMatchesInvocation && shellEpoch.restoreDigest
+				? {
+						snapshotDigest: shellEpoch.restoreDigest,
+						snapshotEpochId: shellEpoch.epochId,
+					}
+				: {}),
+			...(epochMatchesInvocation && shellEpoch.shell.systemConfigIdentity
+				? { shellConfigIdentity: shellEpoch.shell.systemConfigIdentity }
 				: {}),
 			writeRoots,
 		});
+		const manifestBindable =
+			!activeManifest ||
+			(isInvocationBindableWithManifest(analyzed.operations, activeManifest) &&
+				isInvocationBindableWithManifest(analysis.operations, activeManifest));
 		const fixedShell =
-			invocation.kind === "source" && isFixedBashInvocation(invocation);
+			invocation.kind === "source" &&
+			isVerifiedCleanSourceInvocation(invocation) &&
+			manifestBindable;
 		const unboundCommandPaths = [
 			workspace,
 			...extraWrite,
@@ -776,8 +898,12 @@ export const createShellAuthorizer =
 		// `gh repo delete` / `kubectl delete`) stay strictly human-confirmed.
 		const escalatedInterpreterScriptsInspectable = (() => {
 			if (!escalated || analysis.opaque) return false;
-			for (let index = 0; index < analysis.operations.length; index += 1) {
-				const operation = analysis.operations[index];
+			for (
+				let index = 0;
+				index < effectiveAnalysisForEffects.operations.length;
+				index += 1
+			) {
+				const operation = effectiveAnalysisForEffects.operations[index];
 				const scriptTarget = extractInterpreterScriptTarget(operation);
 				if (scriptTarget.kind === "none") continue;
 				if (scriptTarget.kind === "uninspectable") return false;
@@ -808,6 +934,7 @@ export const createShellAuthorizer =
 			!effects.hasDestructive &&
 			!effects.indirectExecution &&
 			escalatedInterpreterScriptsInspectable &&
+			escalatedSnapshotFunctions.allEligibleForAutoReview &&
 			(opaqueReason === undefined || opaqueReason === "unrestricted_program");
 		const usesAutoReview =
 			usesConfinedAutoReview || escalatedAutoReviewEligible;
@@ -905,6 +1032,11 @@ export const createShellAuthorizer =
 					}
 				}
 			}
+			for (const fn of escalatedSnapshotFunctions.invokedFunctions) {
+				entries.push(
+					`snapshot-fn:${fn.name}@epoch${shellEpoch?.epochId ?? 0}:${fn.digest}`,
+				);
+			}
 			return entries.length ? JSON.stringify(entries.sort()) : undefined;
 		};
 		const escalatedTargetBinding = bindEscalatedTargets();
@@ -922,23 +1054,32 @@ export const createShellAuthorizer =
 				!((localRead && profile === "investigation") || matchedRule) &&
 				autoReviewEnabled?.() === true;
 			const denyRules = [...(input.deny ?? []), ...(current.deny ?? [])];
-			const denyMatched = denyRules.some(
-				(rule) =>
-					matchBashRule(rule, original) ||
-					(requestedCommand !== undefined &&
-						matchBashRule(rule, requestedCommand)) ||
-					(!!candidate &&
-						matchBashRule(
-							rule,
-							[candidate.rule.executable, ...candidate.rule.args].join(" "),
-						)) ||
-					analysis.operations.some(({ argv }) =>
-						matchBashRule(rule, argv.join(" ")),
-					) ||
-					boundDenyOperations?.some(({ executable, args }) =>
-						matchBashRule(rule, [executable, ...args].join(" ")),
-					),
-			);
+			const manifestDenyTaint = activeManifest
+				? evaluateManifestDenyTaint(
+						analyzed.operations,
+						activeManifest,
+						denyRules,
+					)
+				: { tainted: false };
+			const denyMatched =
+				manifestDenyTaint.tainted ||
+				denyRules.some(
+					(rule) =>
+						matchBashRule(rule, original) ||
+						(requestedCommand !== undefined &&
+							matchBashRule(rule, requestedCommand)) ||
+						(!!candidate &&
+							matchBashRule(
+								rule,
+								[candidate.rule.executable, ...candidate.rule.args].join(" "),
+							)) ||
+						analysis.operations.some(({ argv }) =>
+							matchBashRule(rule, argv.join(" ")),
+						) ||
+						boundDenyOperations?.some(({ executable, args }) =>
+							matchBashRule(rule, [executable, ...args].join(" ")),
+						),
+				);
 			const denyUnverifiable =
 				(analysis.opaque ||
 					((autoLaunch || autoReview || escalated) &&
@@ -1054,7 +1195,11 @@ export const createShellAuthorizer =
 					(!boundBuiltin || backend.supportsCommandBinding === true) &&
 					(!fixedShell ||
 						(invocation.kind === "source" &&
-							isFixedBashInvocation(invocation))) &&
+							isVerifiedCleanSourceInvocation(invocation))) &&
+					(!epochMatchesInvocation ||
+						!shellEpoch.shell.systemConfigIdentity ||
+						currentSystemConfigIdentity(shellEpoch.shell.dialect) ===
+							shellEpoch.shell.systemConfigIdentity) &&
 					(!candidate ||
 						(backend.exactLaunchBindingId === initialBackendIdentity &&
 							JSON.stringify(bindLaunchExecutable()) ===
@@ -1124,7 +1269,7 @@ export const createShellAuthorizer =
 				input: JSON.stringify({
 					invocation,
 					protection,
-					analysis,
+					analysis: escalated ? effectiveAnalysisForEffects : analysis,
 					opaqueReason:
 						opaqueReason ??
 						(effects.indirectExecution ? "indirect_execution" : undefined),
@@ -1177,6 +1322,12 @@ export const createShellAuthorizer =
 							: {}),
 					}
 				: {}),
+			...(() => {
+				const justification = sanitizeApprovalJustification(
+					input.justification,
+				);
+				return justification ? { justification } : {};
+			})(),
 			deduplicate: input.id !== undefined,
 			receiptScope: input.receiptScope,
 			...(profile === "development" &&

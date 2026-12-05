@@ -16,11 +16,14 @@ export const TUI_LAUNCH_CONTEXT_FLAG = "--internal-launch-context";
 const MAX_STARTUP_NOTICES = 8;
 const MAX_STARTUP_NOTICE_CHARS = 300;
 
+export type TuiLaunchEnvOrigin = "terminal" | "headless";
+
 export type TuiLaunchContext = {
 	cli_version?: string;
 	cli_build?: string;
 	runtime?: RuntimeLaunch;
 	remote?: RemoteLaunch;
+	env_origin?: TuiLaunchEnvOrigin;
 	update_notice_file?: string;
 	update_control?: { node: string; entry: string };
 	startup_confirmations?: readonly StartupConfirmationId[];
@@ -105,6 +108,7 @@ export const buildTuiLaunchContext = ({
 	launcherEntry,
 	startupNotices,
 	remote,
+	envOrigin,
 	resolveRuntimeEntry,
 }: {
 	env: NodeJS.ProcessEnv;
@@ -114,6 +118,7 @@ export const buildTuiLaunchContext = ({
 	launcherEntry?: string;
 	startupNotices?: readonly string[];
 	remote?: RemoteLaunch;
+	envOrigin?: TuiLaunchEnvOrigin;
 	resolveRuntimeEntry: () => string | null;
 }): TuiLaunchContext => {
 	const runtime = remote
@@ -127,6 +132,7 @@ export const buildTuiLaunchContext = ({
 		...(build ? { cli_build: build } : {}),
 		...(runtime ? { runtime } : {}),
 		...(remote ? { remote } : {}),
+		...(envOrigin ? { env_origin: envOrigin } : {}),
 		...(update.noticeFile ? { update_notice_file: update.noticeFile } : {}),
 		// Bind update controls to this launcher, not to PATH or the runtime.
 		...(launcherEntry

@@ -13,7 +13,7 @@ import { isHomeDotTarget } from "./home-dot-paths";
 import type { ShellChild, ShellProtection } from "./shell-backend";
 
 const binaryName = "codelia-mxc-launcher";
-export const MXC_PROTOCOL_VERSION = 3;
+export const MXC_PROTOCOL_VERSION = 4;
 export const MAX_MXC_FRAME_BYTES = 256 * 1024;
 const supportedMxcPackages = new Map<string, string>([
 	["darwin-arm64", "@codelia/tui-darwin-arm64"],
@@ -250,7 +250,7 @@ export const probeMxcLauncher = (
 ): boolean =>
 	spawnSync(
 		launcher.file,
-		["--probe-v3", ...(options?.bwrapPath ? [options.bwrapPath] : [])],
+		["--probe-v4", ...(options?.bwrapPath ? [options.bwrapPath] : [])],
 		{
 			cwd: helperCwd(),
 			env: {},
@@ -274,8 +274,7 @@ type LaunchRequest = {
 	scratch: string;
 	path: string;
 	home?: string;
-	cargo_home?: string;
-	rustup_home?: string;
+	env?: Record<string, string>;
 } & (
 	| { profile: string }
 	| { filesystem: MxcFilesystemSpec; bwrap_path?: string }

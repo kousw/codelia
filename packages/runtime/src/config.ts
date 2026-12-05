@@ -9,6 +9,11 @@ import type {
 	OAuthBrowserMode,
 	PermissionsConfig,
 	SearchConfig,
+	ShellConfig,
+	ShellEnvInheritMode,
+	ShellMode,
+	ShellSnapshotProbe,
+	ShellSnapshotSource,
 	SkillsConfig,
 	SubagentConfig,
 	TuiColorScheme,
@@ -54,6 +59,11 @@ const DEFAULT_EXECUTION_ENVIRONMENT_STARTUP_CHECK_TIMEOUT_MS = 10_000;
 const DEFAULT_EXECUTION_ENVIRONMENT_STARTUP_CHECK_COMMANDS = [
 	["rg", "--version"],
 ] as const;
+const DEFAULT_SHELL_MODE: ShellMode = "user-snapshot";
+const DEFAULT_SHELL_SNAPSHOT_SOURCE: ShellSnapshotSource = "auto";
+const DEFAULT_SHELL_SNAPSHOT_PROBE: ShellSnapshotProbe = "confined";
+const DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS = 5_000;
+const DEFAULT_SHELL_ENV_INHERIT: ShellEnvInheritMode = "filtered";
 
 export const readEnvValue = (key: string): string | undefined => {
 	const value = process.env[key];
@@ -176,6 +186,93 @@ export async function resolveWorktreeConfig(
 						command,
 						source: projectCommand === undefined ? source : "project",
 					},
+	};
+}
+
+export type ResolvedShellConfig = {
+	mode: ShellMode;
+	snapshot: {
+		source: ShellSnapshotSource;
+		probe: ShellSnapshotProbe;
+		timeoutMs: number;
+	};
+	env: {
+		inherit: ShellEnvInheritMode;
+		allow: readonly string[];
+		deny: readonly string[];
+		set: Readonly<Record<string, string>>;
+	};
+	ignoredProjectShellPolicy?: true;
+	untrustedGlobalShellPolicy?: true;
+};
+
+const hasShellConfig = (config?: ShellConfig): boolean =>
+	config !== undefined &&
+	(config.mode !== undefined ||
+		config.snapshot !== undefined ||
+		config.env !== undefined);
+
+const normalizeShellConfig = (
+	shell?: ShellConfig,
+): Omit<
+	ResolvedShellConfig,
+	"ignoredProjectShellPolicy" | "untrustedGlobalShellPolicy"
+> => ({
+	mode: shell?.mode ?? DEFAULT_SHELL_MODE,
+	snapshot: {
+		source: shell?.snapshot?.source ?? DEFAULT_SHELL_SNAPSHOT_SOURCE,
+		probe: shell?.snapshot?.probe ?? DEFAULT_SHELL_SNAPSHOT_PROBE,
+		timeoutMs: shell?.snapshot?.timeout_ms ?? DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS,
+	},
+	env: {
+		inherit: shell?.env?.inherit ?? DEFAULT_SHELL_ENV_INHERIT,
+		allow: Object.freeze([...(shell?.env?.allow ?? [])]),
+		deny: Object.freeze([...(shell?.env?.deny ?? [])]),
+		set: Object.freeze({ ...(shell?.env?.set ?? {}) }),
+	},
+});
+
+/**
+ * Resolve user-owned shell execution and environment settings.
+ * Project `.codelia/config.json` and global config files located inside the
+ * workspace are never trusted to alter shell execution or environment policy.
+ */
+export async function resolveShellConfig(
+	workingDir?: string,
+): Promise<ResolvedShellConfig> {
+	const { globalConfig, projectConfig } = await loadConfigLayers(workingDir);
+	const effectiveDir = workingDir ?? process.cwd();
+	const globalPath = resolveConfigPath();
+	const source = isTrustedGlobalConfigLocationSync(effectiveDir, globalPath)
+		? "global"
+		: "project";
+	const globalShell = globalConfig?.shell;
+	const projectShell = projectConfig?.shell;
+	let verifiedShell: ShellConfig | undefined;
+	if (source === "global" && hasShellConfig(globalShell)) {
+		try {
+			const text = await new ProjectsPolicyStore().readUserConfig(
+				await fs.realpath(effectiveDir),
+				globalPath,
+			);
+			if (text !== undefined) {
+				verifiedShell = parseConfig(JSON.parse(text), "global config").shell;
+			}
+		} catch {
+			// An unverified global config cannot alter shell execution or env policy.
+		}
+	}
+	return {
+		...normalizeShellConfig(verifiedShell),
+		...(hasShellConfig(projectShell) ||
+		(source === "project" && hasShellConfig(globalShell))
+			? { ignoredProjectShellPolicy: true as const }
+			: {}),
+		...(source === "global" &&
+		hasShellConfig(globalShell) &&
+		!hasShellConfig(verifiedShell)
+			? { untrustedGlobalShellPolicy: true as const }
+			: {}),
 	};
 }
 

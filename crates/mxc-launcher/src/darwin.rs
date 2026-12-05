@@ -4,6 +4,7 @@ use mxc_sdk::v1::{
     self, ContainerRequest, Containment, MxcProcess, SpawnExtendedOptions, SpawnStdio,
     configs::SeatbeltConfig,
 };
+use std::collections::BTreeMap;
 use std::io;
 
 pub fn worker_path_env(_request: &LaunchRequest) -> io::Result<Option<String>> {
@@ -38,8 +39,7 @@ pub fn probe_request(_extra_arg: Option<String>) -> LaunchRequest {
         scratch: "/private/tmp".into(),
         path: "/usr/bin:/bin".into(),
         home: Some("/private/tmp".into()),
-        cargo_home: None,
-        rustup_home: None,
+        env: BTreeMap::new(),
         profile: Some(
             "(version 1)(deny default)(allow process-exec process-fork file-read* sysctl-read)(deny network*)"
                 .into(),

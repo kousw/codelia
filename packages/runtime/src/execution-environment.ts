@@ -11,6 +11,7 @@ import {
 	platformShellSource,
 	type ShellChild,
 } from "./permissions/shell-backend";
+import type { EnvironmentEpoch } from "./permissions/user-shell/types";
 import { terminateChild } from "./tasks/shell-executor";
 
 const MAX_CHECK_OUTPUT_CHARS = 160;
@@ -86,10 +87,14 @@ const buildShellCommand = (command: readonly string[]): string =>
 
 export const describeExecutionEnvironmentHost = (
 	mode: SandboxMode = "workspace-write",
+	epoch?: Pick<
+		EnvironmentEpoch,
+		"shell" | "sourceShell" | "sourceKind" | "state"
+	>,
 ): ExecutionEnvironmentHostInfo => {
 	const invocation = (() => {
 		try {
-			return platformShellSource("");
+			return platformShellSource("", epoch);
 		} catch {
 			return undefined;
 		}
@@ -98,11 +103,15 @@ export const describeExecutionEnvironmentHost = (
 		mode === "full-access"
 			? "OS sandbox off; command approval applies"
 			: "protected launch";
+	const fallbackNote =
+		epoch && epoch.sourceKind === "non-posix"
+			? `; env harvested from ${epoch.sourceShell}, running in POSIX ${epoch.shell.dialect}`
+			: "";
 	return {
 		osDescription: `${os.type()} ${os.release()} (${process.platform} ${os.arch()})`,
 		shellExecution:
 			invocation?.kind === "source"
-				? `${invocation.executable} ${invocation.options.join(" ")} (${isolation})`
+				? `${invocation.executable} ${invocation.options.join(" ")} (${isolation}${fallbackNote})`
 				: (invocation?.executable ?? "system shell unavailable"),
 		bashSyntaxGuaranteed:
 			invocation?.kind === "source" && invocation.dialect === "bash",

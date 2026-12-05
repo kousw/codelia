@@ -82,6 +82,11 @@ import { createRunHandlers } from "./run";
 import { handleSandbox, supportsSandboxModeManagement } from "./sandbox";
 import { createSessionUpdateHandler } from "./session-lifecycle";
 import { createShellHandlers } from "./shell";
+import {
+	ensureRuntimeShellSnapshot,
+	handleShellSnapshot,
+	supportsShellSnapshot,
+} from "./shell-snapshot";
 import { createSkillsHandlers } from "./skills";
 import { createTaskHandlers } from "./task";
 import { createTelemetryHandlers } from "./telemetry";
@@ -559,6 +564,7 @@ export const createRuntimeHandlers = ({
 				supports_shell_exec: !!shellBackend,
 				supports_shell_tasks: processEnabled,
 				supports_shell_detach: processEnabled,
+				supports_shell_snapshot: supportsShellSnapshot(state),
 				supports_tasks: processEnabled,
 				supported_task_kinds: processEnabled
 					? subagents?.isAvailable()
@@ -608,6 +614,15 @@ export const createRuntimeHandlers = ({
 		state.lastClientInfo = params.client ?? null;
 		state.setUiCapabilities(params.ui_capabilities);
 		onInitialized?.();
+		if (supportsShellSnapshot(state)) {
+			// Kick off one-shot startup shell snapshot initialization in the background;
+			// subsequent shell/MCP/agent-factory calls await the same promise.
+			void ensureRuntimeShellSnapshot(state).catch((error) => {
+				log(
+					`shell.snapshot.init.error message=${error instanceof Error ? error.message : String(error)}`,
+				);
+			});
+		}
 		launchStartupOnboarding();
 	};
 
@@ -874,6 +889,10 @@ export const createRuntimeHandlers = ({
 				if (!parsed.ok) return sendError(req.id, parsed.error);
 				return shellHandlers.handleShellCancel(req.id, parsed.params);
 			}
+			case "shell.snapshot.status":
+			case "shell.snapshot.reload":
+			case "shell.snapshot.set_mode":
+				return handleShellSnapshot(state, req.id, req.method, req.params);
 			case "task.spawn": {
 				if (!taskHandlers)
 					return rejectDisabled("process execution is disabled");

@@ -43,6 +43,7 @@ import {
 	describeExecutionEnvironmentHost,
 	logInitialExecutionEnvironmentDebug,
 } from "./execution-environment";
+import { ensureRuntimeShellSnapshot } from "./rpc/shell-snapshot";
 import { persistImageAttachments } from "./image-generation/attachments";
 import { exportImageBytes } from "./image-generation/export";
 import { ImageGenerationError } from "./image-generation/http";
@@ -453,12 +454,21 @@ export const createAgentFactory = (
 						state,
 						workspaceRoot,
 					);
+				const shellResolver =
+					environment.workspace.process === "runtime" &&
+					environment.config.source === "runtime-default" &&
+					!environment.adapters.approvalShellSource
+						? await ensureRuntimeShellSnapshot(state)
+						: state.shellSnapshotResolver;
 				executionEnvironmentContext = await measurePhase("exec_env", () =>
 					buildExecutionEnvironmentContext({
 						workingDir: workspaceRoot,
 						sandboxRoot: ctx.rootDir,
 						config: executionEnvironmentConfig,
-						hostInfo: describeExecutionEnvironmentHost(state.sandboxMode.value),
+						hostInfo: describeExecutionEnvironmentHost(
+							state.sandboxMode.value,
+							shellResolver?.getEpoch(),
+						),
 						probeOptions: { authorize: authorizeRuntimeShell(state) },
 					}),
 				);

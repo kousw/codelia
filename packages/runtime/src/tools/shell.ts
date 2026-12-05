@@ -154,7 +154,15 @@ const shellRunSchema = z
 			.enum(["unsandboxed"])
 			.optional()
 			.describe(
-				"Run this one command outside the sandbox as the user, with full file, environment, credential and network access. Use only when the sandbox blocks the step (e.g. network or login state). Requires approval each time.",
+				"Run this one command outside the sandbox as the user, with full file, environment, credential and network access. Use only when the sandbox blocks the step (e.g. network or login state). Requires approval each time; pair with justification.",
+			),
+		justification: z
+			.string()
+			.min(1)
+			.max(300)
+			.optional()
+			.describe(
+				'Short human-readable explanation shown in the approval dialog for why this command needs approval (especially why escalation="unsandboxed" or additional_write_roots is required). Display-only; never grants permission.',
 			),
 		include_stderr_on_success: z
 			.boolean()
@@ -474,7 +482,7 @@ const shellTerminalPayload = (
 		(task.state === "failed" ||
 			(exitCode !== undefined && exitCode !== null && exitCode !== 0))
 	) {
-		payload.sandbox_note = `Ran in the ${options.confinedMode} sandbox: no direct network or host services, and writes are limited to ${options.confinedMode === "readonly" ? "private scratch" : "the workspace and private scratch (plus local Git metadata where supported)"}. If that caused this failure, retry the step with escalation "unsandboxed".`;
+		payload.sandbox_note = `Ran in the ${options.confinedMode} sandbox: no direct network or host services, and writes are limited to ${options.confinedMode === "readonly" ? "private scratch" : "the workspace and private scratch (plus local Git metadata where supported)"}. If that caused this failure, retry the step with escalation "unsandboxed" and a short justification explaining why.`;
 	}
 	return payload;
 };
@@ -835,6 +843,7 @@ export const createShellTool = (
 					stdin: stdinMode,
 					additionalWriteRoots: input.additional_write_roots,
 					escalation: input.escalation,
+					justification: input.justification,
 					timeoutSeconds,
 					origin: getOperatorContext(ctx) ? "operator" : "parent_agent",
 					signal: ctx.signal,

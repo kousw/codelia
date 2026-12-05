@@ -314,3 +314,43 @@ fn bare_command_ignores_cwd_executable_and_empty_path_entries() {
         Some(adjacent_bun)
     );
 }
+
+#[test]
+fn env_origin_flag_is_forwarded_to_initial_and_respawn_runtime_commands() {
+    let Fixture(ref cwd) = Fixture::new();
+    let mut launch = RuntimeLaunch::resolve(
+        None,
+        cwd.clone(),
+        None,
+        None,
+        false,
+        None,
+        Some(OsStr::new("bin")),
+    );
+    launch.append_runtime_flags(
+        Some(("--sandbox-mode", "workspace-write")),
+        Some("terminal"),
+    );
+
+    let initial = launch.initial_command();
+    assert_eq!(
+        initial.get_args().collect::<Vec<_>>(),
+        [
+            OsStr::new("packages/runtime/src/index.ts"),
+            OsStr::new("--sandbox-mode"),
+            OsStr::new("workspace-write"),
+            OsStr::new("--internal-env-origin=terminal"),
+        ]
+    );
+
+    let respawn = launch.respawn_command(&cwd.join("checkout")).unwrap();
+    assert_eq!(
+        respawn.get_args().collect::<Vec<_>>(),
+        [
+            cwd.join("packages/runtime/src/index.ts").as_os_str(),
+            OsStr::new("--sandbox-mode"),
+            OsStr::new("workspace-write"),
+            OsStr::new("--internal-env-origin=terminal"),
+        ]
+    );
+}

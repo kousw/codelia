@@ -181,6 +181,31 @@ export type WorktreeConfig = {
 	setup_command?: string;
 };
 
+export type ShellMode = "user-snapshot" | "system-bash";
+export type ShellSnapshotSource = "auto" | "inherit" | "login" | "none";
+export type ShellSnapshotProbe = "confined" | "user";
+export type ShellEnvInheritMode = "filtered" | "core" | "all";
+
+export type ShellSnapshotConfig = {
+	source?: ShellSnapshotSource;
+	probe?: ShellSnapshotProbe;
+	timeout_ms?: number;
+};
+
+export type ShellEnvConfig = {
+	inherit?: ShellEnvInheritMode;
+	allow?: string[];
+	deny?: string[];
+	set?: Record<string, string>;
+};
+
+/** User-only shell execution settings; read from verified global config only. */
+export type ShellConfig = {
+	mode?: ShellMode;
+	snapshot?: ShellSnapshotConfig;
+	env?: ShellEnvConfig;
+};
+
 export type CodeliaConfig = {
 	providers?: Record<string, ResponsesProviderConfig>;
 	image_generation?: ImageGenerationConfig;
@@ -198,6 +223,7 @@ export type CodeliaConfig = {
 	tui?: TuiConfig;
 	update?: UpdateConfig;
 	worktree?: WorktreeConfig;
+	shell?: ShellConfig;
 };
 
 export type ConfigWriteScope = "global" | "project";
@@ -223,6 +249,7 @@ export const CONFIG_GROUP_DEFAULT_WRITE_SCOPE: Record<
 	tui: "global",
 	update: "global",
 	worktree: "global",
+	shell: "global",
 };
 
 export const CONFIG_VERSION = 1;
@@ -804,6 +831,128 @@ function parseWorktreeConfig(value: unknown, source: string): WorktreeConfig {
 	return config;
 }
 
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_SHELL_SNAPSHOT_TIMEOUT_MS = 30_000;
+
+function parseShellEnvKeyList(
+	value: unknown,
+	field: string,
+	source: string,
+): string[] {
+	if (!Array.isArray(value))
+		throw new Error(`${source}: ${field} must be an array of env names`);
+	const result: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string" || !ENV_KEY_PATTERN.test(entry)) {
+			throw new Error(
+				`${source}: ${field} entries must be valid env names ([A-Za-z_][A-Za-z0-9_]*)`,
+			);
+		}
+		result.push(entry);
+	}
+	return result;
+}
+
+function parseShellConfig(value: unknown, source: string): ShellConfig {
+	if (!isRecord(value)) throw new Error(`${source}: shell must be an object`);
+	const config: ShellConfig = {};
+	if (value.mode !== undefined) {
+		if (value.mode !== "user-snapshot" && value.mode !== "system-bash") {
+			throw new Error(
+				`${source}: shell.mode must be "user-snapshot" or "system-bash"`,
+			);
+		}
+		config.mode = value.mode;
+	}
+	if (value.snapshot !== undefined) {
+		if (!isRecord(value.snapshot))
+			throw new Error(`${source}: shell.snapshot must be an object`);
+		const snapshot: ShellSnapshotConfig = {};
+		if (value.snapshot.source !== undefined) {
+			if (
+				value.snapshot.source !== "auto" &&
+				value.snapshot.source !== "inherit" &&
+				value.snapshot.source !== "login" &&
+				value.snapshot.source !== "none"
+			) {
+				throw new Error(
+					`${source}: shell.snapshot.source must be "auto", "inherit", "login", or "none"`,
+				);
+			}
+			snapshot.source = value.snapshot.source;
+		}
+		if (value.snapshot.probe !== undefined) {
+			if (
+				value.snapshot.probe !== "confined" &&
+				value.snapshot.probe !== "user"
+			) {
+				throw new Error(
+					`${source}: shell.snapshot.probe must be "confined" or "user"`,
+				);
+			}
+			snapshot.probe = value.snapshot.probe;
+		}
+		if (value.snapshot.timeout_ms !== undefined) {
+			const timeout = pickPositiveInt(value.snapshot.timeout_ms);
+			if (timeout === undefined || timeout > MAX_SHELL_SNAPSHOT_TIMEOUT_MS) {
+				throw new Error(
+					`${source}: shell.snapshot.timeout_ms must be an integer between 1 and ${MAX_SHELL_SNAPSHOT_TIMEOUT_MS}`,
+				);
+			}
+			snapshot.timeout_ms = timeout;
+		}
+		config.snapshot = snapshot;
+	}
+	if (value.env !== undefined) {
+		if (!isRecord(value.env))
+			throw new Error(`${source}: shell.env must be an object`);
+		const env: ShellEnvConfig = {};
+		if (value.env.inherit !== undefined) {
+			if (
+				value.env.inherit !== "filtered" &&
+				value.env.inherit !== "core" &&
+				value.env.inherit !== "all"
+			) {
+				throw new Error(
+					`${source}: shell.env.inherit must be "filtered", "core", or "all"`,
+				);
+			}
+			env.inherit = value.env.inherit;
+		}
+		if (value.env.allow !== undefined) {
+			env.allow = parseShellEnvKeyList(
+				value.env.allow,
+				"shell.env.allow",
+				source,
+			);
+		}
+		if (value.env.deny !== undefined) {
+			env.deny = parseShellEnvKeyList(value.env.deny, "shell.env.deny", source);
+		}
+		if (value.env.set !== undefined) {
+			if (!isRecord(value.env.set))
+				throw new Error(`${source}: shell.env.set must be an object`);
+			const set: Record<string, string> = {};
+			for (const [key, entry] of Object.entries(value.env.set)) {
+				if (!ENV_KEY_PATTERN.test(key)) {
+					throw new Error(
+						`${source}: shell.env.set key "${key}" must be a valid env name`,
+					);
+				}
+				if (typeof entry !== "string" || entry.includes("\0")) {
+					throw new Error(
+						`${source}: shell.env.set.${key} must be a string without NUL bytes`,
+					);
+				}
+				set[key] = entry;
+			}
+			env.set = set;
+		}
+		config.env = env;
+	}
+	return config;
+}
+
 export const parseConfig = (
 	value: unknown,
 	sourceLabel: string,
@@ -875,6 +1024,8 @@ export const parseConfig = (
 	if (update) result.update = update;
 	if (value.worktree !== undefined)
 		result.worktree = parseWorktreeConfig(value.worktree, sourceLabel);
+	if (value.shell !== undefined)
+		result.shell = parseShellConfig(value.shell, sourceLabel);
 	return result;
 };
 
@@ -894,6 +1045,7 @@ type ConfigLayer = {
 	tui?: TuiConfig;
 	update?: UpdateConfig;
 	worktree?: WorktreeConfig;
+	shell?: ShellConfig;
 };
 
 export class ConfigRegistry {

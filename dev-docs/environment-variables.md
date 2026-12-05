@@ -22,6 +22,7 @@ Not user settings. Keep out of the user reference except as "internal".
 | `CODELIA_NATIVE_TUI_PARENT_PID` | TUI → runtime | Native TUI client-tool identity check (compared with `ppid`) | Env (non-secret, harmless if inherited) |
 | `CODELIA_UPDATE_REEXEC` | launcher → re-exec'd launcher | Re-exec marker, deleted before TUI spawn | Env (must not alter forwarded user arguments) |
 | `CODELIA_ACL_TARGET` / `_OPERATION` | storage → PowerShell child | Windows ACL script input | Env (avoids shell quoting into PowerShell) |
+| `CODELIA_SHELL_SNAPSHOT` = `"1"` | runtime → startup shell snapshot probe | Marks startup shell probe so user rc files may skip interactive UI hooks (scrubbed from captured env) | Env (probe-only hint) |
 
 Previously env-based handoffs now moved off the environment:
 - `CODELIA_CLI_VERSION`, `CODELIA_UPDATE_NOTICE_FILE`, `CODELIA_UPDATE_CONTROL_NODE` / `_ENTRY`, `CODELIA_STARTUP_CONFIRMATIONS`, bundled `CODELIA_RUNTIME_CMD` / `_ARGS` → `--internal-launch-context=<json>`.

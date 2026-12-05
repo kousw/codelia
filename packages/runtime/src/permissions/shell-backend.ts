@@ -48,6 +48,18 @@ import { type ShellInvocation, shellInvocationArgs } from "./shell-analysis";
 import { shellPathForLaunch } from "./shell-path";
 import { resolveSystemBash } from "./system-bash";
 import {
+	defaultUtf8Locale,
+	isDisallowedInjectionEnvKey,
+	resolveFullAccessEnvironment,
+} from "./user-shell/env-filter";
+import { resolveRegisteredLaunchEnvironment } from "./user-shell/launch-env-store";
+import { cleanShellOptions } from "./user-shell/system-shell";
+import type { EnvironmentEpoch } from "./user-shell/types";
+import {
+	materializeSnapshotLaunch,
+	resolveRegisteredSnapshotScript,
+} from "./user-shell/wrapper";
+import {
 	confinedAutoLaunchDirectoryName,
 	workspaceConfigProtection,
 } from "./workspace-config-paths";
@@ -87,7 +99,25 @@ export type ShellProtection = Readonly<{
 	stdin: "closed" | "pipe";
 	/** Ordered native PATH components, including empty and relative entries. */
 	binPaths?: readonly string[];
-	toolchainHomes?: import("./toolchain-homes").ToolchainHomes;
+	/**
+	 * Deterministic SHA-256 digest of execution-affecting env entries for
+	 * saved-rule authority binding (excludes volatile terminal keys like TERM).
+	 */
+	envDigest?: string;
+	/**
+	 * Exact delivery key into the process-local launch bundle store (includes
+	 * volatile keys and env-derived readable dirs so raw env values and paths
+	 * never enter ApprovalRequest.input, audit logs, or reviewer payloads).
+	 */
+	launchEnvId?: string;
+	/**
+	 * SHA-256 digest of the sanitized snapshot restore script (stored out-of-band
+	 * in process memory so raw script bodies never enter ApprovalRequest.input).
+	 */
+	snapshotDigest?: string;
+	snapshotEpochId?: number;
+	/** Identity of system-wide shell rc loaded even under `-f` (e.g. `/etc/zshenv`). */
+	shellConfigIdentity?: string;
 }>;
 
 export type ProtectedShellBackend = {
@@ -179,8 +209,20 @@ export const fixedBash = (
 		source,
 	});
 
-export const platformShellSource = (source: string): ShellInvocation => {
+export const platformShellSource = (
+	source: string,
+	epoch?: Pick<EnvironmentEpoch, "shell">,
+): ShellInvocation => {
 	if (process.platform !== "win32") {
+		if (epoch) {
+			return Object.freeze({
+				kind: "source",
+				executable: epoch.shell.executable,
+				dialect: epoch.shell.dialect,
+				options: cleanShellOptions(epoch.shell.dialect),
+				source,
+			});
+		}
 		const executable = resolveSystemBash();
 		if (!executable) throw new Error("system_bash_unavailable");
 		return fixedBash(source, executable);
@@ -751,7 +793,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 	}
 
 	get exactLaunchBindingId(): string {
-		return `codelia.macos.${this.launcher}/v2`;
+		return `codelia.macos.${this.launcher}/v3`;
 	}
 
 	supportsExactLaunchBinding(_candidate: ExactLaunchCandidate): boolean {
@@ -793,7 +835,26 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 		};
 		try {
 			const profile = seatbeltProfile(protection, scratch, mutation);
-			const argv = shellInvocationArgs(invocation);
+			const argv =
+				!mutation &&
+				invocation.kind === "source" &&
+				protection.snapshotDigest &&
+				invocation.dialect !== "unsupported"
+					? [
+							...materializeSnapshotLaunch({
+								dialect: invocation.dialect,
+								directory: scratch,
+								snapshotScript: resolveRegisteredSnapshotScript(
+									protection.snapshotDigest,
+								),
+								userCommand: invocation.source,
+							}).args,
+						]
+					: shellInvocationArgs(invocation);
+			const envKey = protection.launchEnvId ?? protection.envDigest;
+			const resolvedEnv = envKey
+				? resolveRegisteredLaunchEnvironment(envKey)
+				: { LANG: defaultUtf8Locale("darwin") };
 			if (this.launcher === "mxc") {
 				const helper = resolveMxcLauncher(protection);
 				if (!helper || helper.identity !== this.mxcProbe?.identity)
@@ -808,8 +869,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 						scratch,
 						path: shellPathForLaunch(protection.binPaths),
 						home: os.homedir(),
-						cargo_home: protection.toolchainHomes?.CARGO_HOME,
-						rustup_home: protection.toolchainHomes?.RUSTUP_HOME,
+						env: { ...resolvedEnv },
 					},
 					protection.stdin,
 				);
@@ -822,13 +882,13 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 				{
 					cwd: protection.cwd,
 					env: {
+						...resolvedEnv,
 						PATH: shellPathForLaunch(protection.binPaths),
-						LANG: "C",
+						LANG: resolvedEnv.LANG ?? defaultUtf8Locale("darwin"),
 						HOME: os.homedir(),
 						TMPDIR: scratch,
 						XDG_CACHE_HOME: scratch,
 						GIT_OPTIONAL_LOCKS: "0",
-						...protection.toolchainHomes,
 					},
 					stdio: [
 						protection.stdin === "pipe" ? "pipe" : "ignore",
@@ -855,29 +915,6 @@ export const createMacMxcShellBackend = (): ProtectedShellBackend =>
 export const createLinuxMxcShellBackend = (): ProtectedShellBackend =>
 	new LinuxMxcBackend();
 
-const SCRUBBED_LOGIN_ENV_KEYS = new Set([
-	"BASH_ENV",
-	"ENV",
-	"SHELLOPTS",
-	"BASHOPTS",
-	"PS4",
-	"PROMPT_COMMAND",
-	"CDPATH",
-	"GLOBIGNORE",
-	"FPATH",
-	"ZDOTDIR",
-	"IFS",
-	"NODE_OPTIONS",
-	"PYTHONSTARTUP",
-	"PERL5OPT",
-	"RUBYOPT",
-	"LD_PRELOAD",
-	"LD_LIBRARY_PATH",
-	"DYLD_INSERT_LIBRARIES",
-	"DYLD_LIBRARY_PATH",
-	"DYLD_FRAMEWORK_PATH",
-]);
-
 /**
  * The runtime environment for a login-user launch. Strips shell startup,
  * command-resolution, interpreter-option, and dynamic-loader injection hooks
@@ -890,13 +927,7 @@ export const loginUserEnvironment = (
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(sourceEnv)) {
 		if (value === undefined) continue;
-		if (
-			SCRUBBED_LOGIN_ENV_KEYS.has(key) ||
-			key.startsWith("BASH_FUNC_") ||
-			key.startsWith("LD_") ||
-			key.startsWith("DYLD_")
-		)
-			continue;
+		if (isDisallowedInjectionEnvKey(key)) continue;
 		env[key] = value;
 	}
 	return env;
@@ -916,27 +947,70 @@ export class UserShellBackend implements ProtectedShellBackend {
 
 	launch(invocation: ShellInvocation, protection: ShellProtection): ShellChild {
 		if (!this.supports(protection)) throw new Error("sandbox_unavailable");
-		return spawn(invocation.executable, shellInvocationArgs(invocation), {
-			cwd: protection.cwd,
-			detached: process.platform !== "win32",
-			shell: false,
-			windowsHide: true,
-			env: {
-				...loginUserEnvironment(),
-				PATH: shellPathForLaunch(protection.binPaths),
-				HOME: os.homedir(),
-				TMPDIR: os.tmpdir(),
-				LANG: "C",
-				...protection.toolchainHomes,
-				...(process.platform === "win32" && {
-					SystemRoot: process.env.SystemRoot,
-					USERPROFILE: os.homedir(),
-					TEMP: os.tmpdir(),
-					TMP: os.tmpdir(),
-				}),
-			},
-			stdio: [protection.stdin === "pipe" ? "pipe" : "ignore", "pipe", "pipe"],
-		}) as ShellChild;
+		const envKey = protection.launchEnvId ?? protection.envDigest;
+		const resolvedEnv = envKey
+			? resolveRegisteredLaunchEnvironment(envKey)
+			: resolveFullAccessEnvironment(process.env).env;
+		let snapshotDir: string | undefined;
+		const cleanupSnapshotDir = () => {
+			if (!snapshotDir) return;
+			try {
+				rmSync(snapshotDir, { recursive: true, force: true });
+			} catch {
+				// Best-effort cleanup of this launch's private snapshot dir.
+			}
+		};
+		try {
+			let args = shellInvocationArgs(invocation);
+			if (
+				invocation.kind === "source" &&
+				protection.snapshotDigest &&
+				invocation.dialect !== "unsupported"
+			) {
+				snapshotDir = realpathSync(
+					mkdtempSync(path.join(os.tmpdir(), "codelia-user-snap-")),
+				);
+				args = [
+					...materializeSnapshotLaunch({
+						dialect: invocation.dialect,
+						directory: snapshotDir,
+						snapshotScript: resolveRegisteredSnapshotScript(
+							protection.snapshotDigest,
+						),
+						userCommand: invocation.source,
+					}).args,
+				];
+			}
+			const child = spawn(invocation.executable, args, {
+				cwd: protection.cwd,
+				detached: process.platform !== "win32",
+				shell: false,
+				windowsHide: true,
+				env: {
+					...resolvedEnv,
+					PATH: shellPathForLaunch(protection.binPaths),
+					HOME: os.homedir(),
+					TMPDIR: os.tmpdir(),
+					LANG: resolvedEnv.LANG ?? defaultUtf8Locale(),
+					...(process.platform === "win32" && {
+						SystemRoot: process.env.SystemRoot,
+						USERPROFILE: os.homedir(),
+						TEMP: os.tmpdir(),
+						TMP: os.tmpdir(),
+					}),
+				},
+				stdio: [
+					protection.stdin === "pipe" ? "pipe" : "ignore",
+					"pipe",
+					"pipe",
+				],
+			}) as ShellChild;
+			if (snapshotDir) child.once("close", cleanupSnapshotDir);
+			return child;
+		} catch (error) {
+			cleanupSnapshotDir();
+			throw error;
+		}
 	}
 }
 

@@ -1,14 +1,15 @@
 use crate::request::{FilesystemSpec, LaunchRequest, VERSION};
-use crate::unix::build_environment_with_path;
+use crate::unix::build_minimal_environment;
 use mxc_sdk::v1::{
     self, ContainerRequest, Containment, FilesystemPolicy, MxcProcess, NetworkAction,
     NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy, SpawnExtendedOptions, SpawnStdio,
 };
+use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const BWRAP_CANDIDATES: &[&str] = &[
@@ -74,6 +75,30 @@ pub fn worker_path_env(request: &LaunchRequest) -> io::Result<Option<String>> {
     Ok(Some(parent.to_string()))
 }
 
+fn write_private_env_file(scratch: &str, script: &str) -> io::Result<String> {
+    let filename = format!(".codelia-env-{}", std::process::id());
+    let file_path = Path::new(scratch).join(filename);
+    let file_path_str = file_path
+        .to_str()
+        .ok_or_else(|| io::Error::other("invalid scratch env path"))?
+        .to_string();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&file_path)?;
+    if let Err(error) = file
+        .write_all(script.as_bytes())
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(&file_path);
+        return Err(error);
+    }
+    Ok(file_path_str)
+}
+
 pub fn launch(request: LaunchRequest) -> io::Result<MxcProcess> {
     let filesystem = request
         .filesystem
@@ -82,11 +107,19 @@ pub fn launch(request: LaunchRequest) -> io::Result<MxcProcess> {
     // Defense-in-depth: re-verify bwrap before delegating to mxc-sdk.
     let _ = resolve_trusted_bwrap(request.bwrap_path.as_deref())?;
     // Pin container PATH to standard system directories so Bubblewrap's
-    // `execvp("sh", ...)` cannot resolve a workspace-controlled `sh`. The
-    // workload's actual PATH is exported inside the trusted system shell right
-    // before `exec`.
-    let environment = build_environment_with_path(&request, "/usr/bin:/bin".to_string());
-    let mut container = ContainerRequest::new(request.command_with_workload_path());
+    // `execvp("sh", ...)` cannot resolve a workspace-controlled `sh`. Keep
+    // container.environment minimal so `mxc-sdk` never exposes arbitrary user
+    // env values or workload PATH via `bwrap --setenv` argv.
+    let environment = build_minimal_environment(&request, "/usr/bin:/bin".to_string());
+    let has_extra_env = request.env.keys().any(|key| key != "LANG");
+    let (command_line, env_file) = if has_extra_env || request.path != "/usr/bin:/bin" {
+        let path = write_private_env_file(&request.scratch, &request.build_posix_env_script())?;
+        let line = request.command_with_env_file(&path);
+        (line, Some(path))
+    } else {
+        (request.command(), None)
+    };
+    let mut container = ContainerRequest::new(command_line);
     container.working_directory = Some(request.cwd);
     container.inherit_default_environment = Some(false);
     container.environment = Some(environment);
@@ -111,8 +144,14 @@ pub fn launch(request: LaunchRequest) -> io::Result<MxcProcess> {
     });
     let mut options = SpawnExtendedOptions::default();
     options.stdio = SpawnStdio::Inherit;
-    v1::spawn_with_extended_options(container, options)
-        .map_err(|_| io::Error::other("MXC could not admit the native launch"))
+    let spawned = v1::spawn_with_extended_options(container, options)
+        .map_err(|_| io::Error::other("MXC could not admit the native launch"));
+    if spawned.is_err()
+        && let Some(path) = env_file
+    {
+        let _ = fs::remove_file(path);
+    }
+    spawned
 }
 
 pub fn probe_request(bwrap_path: Option<String>) -> LaunchRequest {
@@ -129,8 +168,7 @@ pub fn probe_request(bwrap_path: Option<String>) -> LaunchRequest {
         scratch: "/tmp".into(),
         path: "/usr/bin:/bin".into(),
         home: Some("/tmp".into()),
-        cargo_home: None,
-        rustup_home: None,
+        env: BTreeMap::new(),
         profile: None,
         filesystem: Some(FilesystemSpec {
             readwrite_paths: vec![],

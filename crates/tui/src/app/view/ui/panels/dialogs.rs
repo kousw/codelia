@@ -3,8 +3,10 @@ use crate::app::util::text::wrap_line;
 use crate::app::{
     ConfirmDialogState, PickDialogItem, PromptDialogState, RuntimePickList, RuntimePickListKind,
 };
-use ratatui::text::Line;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 
+use super::super::super::theme::ui_colors;
 use super::super::text::truncate_to_width;
 use super::render::build_panel_render;
 use super::types::PanelView;
@@ -14,6 +16,8 @@ const MAX_COMPACT_CONFIRM_LINE_CHARS: usize = 72;
 const TRUNCATION_SUFFIX: &str = "...";
 const COMMAND_PREFIX: &str = "Command: ";
 const ALLOWANCE_PREFIX: &str = "Future allowance: ";
+const AGENT_REASON_PREFIX: &str = "Agent reason: ";
+const REASON_PREFIX: &str = "Reason: ";
 const REMEMBER_HEADER: &str = "Remember (don't ask again):";
 
 fn split_confirm_message_sections(message: &str) -> (Vec<String>, Vec<String>) {
@@ -391,9 +395,7 @@ pub(super) fn render_approval_pick(
         .lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or_default();
-    let hint = "[D details] ";
-    let summary = truncate_to_width(preview, width.saturating_sub(hint.len()));
-    let preview = Line::from(truncate_to_width(&format!("{hint}{summary}"), width));
+    let preview = format_line_with_details_hint(preview, width);
     let mut lines = build_panel_render(view, if max_lines == 2 { 2 } else { max_lines - 1 }, width);
     if max_lines == 2 {
         lines[0] = preview;
@@ -401,6 +403,22 @@ pub(super) fn render_approval_pick(
         lines.insert(1, preview);
     }
     lines
+}
+
+fn format_line_with_details_hint(text: &str, width: usize) -> Line<'static> {
+    let hint = " (D: details)";
+    if width <= hint.len() {
+        return Line::from(truncate_to_width(text, width));
+    }
+    let body = truncate_to_width(text, width.saturating_sub(hint.len()));
+    let theme = ui_colors();
+    Line::from(vec![
+        Span::raw(body),
+        Span::styled(
+            hint,
+            Style::default().add_modifier(theme.low_emphasis_modifier),
+        ),
+    ])
 }
 
 fn approval_preview_rows(section: &str, width: usize, budget: usize) -> Vec<Line<'static>> {
@@ -436,6 +454,9 @@ fn render_shell_approval_pick(
     } else {
         (None, first)
     };
+    let reason = sections.next().filter(|section| {
+        section.starts_with(AGENT_REASON_PREFIX) || section.starts_with(REASON_PREFIX)
+    });
     let height = usize::from(max_lines);
     // Reserve one row per choice whenever the viewport can also show the primary preview.
     let primary_rows = 1 + usize::from(allowance.is_some() && height >= 3);
@@ -444,32 +465,63 @@ fn render_shell_approval_pick(
     let mut lines = Vec::new();
     let show_title = preview_rows > primary_rows + 1;
     if show_title {
-        let hint = "[D details]";
-        let title = truncate_to_width(&panel.title, width.saturating_sub(hint.len() + 1));
-        lines.push(Line::from(truncate_to_width(
-            &format!("{hint} {title}"),
-            width,
-        )));
+        lines.push(format_line_with_details_hint(&panel.title, width));
         preview_rows -= 1;
     }
 
-    let inline_hint = " [D]";
+    let inline_hint = " (D)";
     let show_inline_hint = !show_title && width > inline_hint.len();
     let preview_width = width - usize::from(show_inline_hint) * inline_hint.len();
-    let command_budget = (preview_rows - usize::from(allowance.is_some())).min(3);
-    let command_rows = approval_preview_rows(command, preview_width, command_budget);
-    if let Some(allowance) = allowance {
-        let allowance_budget = preview_rows.saturating_sub(command_rows.len()).min(6);
-        lines.extend(approval_preview_rows(
-            allowance,
-            preview_width,
-            allowance_budget,
-        ));
+
+    // On normal-height screens (`height >= 8`), show the explanation first
+    // (`Agent reason:` / `Reason:`, up to 4 rows) directly under the title so the
+    // user immediately sees why confirmation is requested, followed by the command
+    // (up to 6 rows). Tight viewports keep prioritizing the command, future
+    // allowance, and all choices.
+    let show_reason = reason.is_some() && height >= 8;
+    let allowance_rows = allowance.map(|section| {
+        let reserve_for_rest = 1 + usize::from(show_reason);
+        let budget = preview_rows.saturating_sub(reserve_for_rest).min(6).max(1);
+        approval_preview_rows(section, preview_width, budget)
+    });
+    let remaining_after_allowance =
+        preview_rows.saturating_sub(allowance_rows.as_ref().map_or(0, Vec::len));
+    let (reason_rows, command_rows) = if let (true, Some(reason_section)) = (show_reason, reason) {
+        let reason_budget = remaining_after_allowance.saturating_sub(1).min(4);
+        let reason_rows = if reason_budget > 0 {
+            approval_preview_rows(reason_section, preview_width, reason_budget)
+        } else {
+            Vec::new()
+        };
+        let command_budget = remaining_after_allowance
+            .saturating_sub(reason_rows.len())
+            .min(6);
+        let command_rows = if command_budget > 0 {
+            approval_preview_rows(command, preview_width, command_budget)
+        } else {
+            Vec::new()
+        };
+        (reason_rows, command_rows)
+    } else {
+        let command_budget = remaining_after_allowance.min(3);
+        (
+            Vec::new(),
+            approval_preview_rows(command, preview_width, command_budget),
+        )
+    };
+
+    if let Some(rows) = allowance_rows {
+        lines.extend(rows);
     }
+    lines.extend(reason_rows);
     lines.extend(command_rows);
     if show_inline_hint {
         if let Some(first) = lines.first_mut() {
-            *first = Line::from(format!("{first}{inline_hint}"));
+            let theme = ui_colors();
+            first.spans.push(Span::styled(
+                inline_hint,
+                Style::default().add_modifier(theme.low_emphasis_modifier),
+            ));
         }
     }
     lines.extend(build_panel_render(view, choice_rows as u16, width));
@@ -584,7 +636,7 @@ mod tests {
         assert!(compact.contains("Command: python3"));
         assert!(compact.contains("long command to test wrapping"));
         assert!(compact.contains('…'));
-        assert!(compact.contains("[D"));
+        assert!(compact.contains("(D"));
         assert!(compact.contains("Run once"));
         assert!(compact.contains("> Set up future allowance…"));
         assert!(compact.contains("Skip"));
@@ -600,6 +652,30 @@ mod tests {
         assert!(end.contains("sion."));
         assert!(end.contains("Working directory: project"));
         assert!(!end.contains("Run once"));
+
+        // On a normal-height viewport (>= 8 rows), the title leads with `(D: details)`
+        // trailing, followed by Agent reason + Reason first, then Command, then choices.
+        let mut escalated = approval_dialog(
+            "Command: bun test packages/runtime/tests/mxc-launcher.test.ts\n\nAgent reason: Nested Seatbelt blocks live MXC tests.\nReason: The agent asked to run this one command outside the sandbox.\n\nWorking directory: project",
+            &["Run once without sandbox", "Skip"],
+        );
+        escalated.title = "Run shell without sandbox?".into();
+        let tall = draw_approval(&escalated, None, 72, 10);
+        assert!(tall.contains("Run shell without sandbox? (D: details)"));
+        let reason_pos = tall
+            .find("Agent reason: Nested Seatbelt blocks live MXC tests.")
+            .expect("Agent reason should be shown");
+        let system_reason_pos = tall
+            .find("Reason: The agent asked to run this one command")
+            .expect("Reason should be shown");
+        let command_pos = tall
+            .find("Command: bun test")
+            .expect("Command should be shown");
+        assert!(reason_pos < system_reason_pos);
+        assert!(system_reason_pos < command_pos);
+        assert!(tall.contains("Run once without sandbox"));
+        assert!(tall.contains("Skip"));
+        assert!(!tall.contains("Working directory:"));
     }
 
     #[test]
@@ -616,7 +692,7 @@ mod tests {
         panel.selected = 2;
         let compact = draw_approval(&panel, None, 44, 7);
         assert!(compact.contains("Future allowance: cargo test"));
-        assert!(compact.contains("[D]"));
+        assert!(compact.contains("(D)"));
         assert!(compact.contains("Command: cargo test --release"));
         assert!(compact.contains("Run once"));
         assert!(compact.contains("Save for this session and run"));
@@ -634,7 +710,7 @@ mod tests {
         );
         let panel = approval_dialog(&message, &["Run confined (no network)", "Skip"]);
         let compact = draw_approval(&panel, None, 60, 5);
-        assert!(compact.contains("[D details]"));
+        assert!(compact.contains("(D: details)"));
         assert!(compact.contains("Run confined (no network)"));
         let first = draw_approval(&panel, Some(0), 60, 5);
         assert!(first.contains("Config source: project"));

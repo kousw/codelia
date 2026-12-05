@@ -234,6 +234,7 @@ pub struct RuntimeInfoState {
     pub supports_shell_exec: bool,
     pub supports_shell_tasks: bool,
     pub supports_shell_detach: bool,
+    pub supports_shell_snapshot: bool,
     pub supports_tasks: bool,
     pub supports_run_steer: bool,
     pub supports_attachment_upload: bool,

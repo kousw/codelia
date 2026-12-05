@@ -743,7 +743,7 @@ describe("structured approval escalation marker", () => {
 			approval: true,
 			escalation: "unsandboxed",
 			protected_paths_enforced: false,
-			title: "Approve unsandboxed shell? (protected paths not enforced)",
+			title: "Run shell without sandbox? (protected paths not enforced)",
 		});
 		expect(UiPickRequestParamsSchema.parse(picks[0])).toEqual(picks[0]);
 		expect(launches).toEqual([]);
@@ -775,7 +775,7 @@ describe("structured approval escalation marker", () => {
 		expect(picks[0]).toMatchObject({
 			approval: true,
 			escalation: "unsandboxed",
-			title: "Approve unsandboxed shell?",
+			title: "Run shell without sandbox?",
 		});
 		expect(picks[0].message).toContain("Auto approve declined this command.");
 		expect("protected_paths_enforced" in picks[0]).toBe(false);
@@ -788,7 +788,7 @@ describe("structured approval escalation marker", () => {
 		const picks = await withUiPicks(state, () => run());
 		expect(picks).toHaveLength(1);
 		expect(picks[0].escalation).toBe("unsandboxed");
-		expect(picks[0].title).toBe("Approve unsandboxed shell?");
+		expect(picks[0].title).toBe("Run shell without sandbox?");
 		expect("protected_paths_enforced" in picks[0]).toBe(false);
 	});
 
@@ -803,7 +803,7 @@ describe("structured approval escalation marker", () => {
 			"Configured protected paths are not enforced",
 		);
 		expect(picks[0].escalation).toBe("unsandboxed");
-		expect(picks[0].title).toBe("Approve unsandboxed shell?");
+		expect(picks[0].title).toBe("Run shell without sandbox?");
 		expect("protected_paths_enforced" in picks[0]).toBe(false);
 	});
 
@@ -917,6 +917,28 @@ describe("structured approval escalation marker", () => {
 		expect("escalation" in hostPicks[0]).toBe(false);
 		expect(
 			hostPicks[0].items.map((item) => (item as { label: string }).label),
-		).not.toContain("Run once (unsandboxed)");
+		).not.toContain("Run once without sandbox");
+	});
+
+	test("places sanitized caller justification and runtime reason in the second preview section below Command", async () => {
+		const state = structuredState();
+		const { run } = setup({ dispatcher: runtimeApprovalDispatcher(state) });
+		const picks = await withUiPicks(state, () =>
+			run({
+				source: "bun test packages/runtime/tests/mxc-launcher.test.ts",
+				justification: "Run live\u202e MXC tests\noutside nested sandbox",
+			}),
+		);
+		expect(picks).toHaveLength(1);
+		const sections = String(picks[0].message ?? "").split("\n\n");
+		expect(sections[0]).toStartWith("Command: bun test ");
+		expect(sections[1]).toContain(
+			"Agent reason: Run live MXC tests outside nested sandbox",
+		);
+		expect(sections[1]).not.toContain("\u202e");
+		expect(sections[1]).toContain(
+			"Reason: The agent asked to run this one command outside the sandbox",
+		);
+		expect(sections[2]).toContain("Working directory:");
 	});
 });

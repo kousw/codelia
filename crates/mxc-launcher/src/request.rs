@@ -1,9 +1,93 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path};
 
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 const MAX_REQUEST_BYTES: u64 = 256 * 1024;
+pub const MAX_ENV_BYTES: usize = 64 * 1024;
+
+const DISALLOWED_ENV_KEYS: &[&str] = &[
+    // Managed through dedicated launch fields or sandbox scratch invariants.
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "GIT_OPTIONAL_LOCKS",
+    // Shell startup, command-resolution, interpreter-option, and loader injection hooks.
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PS4",
+    "PROMPT_COMMAND",
+    "CDPATH",
+    "GLOBIGNORE",
+    "FPATH",
+    "ZDOTDIR",
+    "IFS",
+    "NODE_OPTIONS",
+    "PYTHONSTARTUP",
+    "PERL5OPT",
+    "RUBYOPT",
+];
+
+fn valid_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    if !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+        return false;
+    }
+    if DISALLOWED_ENV_KEYS.contains(&key)
+        || key.starts_with("BASH_FUNC_")
+        || key.starts_with("LD_")
+        || key.starts_with("DYLD_")
+    {
+        return false;
+    }
+    true
+}
+
+fn valid_env_map(env: &BTreeMap<String, String>) -> bool {
+    let mut total_bytes: usize = 0;
+    for (key, value) in env {
+        if !valid_env_key(key) || value.contains('\0') {
+            return false;
+        }
+        total_bytes = total_bytes
+            .saturating_add(key.len())
+            .saturating_add(value.len())
+            .saturating_add(2);
+        if total_bytes > MAX_ENV_BYTES {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn default_utf8_lang() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "en_US.UTF-8"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "C.UTF-8"
+    }
+}
+
+fn posix_single_quote(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    quoted.push_str(&value.replace('\'', "'\\''"));
+    quoted.push('\'');
+    quoted
+}
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -54,10 +138,7 @@ fn valid_policy_path(value: &str) -> bool {
 
 fn valid_bwrap_path(value: &str) -> bool {
     valid_policy_path(value)
-        && Path::new(value)
-            .file_name()
-            .and_then(|name| name.to_str())
-            == Some("bwrap")
+        && Path::new(value).file_name().and_then(|name| name.to_str()) == Some("bwrap")
 }
 
 #[derive(Deserialize, Serialize)]
@@ -81,8 +162,9 @@ pub struct LaunchRequest {
     /// The login user's home; private scratch when absent.
     #[serde(default)]
     pub home: Option<String>,
-    pub cargo_home: Option<String>,
-    pub rustup_home: Option<String>,
+    /// Filtered user environment entries (excluding dedicated fields and injection hooks).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 impl LaunchRequest {
@@ -108,10 +190,10 @@ impl LaunchRequest {
             || [&request.executable, &request.cwd, &request.scratch]
                 .iter()
                 .any(|value| !Path::new(value).is_absolute())
-            || [&request.home, &request.cargo_home, &request.rustup_home]
-                .into_iter()
-                .flatten()
-                .any(|value| !Path::new(value).is_absolute() || value.chars().any(char::is_control))
+            || request.home.as_deref().is_some_and(|value| {
+                !Path::new(value).is_absolute() || value.chars().any(char::is_control)
+            })
+            || !valid_env_map(&request.env)
             || [
                 &request.executable,
                 &request.cwd,
@@ -127,27 +209,56 @@ impl LaunchRequest {
         Ok(request)
     }
 
+    pub fn resolved_lang(&self) -> String {
+        self.env
+            .get("LANG")
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .unwrap_or_else(|| default_utf8_lang().to_string())
+    }
+
     // The SDK takes a POSIX command line. Quote each argument independently.
     pub fn command(&self) -> String {
         let mut command = String::from("exec");
         for argument in std::iter::once(&self.executable).chain(&self.args) {
-            command.push_str(" '");
-            command.push_str(&argument.replace('\'', "'\\''"));
-            command.push('\'');
+            command.push(' ');
+            command.push_str(&posix_single_quote(argument));
         }
         command
     }
 
-    /// Bubblewrap invokes bare `sh -c` via `execvp`, so the container env uses a
-    /// fixed system `PATH` while the workload `PATH` is exported inside the
-    /// trusted system shell immediately before `exec`.
+    /// Build a POSIX shell script exporting the workload `PATH` and filtered user
+    /// environment variables so Linux Bubblewrap does not expose arbitrary values
+    /// via `bwrap --setenv` or `sh -c` process arguments.
     #[cfg(any(target_os = "linux", test))]
-    pub fn command_with_workload_path(&self) -> String {
-        let mut command = String::from("export PATH='");
-        command.push_str(&self.path.replace('\'', "'\\''"));
-        command.push_str("'; ");
-        command.push_str(&self.command());
-        command
+    pub fn build_posix_env_script(&self) -> String {
+        let mut script = String::from("export PATH=");
+        script.push_str(&posix_single_quote(&self.path));
+        script.push('\n');
+        for (key, value) in &self.env {
+            if key == "LANG" {
+                continue;
+            }
+            script.push_str("export ");
+            script.push_str(key);
+            script.push('=');
+            script.push_str(&posix_single_quote(value));
+            script.push('\n');
+        }
+        script
+    }
+
+    /// Bubblewrap invokes bare `sh -c` via `execvp`, so the container env uses a
+    /// fixed system `PATH` while the workload `PATH` and filtered user env are
+    /// sourced from a private `0600` file inside scratch and unlinked via an
+    /// absolute system `rm` path before `exec` (never relying on workload `PATH`).
+    #[cfg(any(target_os = "linux", test))]
+    pub fn command_with_env_file(&self, env_file: &str) -> String {
+        let quoted = posix_single_quote(env_file);
+        format!(
+            "set -e; . {quoted}; (/bin/rm -f {quoted} 2>/dev/null || /usr/bin/rm -f {quoted} 2>/dev/null || true); {}",
+            self.command()
+        )
     }
 }
 
@@ -203,13 +314,85 @@ mod tests {
             format!("exec '{executable}' '' 'a b' 'x'\\''$(id)'")
         );
         assert_eq!(
-            parsed.command_with_workload_path(),
-            format!("export PATH='/custom/bin:/usr/bin'; exec '{executable}' '' 'a b' 'x'\\''$(id)'")
+            parsed.build_posix_env_script(),
+            "export PATH='/custom/bin:/usr/bin'\n"
         );
+        assert_eq!(
+            parsed.command_with_env_file("/tmp/scratch/.codelia-env"),
+            format!(
+                "set -e; . '/tmp/scratch/.codelia-env'; (/bin/rm -f '/tmp/scratch/.codelia-env' 2>/dev/null || /usr/bin/rm -f '/tmp/scratch/.codelia-env' 2>/dev/null || true); exec '{executable}' '' 'a b' 'x'\\''$(id)'"
+            )
+        );
+        assert_eq!(parsed.resolved_lang(), default_utf8_lang());
         assert!(LaunchRequest::read(frame.trim_end().as_bytes()).is_err());
         request["version"] = (VERSION + 1).into();
         let unsupported_frame = format!("{request}\n");
         assert!(LaunchRequest::read(unsupported_frame.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn env_validation_accepts_safe_entries_and_rejects_disallowed_keys() {
+        let (executable, cwd, scratch, _, _) = fixture_paths();
+        let valid = serde_json::json!({
+            "version": VERSION,
+            "executable": executable,
+            "args": [],
+            "cwd": cwd,
+            "profile": "fixture",
+            "path": "/custom/bin:/usr/bin",
+            "scratch": scratch,
+            "env": {
+                "LANG": "ja_JP.UTF-8",
+                "CUSTOM_SDK_ROOT": "/opt/custom's/sdk",
+                "MULTI_LINE": "a\nb",
+            },
+        });
+        let parsed = LaunchRequest::read(format!("{valid}\n").as_bytes()).unwrap();
+        assert_eq!(parsed.resolved_lang(), "ja_JP.UTF-8");
+        assert_eq!(
+            parsed.build_posix_env_script(),
+            "export PATH='/custom/bin:/usr/bin'\nexport CUSTOM_SDK_ROOT='/opt/custom'\\''s/sdk'\nexport MULTI_LINE='a\nb'\n"
+        );
+
+        for bad_key in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "XDG_CACHE_HOME",
+            "GIT_OPTIONAL_LOCKS",
+            "BASH_ENV",
+            "ENV",
+            "IFS",
+            "ZDOTDIR",
+            "FPATH",
+            "BASH_FUNC_foo%%",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "NODE_OPTIONS",
+            "PYTHONSTARTUP",
+            "1INVALID",
+            "BAD-KEY",
+            "",
+        ] {
+            let mut mutated = valid.clone();
+            mutated["env"] = serde_json::json!({ bad_key: "value" });
+            assert!(
+                LaunchRequest::read(format!("{mutated}\n").as_bytes()).is_err(),
+                "expected disallowed env key to be rejected: {bad_key:?}"
+            );
+        }
+
+        // Legacy fields must be rejected by deny_unknown_fields.
+        let mut legacy = valid.clone();
+        legacy["cargo_home"] = scratch.into();
+        assert!(LaunchRequest::read(format!("{legacy}\n").as_bytes()).is_err());
+
+        // Oversized env map must be rejected.
+        let mut oversized = valid.clone();
+        oversized["env"] = serde_json::json!({
+            "BIG": "x".repeat(MAX_ENV_BYTES + 1),
+        });
+        assert!(LaunchRequest::read(format!("{oversized}\n").as_bytes()).is_err());
     }
 
     #[test]
@@ -232,7 +415,10 @@ mod tests {
         let parsed = LaunchRequest::read(format!("{valid}\n").as_bytes()).unwrap();
         assert!(parsed.profile.is_none());
         assert_eq!(parsed.bwrap_path.as_deref(), Some(bwrap));
-        assert_eq!(parsed.filesystem.unwrap().readwrite_paths, vec![work, scratch]);
+        assert_eq!(
+            parsed.filesystem.unwrap().readwrite_paths,
+            vec![work, scratch]
+        );
 
         // Both profile and filesystem specified -> rejected.
         let mut both = valid.clone();
@@ -241,7 +427,10 @@ mod tests {
 
         // Profile with bwrap_path -> rejected.
         let mut profile_with_bwrap = valid.clone();
-        profile_with_bwrap.as_object_mut().unwrap().remove("filesystem");
+        profile_with_bwrap
+            .as_object_mut()
+            .unwrap()
+            .remove("filesystem");
         profile_with_bwrap["profile"] = "fixture".into();
         assert!(LaunchRequest::read(format!("{profile_with_bwrap}\n").as_bytes()).is_err());
 
@@ -260,7 +449,13 @@ mod tests {
         #[cfg(windows)]
         let invalid_paths = [r"C:\", "relative", r"C:\work\..\secret", "C:\\work\nline"];
         #[cfg(not(windows))]
-        let invalid_paths = ["/", "relative", "/work/../secret", "/work/./sub", "/work\nline"];
+        let invalid_paths = [
+            "/",
+            "relative",
+            "/work/../secret",
+            "/work/./sub",
+            "/work\nline",
+        ];
         for bad in invalid_paths {
             let mut mutated = valid.clone();
             mutated["filesystem"]["readonly_paths"] = serde_json::json!([bad]);

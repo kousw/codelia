@@ -2,7 +2,7 @@ export type ShellInvocation =
 	| Readonly<{
 			kind: "source";
 			executable: string;
-			dialect: "bash" | "unsupported";
+			dialect: "bash" | "zsh" | "posix" | "unsupported";
 			options: readonly string[];
 			source: string;
 	  }>
@@ -34,6 +34,8 @@ type Word = Readonly<{
 export type ShellOperation = Readonly<{
 	argv: readonly string[];
 	span: readonly [number, number];
+	/** True when the command word was quoted (shells never alias-expand quoted command words). */
+	headQuoted?: true;
 }>;
 
 export type ShellAnalysis = Readonly<{
@@ -122,6 +124,15 @@ const reserved = new Set([
 	"coproc",
 	"!",
 ]);
+const zshReservedOrModifiers = new Set([
+	"repeat",
+	"foreach",
+	"end",
+	"noglob",
+	"nocorrect",
+	"always",
+]);
+const zshDynamicSyntaxPattern = /\*\([e+:]|\$\{\(|=\(/u;
 const separators = new Set([";", "\n"]);
 const connectors = new Set(["&&", "||", "|"]);
 
@@ -224,9 +235,12 @@ export const analyzeShell = (invocation: ShellInvocation): ShellAnalysis => {
 			: {}),
 	});
 	if (
-		invocation.dialect !== "bash" ||
+		(invocation.dialect !== "bash" &&
+			invocation.dialect !== "zsh" &&
+			invocation.dialect !== "posix") ||
 		Buffer.byteLength(source) > MAX_SOURCE_BYTES ||
-		source.includes("\0")
+		source.includes("\0") ||
+		(invocation.dialect === "zsh" && zshDynamicSyntaxPattern.test(source))
 	)
 		return opaque();
 
@@ -271,7 +285,7 @@ export const analyzeShell = (invocation: ShellInvocation): ShellAnalysis => {
 				const values: string[] = [];
 				while (tokens[index] && !control(tokens[index], separators)) {
 					const word = tokens[index++];
-					if (word.style === "brace_list") {
+					if (word.style === "brace_list" && invocation.dialect !== "posix") {
 						const [, prefix, entries, suffix] =
 							literalBraceList.exec(word.text) ?? [];
 						for (const entry of entries.split(",")) {
@@ -310,6 +324,7 @@ export const analyzeShell = (invocation: ShellInvocation): ShellAnalysis => {
 				take("fi");
 			} else {
 				const argv: string[] = [];
+				let headQuoted = false;
 				while (
 					tokens[index] &&
 					!control(tokens[index], separators) &&
@@ -325,16 +340,26 @@ export const analyzeShell = (invocation: ShellInvocation): ShellAnalysis => {
 						value === undefined ||
 						(word.style === "unquoted_variable" &&
 							!/^[a-zA-Z0-9_./-]+$/u.test(value)) ||
+						(invocation.dialect === "zsh" &&
+							word.style === "bare" &&
+							value.startsWith("=")) ||
 						(!argv.length &&
-							(reserved.has(value) || value.includes("=") || variable))
+							(reserved.has(value) ||
+								(invocation.dialect === "zsh" &&
+									zshReservedOrModifiers.has(value)) ||
+								value.includes("=") ||
+								variable))
 					) {
-						if (argv.length) append(argv, start, index - 1);
+						if (argv.length) append(argv, start, index - 1, headQuoted);
 						throw new Error("unknown operation");
+					}
+					if (!argv.length && word.style === "quoted") {
+						headQuoted = true;
 					}
 					argv.push(value);
 				}
 				if (!argv.length || !argv[0]) throw new Error("empty operation");
-				append(argv, start, index);
+				append(argv, start, index, headQuoted);
 			}
 			count++;
 			if (count > 1) compound = true;
@@ -353,9 +378,18 @@ export const analyzeShell = (invocation: ShellInvocation): ShellAnalysis => {
 		}
 		if (!count) throw new Error("empty list");
 	};
-	const append = (argv: string[], start: number, end: number) => {
+	const append = (
+		argv: string[],
+		start: number,
+		end: number,
+		headQuoted = false,
+	) => {
 		if (operations.length >= MAX_OPERATIONS) throw new Error("operation limit");
-		operations.push({ argv, span: [tokens[start].start, tokens[end - 1].end] });
+		operations.push({
+			argv,
+			span: [tokens[start].start, tokens[end - 1].end],
+			...(headQuoted ? { headQuoted: true as const } : {}),
+		});
 	};
 	try {
 		tokens = lex(source);

@@ -64,6 +64,9 @@ capability the sender checks before sending.
 | `shell.exec` | UI → runtime | request | `ShellExecParams` | `ShellExecResult` | server `supports_shell_exec` |
 | `shell.list` | UI → runtime | request | `ShellListParams` | `ShellListResult` | server `supports_shell_tasks` |
 | `shell.output` | UI → runtime | request | `ShellOutputParams` | `ShellOutputResult` | server `supports_shell_tasks` |
+| `shell.snapshot.reload` | UI → runtime | request | `ShellSnapshotReloadParams` | `ShellSnapshotReloadResult` | server `supports_shell_snapshot` |
+| `shell.snapshot.set_mode` | UI → runtime | request | `ShellSnapshotSetModeParams` | `ShellSnapshotStatusResult` | server `supports_shell_snapshot` |
+| `shell.snapshot.status` | UI → runtime | request | `ShellSnapshotStatusParams` | `ShellSnapshotStatusResult` | server `supports_shell_snapshot` |
 | `shell.start` | UI → runtime | request | `ShellExecParams` | `ShellTaskInfo` | server `supports_shell_tasks` |
 | `shell.status` | UI → runtime | request | `ShellTaskIdParams` | `ShellTaskInfo` | server `supports_shell_tasks` |
 | `shell.wait` | UI → runtime | request | `ShellWaitParams` | `ShellWaitResult` | server `supports_shell_tasks` |
