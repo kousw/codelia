@@ -14,6 +14,7 @@ import {
 	isInvocationBindableWithManifest,
 } from "../src/permissions/user-shell/manifest-policy";
 import { sanitizeShellDump } from "../src/permissions/user-shell/sanitizer";
+import { resolveSystemShell } from "../src/permissions/user-shell/system-shell";
 import type {
 	EnvironmentEpoch,
 	SnapshotManifest,
@@ -436,23 +437,24 @@ describe("manifest alias expansion, selective binding, deny-taint, and Auto Revi
 			"config.json",
 		);
 		try {
-			const manifest = makeManifest();
+			const bash = resolveSystemShell("bash");
+			if (!bash) return;
+			const manifest: SnapshotManifest = {
+				...makeManifest(),
+				dialect: "bash",
+			};
 			const epoch: EnvironmentEpoch = {
 				epochId: 1,
 				mode: "user-snapshot",
 				state: "full-snapshot",
-				shell: {
-					dialect: "zsh",
-					executable: "/bin/zsh",
-					identity: "1:2:3:4",
-				},
-				sourceShell: "/bin/zsh",
-				sourceKind: "zsh",
+				shell: bash,
+				sourceShell: bash.executable,
+				sourceKind: "bash",
 				probeMode: "confined",
 				env: { LANG: "en_US.UTF-8" },
 				pathEnv: "/usr/bin:/bin",
 				manifest,
-				restoreScript: "function -- 'git_push_fn' {\ngit push --force\n}\n",
+				restoreScript: "git_push_fn ()\n{\n  git push --force\n}\n",
 				restoreDigest: "a".repeat(64),
 				createdAt: new Date().toISOString(),
 				diagnostics: [],

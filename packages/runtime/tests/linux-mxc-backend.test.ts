@@ -841,6 +841,7 @@ describe.skipIf(!liveLinuxMxc)("Linux MXC Bubblewrap live acceptance", () => {
 		for (const dir of [
 			fakeHome,
 			workspace,
+			path.join(workspace, ".codelia"),
 			xdgConfig,
 			xdgData,
 			xdgState,

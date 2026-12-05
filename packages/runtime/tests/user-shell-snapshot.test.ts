@@ -577,6 +577,12 @@ describe("dumper parsers and ShellSnapshotResolver lifecycle", () => {
 		if (!shell) return;
 
 		const fakeHome = makeTempDir("codelia-reload-home-");
+		if (shell.dialect === "bash") {
+			writeFileSync(
+				path.join(fakeHome, ".bash_profile"),
+				'[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n',
+			);
+		}
 		const rcFile =
 			shell.dialect === "zsh"
 				? path.join(fakeHome, ".zshrc")
