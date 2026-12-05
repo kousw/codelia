@@ -37,6 +37,7 @@ import type {
 	ReviewHistoryReferences,
 	ReviewUserText,
 } from "./permissions/review-evidence";
+import type { ShellSnapshotResolver } from "./permissions/user-shell/resolver";
 
 export type ApprovalScope = "session" | "workspace";
 
@@ -77,6 +78,9 @@ export class RuntimeState {
 		readonly connection = new ClientConnection(createStdioTransport()),
 	) {}
 	attachments?: AttachmentTransferService;
+	shellSnapshotResolver?: ShellSnapshotResolver;
+	shellSnapshotInitPromise?: Promise<ShellSnapshotResolver | undefined>;
+	shellSnapshotEnvOrigin?: "terminal" | "headless";
 	canReadAttachment?: (attachmentId: string) => boolean;
 	subagentMessages?: (
 		sessionId: string,

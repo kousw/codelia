@@ -95,6 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sandbox_mode
                 .as_ref()
                 .map(|(flag, mode)| (*flag, mode.as_str())),
+            launch_context.validated_env_origin(),
         )?;
         app.worktree_open_availability = launch.availability;
         app.active_checkout_root = launch.startup_cwd.clone();

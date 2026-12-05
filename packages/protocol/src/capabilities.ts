@@ -52,6 +52,8 @@ export const ServerCapabilitiesSchema = z
 		supports_shell_exec: flag(),
 		supports_shell_tasks: flag(),
 		supports_shell_detach: flag(),
+		/** shell.snapshot.{status,reload,set_mode} for user-initiated shell snapshot management. */
+		supports_shell_snapshot: flag(),
 		supports_tasks: flag(),
 		supported_task_kinds: z.array(z.enum(["shell", "subagent"])).optional(),
 		/** TaskSummary.progress and opt-in task.progress for subagent tasks. */

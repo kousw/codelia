@@ -16,8 +16,8 @@ import {
 import { UPDATE_REEXEC_ENV } from "../update/launcher-entry";
 import {
 	assertNoSshInPrefixArgs,
-	buildTuiArgs,
 	buildTuiLaunchContext as buildLaunchContextWithResolver,
+	buildTuiArgs,
 	insertLauncherArgs,
 	type RuntimeLaunch,
 	resolveBundledRuntimeLaunch as resolveBundledRuntimeLaunchWithResolver,
@@ -280,6 +280,11 @@ export const runTui = async (
 		launcherEntry: process.argv[1],
 		startupNotices,
 		remote,
+		envOrigin: remote
+			? "headless"
+			: process.stdin.isTTY
+				? "terminal"
+				: "headless",
 	});
 	const tuiEnv = { ...process.env };
 	// The re-exec marker is for this launcher only; nested launches make their own decision.

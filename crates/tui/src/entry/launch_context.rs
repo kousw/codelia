@@ -42,6 +42,8 @@ pub(crate) struct LaunchContext {
     #[serde(default)]
     pub(crate) remote: Option<RemoteLaunch>,
     #[serde(default)]
+    pub(crate) env_origin: Option<String>,
+    #[serde(default)]
     pub(crate) update_notice_file: Option<String>,
     #[serde(default)]
     pub(crate) update_control: Option<UpdateControl>,
@@ -49,6 +51,16 @@ pub(crate) struct LaunchContext {
     pub(crate) startup_confirmations: Vec<String>,
     #[serde(default)]
     pub(crate) startup_notices: Vec<String>,
+}
+
+impl LaunchContext {
+    pub(crate) fn validated_env_origin(&self) -> Option<&str> {
+        match self.env_origin.as_deref().map(str::trim) {
+            Some("terminal") => Some("terminal"),
+            Some("headless") => Some("headless"),
+            _ => None,
+        }
+    }
 }
 
 /// Uses the first occurrence in a flag position (skipping flag values and
@@ -106,11 +118,12 @@ mod tests {
     fn parses_first_context_and_ignores_unknown_fields() {
         let context = parse_launch_context_from_args([
             "--debug",
-            r#"--internal-launch-context={"cli_version":"1.2.3","runtime":{"command":"/n","args":["/r.cjs"]},"update_notice_file":"/tmp/n.json","update_control":{"node":"/n","entry":"/e"},"startup_confirmations":["update-mode"],"startup_notices":["Skipped worktree include secrets/a (protected_path)."],"future":1}"#,
+            r#"--internal-launch-context={"cli_version":"1.2.3","runtime":{"command":"/n","args":["/r.cjs"]},"env_origin":"terminal","update_notice_file":"/tmp/n.json","update_control":{"node":"/n","entry":"/e"},"startup_confirmations":["update-mode"],"startup_notices":["Skipped worktree include secrets/a (protected_path)."],"future":1}"#,
             r#"--internal-launch-context={"cli_version":"9.9.9"}"#,
         ])
         .expect("valid context");
         assert_eq!(context.cli_version.as_deref(), Some("1.2.3"));
+        assert_eq!(context.validated_env_origin(), Some("terminal"));
         assert_eq!(
             context.runtime,
             Some(RuntimeLaunch {
@@ -173,5 +186,25 @@ mod tests {
             .as_deref(),
             Some("1.2.3")
         );
+    }
+
+    #[test]
+    fn validates_known_env_origins_and_rejects_unknown_values() {
+        let terminal = parse_launch_context_from_args([
+            r#"--internal-launch-context={"env_origin":"terminal"}"#,
+        ])
+        .expect("valid terminal context");
+        assert_eq!(terminal.validated_env_origin(), Some("terminal"));
+
+        let headless = parse_launch_context_from_args([
+            r#"--internal-launch-context={"env_origin":"headless"}"#,
+        ])
+        .expect("valid headless context");
+        assert_eq!(headless.validated_env_origin(), Some("headless"));
+
+        let unknown =
+            parse_launch_context_from_args([r#"--internal-launch-context={"env_origin":"ssh"}"#])
+                .expect("unknown origin still parses context");
+        assert_eq!(unknown.validated_env_origin(), None);
     }
 }

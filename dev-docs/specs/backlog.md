@@ -8,6 +8,8 @@ Deferred work inventory organized by topic. New items do not use numeric `B-NNN`
 
 - **Hosted Linux workers with gVisor** (legacy `B-043`): Evaluate gVisor (`runsc`) for hosted Linux workers, reusing Codelia's sandbox permission contract and acceptance tests when hosted workers are in scope. [Local sandbox design](./command-approval-reference.ja.md#mxc-evaluation)
 
+- **Windows user-shell environment & MXC `ProcessContainer` sandbox**: Add `win32` case-insensitive env-key handling (deduplicating `Path`/`PATH` and preserving `ProgramFiles(x86)`), evaluate verified `pwsh.exe` + UTF-8 console output and `env-only` user environment snapshots (keeping PowerShell function snapshots gated on a PowerShell AST analyzer), and add a Windows `mxc-launcher` / `ProcessContainer` backend once native qualification blockers are resolved. [User-shell and confined sandbox](./user-shell-and-confined-sandbox.md) · [Windows MXC qualification](./windows-mxc-qualification.md)
+
 - **Subagent orchestration & `/tasks` follow-ups** (legacy `B-030`): Shared-workspace and worktree children with bounded execution and parent-mediated collaboration are implemented. Remaining: root+child aggregate token/cost budget enforcement, child `resume`/`fork` context modes, recursive children, interactive `/tasks` inspection (read-only child history viewing and Goal controls), and shell-task process-identity verification during orphan cleanup. [Task orchestration](./task-orchestration.md)
 
 - **Remote runtime over SSH**: Add an SSH transport adapter (`ssh -T`, non-interactive auth, generation-scoped reconnect and status resynchronization) so local clients can drive a remote Codelia runtime while reusing chunked attachment uploads and guarding local-only operations. [Remote runtime over SSH](./tui-remote-runtime-ssh.md)
@@ -47,6 +49,10 @@ Deferred work inventory organized by topic. New items do not use numeric `B-NNN`
 - **TUI live run elapsed timing**: `crates/tui/src/app/app_state/methods.rs` tracks duration and `crates/tui/src/app/handlers/runtime_response/apply.rs` / `status.rs` display it on completion. Remaining: show live elapsed time while a run is active and assess terminal error/cancellation display.
 
 - **Fuzzy picker filtering (`nucleo-matcher`)**: Evaluate fast fuzzy filtering for large model/session/tool pickers at scale.
+
+## Release & Distribution
+
+- **Nightly / prerelease npm channel (`@nightly`)**: Add an automated nightly (or opt-in prerelease) publish flow on top of `.github/workflows/publish-npm.yml` using prerelease semver versions (e.g. `X.Y.Z-nightly.YYYYMMDD.<sha>`) and the `nightly` npm dist-tag without moving `latest`, covering all 5 platform TUI packages + TS packages in dependency order, clean-install verification, and opt-in channel awareness in `codelia update`. [npm publish runbook](../npm-publish.md) · [Self-update](./self-update.md)
 
 ## Architecture & Refactoring (Optional)
 

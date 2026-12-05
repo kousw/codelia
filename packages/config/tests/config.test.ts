@@ -24,6 +24,7 @@ describe("@codelia/config", () => {
 			tui: "global",
 			update: "global",
 			worktree: "global",
+			shell: "global",
 		});
 	});
 
@@ -779,4 +780,63 @@ test("rejects invalid explicit speed values", () => {
 	expect(() =>
 		parseConfig({ version: 1, model: { fast: "ultra" } }, "test.json"),
 	).toThrow("model.fast must be");
+});
+
+test("parseConfig validates user-only shell config schema", () => {
+	const parsed = parseConfig(
+		{
+			version: CONFIG_VERSION,
+			shell: {
+				mode: "user-snapshot",
+				snapshot: {
+					source: "login",
+					probe: "confined",
+					timeout_ms: 4000,
+				},
+				env: {
+					inherit: "filtered",
+					allow: ["CUSTOM_API_KEY"],
+					deny: ["NOISY_VAR"],
+					set: { CUSTOM_CACHE: "/tmp/cache" },
+				},
+			},
+		},
+		"test.json",
+	);
+	expect(parsed.shell).toEqual({
+		mode: "user-snapshot",
+		snapshot: {
+			source: "login",
+			probe: "confined",
+			timeout_ms: 4000,
+		},
+		env: {
+			inherit: "filtered",
+			allow: ["CUSTOM_API_KEY"],
+			deny: ["NOISY_VAR"],
+			set: { CUSTOM_CACHE: "/tmp/cache" },
+		},
+	});
+
+	expect(() =>
+		parseConfig({ version: 1, shell: { mode: "fish" } }, "test.json"),
+	).toThrow("shell.mode");
+	expect(() =>
+		parseConfig(
+			{ version: 1, shell: { snapshot: { probe: "invalid" } } },
+			"test.json",
+		),
+	).toThrow("shell.snapshot.probe");
+	expect(() =>
+		parseConfig(
+			{ version: 1, shell: { env: { allow: ["BAD-KEY"] } } },
+			"test.json",
+		),
+	).toThrow("shell.env.allow");
+	expect(() =>
+		parseConfig(
+			{ version: 1, shell: { env: { set: { OK: "bad\0val" } } } },
+			"test.json",
+		),
+	).toThrow("NUL");
 });

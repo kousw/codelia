@@ -99,10 +99,6 @@ import {
 	RunSummaryNotifySchema,
 } from "./run";
 import {
-	TelemetryGetParamsSchema,
-	TelemetryGetResultSchema,
-} from "./telemetry";
-import {
 	SessionHistoryParamsSchema,
 	SessionHistoryResultSchema,
 	SessionListParamsSchema,
@@ -120,6 +116,11 @@ import {
 	ShellListResultSchema,
 	ShellOutputParamsSchema,
 	ShellOutputResultSchema,
+	ShellSnapshotReloadParamsSchema,
+	ShellSnapshotReloadResultSchema,
+	ShellSnapshotSetModeParamsSchema,
+	ShellSnapshotStatusParamsSchema,
+	ShellSnapshotStatusResultSchema,
 	ShellStartParamsSchema,
 	ShellTaskIdParamsSchema,
 	ShellTaskInfoSchema,
@@ -132,10 +133,14 @@ import {
 	TaskInfoSchema,
 	TaskListParamsSchema,
 	TaskListResultSchema,
-	TaskResultResultSchema,
 	TaskProgressNotifySchema,
+	TaskResultResultSchema,
 	TaskSpawnParamsSchema,
 } from "./task";
+import {
+	TelemetryGetParamsSchema,
+	TelemetryGetResultSchema,
+} from "./telemetry";
 import { ThemeSetParamsSchema, ThemeSetResultSchema } from "./theme";
 import { ToolCallParamsSchema, ToolCallResultSchema } from "./tool";
 import { UiContextUpdateParamsSchema } from "./ui-context";
@@ -508,6 +513,24 @@ export const protocolMethods = defineMethods({
 		params: ShellTaskIdParamsSchema,
 		result: ShellTaskInfoSchema,
 		capability: "supports_shell_tasks",
+	}),
+	"shell.snapshot.status": request({
+		from: "ui",
+		params: ShellSnapshotStatusParamsSchema,
+		result: ShellSnapshotStatusResultSchema,
+		capability: "supports_shell_snapshot",
+	}),
+	"shell.snapshot.reload": request({
+		from: "ui",
+		params: ShellSnapshotReloadParamsSchema,
+		result: ShellSnapshotReloadResultSchema,
+		capability: "supports_shell_snapshot",
+	}),
+	"shell.snapshot.set_mode": request({
+		from: "ui",
+		params: ShellSnapshotSetModeParamsSchema,
+		result: ShellSnapshotStatusResultSchema,
+		capability: "supports_shell_snapshot",
 	}),
 	"task.spawn": request({
 		from: "ui",

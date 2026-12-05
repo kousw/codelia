@@ -110,7 +110,7 @@ const invocation = z.discriminatedUnion("kind", [
 	}),
 	z.object({
 		kind: z.literal("source"),
-		dialect: z.enum(["bash", "unsupported"]),
+		dialect: z.enum(["bash", "zsh", "posix", "unsupported"]),
 		executable: z.string(),
 		options: z.array(z.string()),
 		source: z.string(),

@@ -12,6 +12,7 @@ mod replay;
 mod run_control;
 pub(crate) mod sandbox;
 mod session;
+mod shell_snapshot;
 mod skills;
 mod steer;
 mod tasks;
@@ -318,6 +319,7 @@ fn apply_server_capabilities(app: &mut AppState, caps: &crate::protocol::ServerC
     info.supports_session_list_repository = caps.supports_session_list_repository.unwrap_or(false);
     info.supports_worktree_management = caps.supports_worktree_management.unwrap_or(false);
     info.supports_sandbox_mode_management = caps.supports_sandbox_mode_management.unwrap_or(false);
+    info.supports_shell_snapshot = caps.supports_shell_snapshot.unwrap_or(false);
     info.supports_session_lifecycle = caps.supports_session_lifecycle.unwrap_or(false);
     info.supports_auto_review_configure = caps.supports_auto_review_configure.unwrap_or(false);
     info.supports_project_allow_trust = caps.supports_project_allow_trust.unwrap_or(false);
@@ -525,6 +527,9 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
             PendingRpc::ShellStart => run_control::handle_shell_start_response(app, response, tx),
             PendingRpc::ShellWait => run_control::handle_shell_wait_response(app, response),
             PendingRpc::ShellDetach => run_control::handle_shell_detach_response(app, response),
+            PendingRpc::ShellSnapshotStatus => shell_snapshot::handle_status(app, response),
+            PendingRpc::ShellSnapshotReload => shell_snapshot::handle_reload(app, response),
+            PendingRpc::ShellSnapshotSetMode => shell_snapshot::handle_set_mode(app, response),
             PendingRpc::TaskList => tasks::handle_task_list_response(app, response),
             PendingRpc::TaskStatus => tasks::handle_task_status_response(app, response),
             PendingRpc::TaskCancel => tasks::handle_task_cancel_response(app, response),

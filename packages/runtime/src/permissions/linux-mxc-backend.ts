@@ -30,14 +30,28 @@ import type {
 	ShellProtection,
 } from "./shell-backend";
 import { shellPathForLaunch } from "./shell-path";
+import {
+	defaultUtf8Locale,
+	MAX_CONFINED_ENV_BYTES,
+} from "./user-shell/env-filter";
+import {
+	ISOLATED_BOUNDARY_ROOTS,
+	isOverlappingIsolatedBoundary,
+	resolveRegisteredLaunchBundle,
+} from "./user-shell/launch-env-store";
+import {
+	materializeSnapshotLaunch,
+	resolveRegisteredSnapshotScript,
+} from "./user-shell/wrapper";
 
 const within = (root: string, name: string): boolean =>
 	root === "/" || root === name || name.startsWith(`${root}/`);
 
 const virtualRoots = ["/proc", "/dev", "/sys", "/run", "/var/run"];
 
-/** Reserve headroom for executable, argv, environment, and JSON framing. */
-const MAX_FILESYSTEM_SPEC_BYTES = MAX_MXC_FRAME_BYTES - 16 * 1024;
+/** Reserve headroom for executable, argv, filtered env map, and JSON framing. */
+const MAX_FILESYSTEM_SPEC_BYTES =
+	MAX_MXC_FRAME_BYTES - MAX_CONFINED_ENV_BYTES - 20 * 1024;
 
 /**
  * Bubblewrap's baseline read-only paths mounted by MXC 1.1.0 before policy
@@ -294,6 +308,7 @@ export const buildLinuxMxcFilesystemPolicy = (
 	scratch: string,
 	options: {
 		readableRoots?: readonly string[];
+		extraReadableDirs?: readonly string[];
 		skipScratchStat?: boolean;
 		homeDir?: string;
 	} = {},
@@ -442,13 +457,19 @@ export const buildLinuxMxcFilesystemPolicy = (
 		}
 	}
 
+	const overlapsNonTmpIsolatedBoundary = (canonical: string): boolean =>
+		ISOLATED_BOUNDARY_ROOTS.some(
+			(boundary) =>
+				boundary !== "/" &&
+				boundary !== "/tmp" &&
+				boundary !== "/private/tmp" &&
+				(within(boundary, canonical) || within(canonical, boundary)),
+		);
+
 	const extraReadableCandidates: string[] = [
 		policy.root,
 		policy.cwd,
 		options.homeDir ?? os.homedir(),
-		...Object.values(policy.toolchainHomes ?? {}).filter(
-			(value): value is string => typeof value === "string" && value.length > 0,
-		),
 		...(policy.binPaths ?? []),
 	];
 	for (const candidate of extraReadableCandidates) {
@@ -457,6 +478,7 @@ export const buildLinuxMxcFilesystemPolicy = (
 		if (
 			disallowedExtraReadRoots.has(canonical) ||
 			virtualRoots.some((name) => within(name, canonical)) ||
+			overlapsNonTmpIsolatedBoundary(canonical) ||
 			baselineReadOnlyRoots.some((base) => within(base, canonical)) ||
 			deniedPaths.some((mask) => within(mask, canonical)) ||
 			readwritePaths.some((rw) => within(rw, canonical)) ||
@@ -464,6 +486,41 @@ export const buildLinuxMxcFilesystemPolicy = (
 		)
 			continue;
 		readOnlyPaths.add(canonical);
+	}
+
+	const envKey = policy.launchEnvId ?? policy.envDigest;
+	const bundleExtraDirs =
+		options.extraReadableDirs ??
+		(envKey ? resolveRegisteredLaunchBundle(envKey).extraReadableDirs : []);
+
+	// Env-derived directories must never overlap isolated boundaries in either
+	// direction (neither ancestors nor descendants) and are truncated instead of
+	// failing the launch if adding more entries would exceed the frame budget.
+	const baseSpecBytes = Buffer.byteLength(
+		JSON.stringify({
+			readwrite_paths: readwritePaths,
+			readonly_paths: [...readOnlyPaths],
+			denied_paths: [...deniedPaths],
+		}),
+	);
+	let estimatedBytes = baseSpecBytes;
+	for (const candidate of [...bundleExtraDirs].sort(
+		(a, b) => a.length - b.length || a.localeCompare(b),
+	)) {
+		const canonical = existingReadableDirectory(candidate, false);
+		if (!canonical) continue;
+		if (
+			isOverlappingIsolatedBoundary(canonical) ||
+			baselineReadOnlyRoots.some((base) => within(base, canonical)) ||
+			deniedPaths.some((mask) => within(mask, canonical)) ||
+			readwritePaths.some((rw) => within(rw, canonical)) ||
+			[...readOnlyPaths].some((ro) => within(ro, canonical))
+		)
+			continue;
+		const addedBytes = Buffer.byteLength(JSON.stringify(canonical)) + 1;
+		if (estimatedBytes + addedBytes > MAX_FILESYSTEM_SPEC_BYTES) break;
+		readOnlyPaths.add(canonical);
+		estimatedBytes += addedBytes;
 	}
 
 	const spec: MxcFilesystemSpec = {
@@ -492,7 +549,7 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 	readonly supportsReadOnlyPaths = true;
 	readonly supportsHomeDotProtection = true;
 	readonly supportsCommandBinding = true;
-	readonly exactLaunchBindingId = "codelia.linux.mxc/v1";
+	readonly exactLaunchBindingId = "codelia.linux.mxc/v2";
 	private verifiedProbeKey: string | undefined;
 
 	private validatePolicy(
@@ -568,19 +625,37 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 					this.verifiedProbeKey
 			)
 				throw new Error("sandbox_unavailable");
+			const envKey = policy.launchEnvId ?? policy.envDigest;
+			const resolvedEnv = envKey
+				? resolveRegisteredLaunchBundle(envKey).env
+				: { LANG: defaultUtf8Locale("linux") };
+			const args =
+				invocation.kind === "source" &&
+				policy.snapshotDigest &&
+				invocation.dialect !== "unsupported"
+					? [
+							...materializeSnapshotLaunch({
+								dialect: invocation.dialect,
+								directory: scratch,
+								snapshotScript: resolveRegisteredSnapshotScript(
+									policy.snapshotDigest,
+								),
+								userCommand: invocation.source,
+							}).args,
+						]
+					: shellInvocationArgs(invocation);
 			const child = launchMxc(
 				helper,
 				{
 					executable: invocation.executable,
-					args: shellInvocationArgs(invocation),
+					args,
 					cwd: policy.cwd,
 					filesystem,
 					bwrap_path: bwrap.file,
 					scratch,
 					path: shellPathForLaunch(policy.binPaths),
 					home: os.homedir(),
-					cargo_home: policy.toolchainHomes?.CARGO_HOME,
-					rustup_home: policy.toolchainHomes?.RUSTUP_HOME,
+					env: { ...resolvedEnv },
 				},
 				policy.stdin,
 			);

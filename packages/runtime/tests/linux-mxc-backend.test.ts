@@ -37,7 +37,9 @@ import {
 	type ShellProtection,
 	workspacePathProtection,
 } from "../src/permissions/shell-backend";
+import { resolveSystemShell } from "../src/permissions/user-shell/system-shell";
 import { startShellTask, terminateChild } from "../src/tasks/shell-executor";
+import { spawnRuntimeRpcClient } from "./helpers/runtime-rpc-client";
 
 async function finish(child: ShellChild) {
 	const [[code], stdout, stderr] = await Promise.all([
@@ -352,7 +354,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(backend.supportsHomeDotProtection).toBe(true);
 			expect(backend.supportsCommandBinding).toBe(true);
 			expect("supportsAbsentPathDenial" in backend).toBe(false);
-			expect(backend.exactLaunchBindingId).toBe("codelia.linux.mxc/v1");
+			expect(backend.exactLaunchBindingId).toBe("codelia.linux.mxc/v2");
 		});
 
 		test("resolves os.homedir dynamically so scoped test homes under /tmp stay read-only", () => {
@@ -823,6 +825,113 @@ describe.skipIf(!liveLinuxMxc)("Linux MXC Bubblewrap live acceptance", () => {
 			unixHome.close();
 			rmSync(directory, { recursive: true, force: true });
 			rmSync(tmpSocketDir, { recursive: true, force: true });
+		}
+	}, 60_000);
+
+	test("runtime shell.exec picks up updated .bashrc definitions only after shell.snapshot.reload under Linux MXC", async () => {
+		const directory = realpathSync(
+			mkdtempSync(path.join(homedir(), "codelia-linux-mxc-snapshot-")),
+		);
+		const fakeHome = path.join(directory, "home");
+		const workspace = path.join(directory, "work");
+		const xdgConfig = path.join(directory, "xdg-config");
+		const xdgData = path.join(directory, "xdg-data");
+		const xdgState = path.join(directory, "xdg-state");
+		const xdgCache = path.join(directory, "xdg-cache");
+		for (const dir of [
+			fakeHome,
+			workspace,
+			xdgConfig,
+			xdgData,
+			xdgState,
+			xdgCache,
+		]) {
+			mkdirSync(dir, { recursive: true });
+		}
+		writeFileSync(
+			path.join(fakeHome, ".bash_profile"),
+			'[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n',
+		);
+		const bashrc = path.join(fakeHome, ".bashrc");
+		writeFileSync(
+			bashrc,
+			"alias codeliamarker='printf alias1'\ncodeliafn() { printf fn1; }\n",
+		);
+
+		const client = spawnRuntimeRpcClient({
+			cwd: workspace,
+			args: ["--sandbox-mode", "workspace-write"],
+			env: {
+				HOME: fakeHome,
+				SHELL: resolveSystemShell("bash")?.executable ?? "/bin/bash",
+				PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+				CODELIA_LAYOUT: "xdg",
+				XDG_CONFIG_HOME: xdgConfig,
+				XDG_DATA_HOME: xdgData,
+				XDG_STATE_HOME: xdgState,
+				XDG_CACHE_HOME: xdgCache,
+				CODELIA_AUTH_STORAGE: "file",
+				CODELIA_LINUX_SHELL_BACKEND: "mxc",
+			},
+		});
+		try {
+			await client.request("initialize", {
+				protocol_version: "0",
+				client: { name: "linux-mxc-ci", version: "0.0.0" },
+				ui_capabilities: { supports_structured_approval: true },
+			});
+			const initialStatus = await client.request<{
+				epoch_id: number;
+				state: string;
+				probe_mode: string;
+			}>("shell.snapshot.status");
+			expect(initialStatus.state).toBe("full-snapshot");
+			expect(initialStatus.probe_mode).toBe("confined");
+			expect(initialStatus.epoch_id).toBe(1);
+
+			const firstExec = await client.request<{
+				exit_code: number | null;
+				stdout: string;
+				stderr: string;
+			}>("shell.exec", { command: "codeliamarker && codeliafn" });
+			expect(firstExec.exit_code).toBe(0);
+			expect(firstExec.stderr).toBe("");
+			expect(firstExec.stdout).toBe("alias1fn1");
+
+			// Editing .bashrc alone must not change the active snapshot epoch.
+			writeFileSync(
+				bashrc,
+				"alias codeliamarker='printf alias2'\ncodeliafn() { printf fn2; }\n",
+			);
+			const beforeReload = await client.request<{
+				exit_code: number | null;
+				stdout: string;
+				stderr: string;
+			}>("shell.exec", { command: "codeliamarker && codeliafn" });
+			expect(beforeReload.exit_code).toBe(0);
+			expect(beforeReload.stderr).toBe("");
+			expect(beforeReload.stdout).toBe("alias1fn1");
+
+			const reloaded = await client.request<{
+				reloaded: boolean;
+				status: { epoch_id: number; state: string; probe_mode: string };
+			}>("shell.snapshot.reload");
+			expect(reloaded.reloaded).toBe(true);
+			expect(reloaded.status.state).toBe("full-snapshot");
+			expect(reloaded.status.probe_mode).toBe("confined");
+			expect(reloaded.status.epoch_id).toBe(2);
+
+			const afterReload = await client.request<{
+				exit_code: number | null;
+				stdout: string;
+				stderr: string;
+			}>("shell.exec", { command: "codeliamarker && codeliafn" });
+			expect(afterReload.exit_code).toBe(0);
+			expect(afterReload.stderr).toBe("");
+			expect(afterReload.stdout).toBe("alias2fn2");
+		} finally {
+			await client.close();
+			rmSync(directory, { recursive: true, force: true });
 		}
 	}, 60_000);
 });

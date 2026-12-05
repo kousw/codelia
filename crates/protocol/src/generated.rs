@@ -5958,6 +5958,8 @@ pub struct ServerCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_shell_detach: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_shell_snapshot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_tasks: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supported_task_kinds: Option<Vec<ServerCapabilitiesSupportedTaskKindsItem>>,
@@ -6298,6 +6300,208 @@ pub struct ShellOutputTruncated {
     pub combined: bool,
 }
 impl_object_serde!(ShellOutputTruncated);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ShellSnapshotDialect {
+    Zsh,
+    Bash,
+    Posix,
+    Unknown(String),
+}
+impl ShellSnapshotDialect {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Zsh => "zsh",
+            Self::Bash => "bash",
+            Self::Posix => "posix",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ShellSnapshotDialect {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "zsh" => Self::Zsh,
+            "bash" => Self::Bash,
+            "posix" => Self::Posix,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ShellSnapshotDialect> for String {
+    fn from(value: ShellSnapshotDialect) -> Self {
+        match value {
+            ShellSnapshotDialect::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ShellSnapshotMode {
+    UserSnapshot,
+    SystemBash,
+    Unknown(String),
+}
+impl ShellSnapshotMode {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::UserSnapshot => "user-snapshot",
+            Self::SystemBash => "system-bash",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ShellSnapshotMode {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "user-snapshot" => Self::UserSnapshot,
+            "system-bash" => Self::SystemBash,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ShellSnapshotMode> for String {
+    fn from(value: ShellSnapshotMode) -> Self {
+        match value {
+            ShellSnapshotMode::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ShellSnapshotReloadParams {
+}
+impl_object_serde!(ShellSnapshotReloadParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ShellSnapshotReloadResult {
+    pub reloaded: bool,
+    pub status: ShellSnapshotStatusResult,
+    pub diagnostics: Vec<String>,
+}
+impl_object_serde!(ShellSnapshotReloadResult);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ShellSnapshotSetModeParams {
+    pub mode: ShellSnapshotMode,
+}
+impl_object_serde!(ShellSnapshotSetModeParams);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ShellSnapshotState {
+    FullSnapshot,
+    EnvOnly,
+    LaunchEnv,
+    Unknown(String),
+}
+impl ShellSnapshotState {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::FullSnapshot => "full-snapshot",
+            Self::EnvOnly => "env-only",
+            Self::LaunchEnv => "launch-env",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ShellSnapshotState {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "full-snapshot" => Self::FullSnapshot,
+            "env-only" => Self::EnvOnly,
+            "launch-env" => Self::LaunchEnv,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ShellSnapshotState> for String {
+    fn from(value: ShellSnapshotState) -> Self {
+        match value {
+            ShellSnapshotState::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ShellSnapshotStatusParams {
+}
+impl_object_serde!(ShellSnapshotStatusParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ShellSnapshotStatusResult {
+    #[serde(deserialize_with = "deserialize_int")]
+    pub epoch_id: i64,
+    pub mode: ShellSnapshotMode,
+    pub state: ShellSnapshotState,
+    pub dialect: ShellSnapshotDialect,
+    pub executable: String,
+    pub source_shell: String,
+    pub probe_mode: ShellSnapshotStatusResultProbeMode,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub function_count: i64,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub alias_count: i64,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub dropped_count: i64,
+    pub created_at: String,
+    pub diagnostics: Vec<String>,
+}
+impl_object_serde!(ShellSnapshotStatusResult);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ShellSnapshotStatusResultProbeMode {
+    Confined,
+    User,
+    Inherit,
+    None,
+    Unknown(String),
+}
+impl ShellSnapshotStatusResultProbeMode {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Confined => "confined",
+            Self::User => "user",
+            Self::Inherit => "inherit",
+            Self::None => "none",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ShellSnapshotStatusResultProbeMode {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "confined" => Self::Confined,
+            "user" => Self::User,
+            "inherit" => Self::Inherit,
+            "none" => Self::None,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ShellSnapshotStatusResultProbeMode> for String {
+    fn from(value: ShellSnapshotStatusResultProbeMode) -> Self {
+        match value {
+            ShellSnapshotStatusResultProbeMode::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
@@ -8772,6 +8976,33 @@ pub mod methods {
         type Result = ShellOutputResult;
     }
 
+    /// `shell.snapshot.reload` request (UI -> runtime).
+    pub struct ShellSnapshotReload;
+    impl ClientRequest for ShellSnapshotReload {
+        const METHOD: &'static str = "shell.snapshot.reload";
+        const CAPABILITY: Option<&'static str> = Some("supports_shell_snapshot");
+        type Params = ShellSnapshotReloadParams;
+        type Result = ShellSnapshotReloadResult;
+    }
+
+    /// `shell.snapshot.set_mode` request (UI -> runtime).
+    pub struct ShellSnapshotSetMode;
+    impl ClientRequest for ShellSnapshotSetMode {
+        const METHOD: &'static str = "shell.snapshot.set_mode";
+        const CAPABILITY: Option<&'static str> = Some("supports_shell_snapshot");
+        type Params = ShellSnapshotSetModeParams;
+        type Result = ShellSnapshotStatusResult;
+    }
+
+    /// `shell.snapshot.status` request (UI -> runtime).
+    pub struct ShellSnapshotStatus;
+    impl ClientRequest for ShellSnapshotStatus {
+        const METHOD: &'static str = "shell.snapshot.status";
+        const CAPABILITY: Option<&'static str> = Some("supports_shell_snapshot");
+        type Params = ShellSnapshotStatusParams;
+        type Result = ShellSnapshotStatusResult;
+    }
+
     /// `shell.start` request (UI -> runtime).
     pub struct ShellStart;
     impl ClientRequest for ShellStart {
@@ -9123,6 +9354,9 @@ pub mod fixture_support {
             "shell.exec" => roundtrip::<ShellExecParams>(value),
             "shell.list" => roundtrip::<ShellListParams>(value),
             "shell.output" => roundtrip::<ShellOutputParams>(value),
+            "shell.snapshot.reload" => roundtrip::<ShellSnapshotReloadParams>(value),
+            "shell.snapshot.set_mode" => roundtrip::<ShellSnapshotSetModeParams>(value),
+            "shell.snapshot.status" => roundtrip::<ShellSnapshotStatusParams>(value),
             "shell.start" => roundtrip::<ShellExecParams>(value),
             "shell.status" => roundtrip::<ShellTaskIdParams>(value),
             "shell.wait" => roundtrip::<ShellWaitParams>(value),
@@ -9192,6 +9426,9 @@ pub mod fixture_support {
             "shell.exec" => roundtrip::<ShellExecResult>(value),
             "shell.list" => roundtrip::<ShellListResult>(value),
             "shell.output" => roundtrip::<ShellOutputResult>(value),
+            "shell.snapshot.reload" => roundtrip::<ShellSnapshotReloadResult>(value),
+            "shell.snapshot.set_mode" => roundtrip::<ShellSnapshotStatusResult>(value),
+            "shell.snapshot.status" => roundtrip::<ShellSnapshotStatusResult>(value),
             "shell.start" => roundtrip::<ShellTaskInfo>(value),
             "shell.status" => roundtrip::<ShellTaskInfo>(value),
             "shell.wait" => roundtrip::<ShellWaitResult>(value),

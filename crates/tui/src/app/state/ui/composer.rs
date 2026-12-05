@@ -37,6 +37,11 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         summary: "Manage saved shell rules and workspace trust for project allow entries",
     },
     SlashCommandSpec {
+        command: "/shell",
+        usage: "/shell snapshot [status|reload|off|on]",
+        summary: "Inspect, reload, or switch the user-shell environment snapshot",
+    },
+    SlashCommandSpec {
         command: "/image-model",
         usage:
             "/image-model [status|off|builtin [model]|openai <model>|openrouter <model> <endpoint>]",

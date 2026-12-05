@@ -144,3 +144,72 @@ export type ShellWaitResult = z.infer<typeof ShellWaitResultSchema>;
 
 export type ShellCancelParams = ShellStatusParams;
 export type ShellCancelResult = ShellTaskInfo;
+
+export const ShellSnapshotModeSchema = z
+	.enum(["user-snapshot", "system-bash"])
+	.meta({ id: "ShellSnapshotMode" });
+export type ShellSnapshotMode = z.infer<typeof ShellSnapshotModeSchema>;
+
+export const ShellSnapshotStateSchema = z
+	.enum(["full-snapshot", "env-only", "launch-env"])
+	.meta({ id: "ShellSnapshotState" });
+export type ShellSnapshotState = z.infer<typeof ShellSnapshotStateSchema>;
+
+export const ShellSnapshotDialectSchema = z
+	.enum(["zsh", "bash", "posix"])
+	.meta({ id: "ShellSnapshotDialect" });
+export type ShellSnapshotDialect = z.infer<typeof ShellSnapshotDialectSchema>;
+
+export const ShellSnapshotStatusParamsSchema = z
+	.strictObject({})
+	.meta({ id: "ShellSnapshotStatusParams" });
+export type ShellSnapshotStatusParams = z.infer<
+	typeof ShellSnapshotStatusParamsSchema
+>;
+
+export const ShellSnapshotStatusResultSchema = z
+	.object({
+		epoch_id: wireInt(),
+		mode: ShellSnapshotModeSchema,
+		state: ShellSnapshotStateSchema,
+		dialect: ShellSnapshotDialectSchema,
+		executable: z.string(),
+		source_shell: z.string(),
+		probe_mode: z.enum(["confined", "user", "inherit", "none"]),
+		function_count: wireInt(),
+		alias_count: wireInt(),
+		dropped_count: wireInt(),
+		created_at: z.string(),
+		diagnostics: z.array(z.string()),
+	})
+	.meta({ id: "ShellSnapshotStatusResult" });
+export type ShellSnapshotStatusResult = z.infer<
+	typeof ShellSnapshotStatusResultSchema
+>;
+
+export const ShellSnapshotReloadParamsSchema = z
+	.strictObject({})
+	.meta({ id: "ShellSnapshotReloadParams" });
+export type ShellSnapshotReloadParams = z.infer<
+	typeof ShellSnapshotReloadParamsSchema
+>;
+
+export const ShellSnapshotReloadResultSchema = z
+	.object({
+		reloaded: z.boolean(),
+		status: ShellSnapshotStatusResultSchema,
+		diagnostics: z.array(z.string()),
+	})
+	.meta({ id: "ShellSnapshotReloadResult" });
+export type ShellSnapshotReloadResult = z.infer<
+	typeof ShellSnapshotReloadResultSchema
+>;
+
+export const ShellSnapshotSetModeParamsSchema = z
+	.strictObject({
+		mode: ShellSnapshotModeSchema,
+	})
+	.meta({ id: "ShellSnapshotSetModeParams" });
+export type ShellSnapshotSetModeParams = z.infer<
+	typeof ShellSnapshotSetModeParamsSchema
+>;

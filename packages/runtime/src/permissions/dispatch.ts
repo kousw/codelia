@@ -112,6 +112,8 @@ export type Confirmation = Readonly<{
 	reviewWithheldForPrivacy?: boolean;
 	/** Set by the shell authorizer for a one-command unsandboxed launch. */
 	escalation?: "unsandboxed";
+	/** Sanitized display-only explanation from the caller for the human prompt. */
+	justification?: string;
 	/** False when configured protected paths do not apply to an unsandboxed launch. */
 	protectedPathsEnforced?: false;
 }>;
@@ -309,6 +311,8 @@ export class ApprovalDispatcher {
 		grantSession?: SessionGrant;
 		/** Set by the shell authorizer for a one-command unsandboxed launch. */
 		escalation?: "unsandboxed";
+		/** Sanitized display-only explanation from the caller for the human prompt. */
+		justification?: string;
 		/** False when configured protected paths do not apply to an unsandboxed launch. */
 		protectedPathsEnforced?: false;
 		interactiveShell?: InteractiveShellConfirmation;
@@ -678,6 +682,9 @@ export class ApprovalDispatcher {
 															? { protectedPathsEnforced: false as const }
 															: {}),
 													}
+												: {}),
+											...(options.justification
+												? { justification: options.justification }
 												: {}),
 											...details,
 										},

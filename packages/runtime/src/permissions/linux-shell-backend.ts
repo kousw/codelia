@@ -26,6 +26,15 @@ import type {
 	ShellProtection,
 } from "./shell-backend";
 import { shellPathForLaunch } from "./shell-path";
+import { defaultUtf8Locale } from "./user-shell/env-filter";
+import {
+	formatPosixEnvScript,
+	resolveRegisteredLaunchEnvironment,
+} from "./user-shell/launch-env-store";
+import {
+	materializeSnapshotLaunch,
+	resolveRegisteredSnapshotScript,
+} from "./user-shell/wrapper";
 
 export { checkLinuxMountTopology } from "./linux-mountinfo";
 
@@ -105,6 +114,7 @@ export const linuxRunscMountArgs = (
 	policy: ShellProtection,
 	state: string,
 	masks: readonly string[],
+	options?: { envFile?: string; snapshotFile?: string },
 ): string[] => {
 	const mountpoints = masks.map((target) => {
 		const info = statSync(target, { throwIfNoEntry: false });
@@ -220,6 +230,18 @@ export const linuxRunscMountArgs = (
 	for (const { target, placeholder } of mountpoints)
 		flags.push("--ro-bind", `${state}/${placeholder}`, target);
 	flags.push("--tmpfs", state);
+	if (options?.envFile) {
+		// Mount the single 0600 env file *after* `--tmpfs state` so the loader
+		// reads it privately without exposing env values in `bwrap --setenv` argv.
+		flags.push("--ro-bind", options.envFile, `${state}/.codelia-env`);
+	}
+	if (options?.snapshotFile) {
+		flags.push(
+			"--ro-bind",
+			options.snapshotFile,
+			`${state}/${path.basename(options.snapshotFile)}`,
+		);
+	}
 	return flags;
 };
 
@@ -228,6 +250,7 @@ const prepare = (
 	state: string,
 	runsc: string,
 	unshare: string,
+	options?: { envFile?: string; snapshotFile?: string; lang?: string },
 ): string[] => {
 	if (
 		policy.profile === "full-access" ||
@@ -282,7 +305,10 @@ const prepare = (
 		"--cap-drop",
 		"ALL",
 		"--clearenv",
-		...linuxRunscMountArgs(policy, state, masks),
+		...linuxRunscMountArgs(policy, state, masks, {
+			envFile: options?.envFile,
+			snapshotFile: options?.snapshotFile,
+		}),
 		// The login home stays read-only outside existing grants; caches and
 		// temporary files use the private state directory.
 		"--setenv",
@@ -295,16 +321,14 @@ const prepare = (
 		"XDG_CACHE_HOME",
 		state,
 		"--setenv",
+		"GIT_OPTIONAL_LOCKS",
+		"0",
+		"--setenv",
 		"LANG",
-		"C",
+		options?.lang ?? defaultUtf8Locale("linux"),
 		"--setenv",
 		"PATH",
-		shellPathForLaunch(policy.binPaths),
-		...Object.entries(policy.toolchainHomes ?? {}).flatMap(([name, value]) => [
-			"--setenv",
-			name,
-			value,
-		]),
+		options?.envFile ? "/usr/bin:/bin" : shellPathForLaunch(policy.binPaths),
 		"--chdir",
 		policy.cwd,
 		"--",
@@ -331,7 +355,12 @@ export class LinuxRunscBackend implements ProtectedShellBackend {
 	readonly supportsReadOnlyPaths = true;
 	readonly supportsHomeDotProtection = true;
 	readonly supportsCommandBinding = true;
-	private tools?: { setpriv: string; unshare: string; runsc: string };
+	private tools?: {
+		setpriv: string;
+		unshare: string;
+		runsc: string;
+		sh: string;
+	};
 	private readonly probed = new Set<string>();
 	private resolveTools() {
 		if (this.tools) return this.tools;
@@ -343,6 +372,13 @@ export class LinuxRunscBackend implements ProtectedShellBackend {
 			setpriv = managedTool("/bin/setpriv");
 		}
 		const unshare = managedTool("/usr/bin/unshare");
+		let sh: string;
+		try {
+			sh = managedTool("/usr/bin/sh");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			sh = managedTool("/bin/sh");
+		}
 		for (const candidate of ["/usr/local/bin/runsc", "/usr/bin/runsc"]) {
 			try {
 				const runsc = managedTool(candidate);
@@ -351,7 +387,7 @@ export class LinuxRunscBackend implements ProtectedShellBackend {
 				for (const executable of readdirSync(sidecars)) {
 					managedTool(path.join(sidecars, executable));
 				}
-				this.tools = { setpriv, unshare, runsc };
+				this.tools = { setpriv, unshare, runsc, sh };
 				return this.tools;
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -396,7 +432,7 @@ export class LinuxRunscBackend implements ProtectedShellBackend {
 		return candidate.rule.template === "bun-typecheck/v1";
 	}
 
-	readonly exactLaunchBindingId = "codelia.linux.runsc/v2";
+	readonly exactLaunchBindingId = "codelia.linux.runsc/v3";
 
 	supportsExactLaunchBinding(_candidate: ExactLaunchCandidate): boolean {
 		return true;
@@ -407,10 +443,51 @@ export class LinuxRunscBackend implements ProtectedShellBackend {
 		const cleanup = () => release(state);
 		try {
 			const tools = this.resolveTools();
-			const args = prepare(policy, state, tools.runsc, tools.unshare);
+			const envKey = policy.launchEnvId ?? policy.envDigest;
+			const resolvedEnv = envKey
+				? resolveRegisteredLaunchEnvironment(envKey)
+				: { LANG: defaultUtf8Locale("linux") };
+			const envFile = `${state}/env`;
+			writeFileSync(
+				envFile,
+				formatPosixEnvScript(resolvedEnv, shellPathForLaunch(policy.binPaths)),
+				{ flag: "wx", mode: 0o600 },
+			);
+			let snapshotFile: string | undefined;
+			let invocationArgs = shellInvocationArgs(invocation);
+			if (
+				invocation.kind === "source" &&
+				policy.snapshotDigest &&
+				invocation.dialect !== "unsupported"
+			) {
+				const materialized = materializeSnapshotLaunch({
+					dialect: invocation.dialect,
+					directory: state,
+					snapshotScript: resolveRegisteredSnapshotScript(
+						policy.snapshotDigest,
+					),
+					userCommand: invocation.source,
+				});
+				snapshotFile = materialized.snapshotFile;
+				invocationArgs = [...materialized.args];
+			}
+			const args = prepare(policy, state, tools.runsc, tools.unshare, {
+				envFile,
+				snapshotFile,
+				lang: resolvedEnv.LANG ?? defaultUtf8Locale("linux"),
+			});
 			const child = spawn(
 				tools.setpriv,
-				[...args, invocation.executable, ...shellInvocationArgs(invocation)],
+				[
+					...args,
+					tools.sh,
+					"-c",
+					'set -e; . "$1"; shift; exec "$@"',
+					"_",
+					`${state}/.codelia-env`,
+					invocation.executable,
+					...invocationArgs,
+				],
 				{
 					cwd: policy.cwd,
 					env: { PATH: "/usr/bin:/bin" },

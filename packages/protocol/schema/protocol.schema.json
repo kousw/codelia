@@ -561,6 +561,39 @@
 			},
 			"capability": "supports_shell_tasks"
 		},
+		"shell.snapshot.status": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/ShellSnapshotStatusParams"
+			},
+			"result": {
+				"$ref": "#/$defs/ShellSnapshotStatusResult"
+			},
+			"capability": "supports_shell_snapshot"
+		},
+		"shell.snapshot.reload": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/ShellSnapshotReloadParams"
+			},
+			"result": {
+				"$ref": "#/$defs/ShellSnapshotReloadResult"
+			},
+			"capability": "supports_shell_snapshot"
+		},
+		"shell.snapshot.set_mode": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/ShellSnapshotSetModeParams"
+			},
+			"result": {
+				"$ref": "#/$defs/ShellSnapshotStatusResult"
+			},
+			"capability": "supports_shell_snapshot"
+		},
 		"task.spawn": {
 			"kind": "request",
 			"from": "ui",
@@ -5863,6 +5896,9 @@
 				"supports_shell_detach": {
 					"type": "boolean"
 				},
+				"supports_shell_snapshot": {
+					"type": "boolean"
+				},
 				"supports_tasks": {
 					"type": "boolean"
 				},
@@ -6305,6 +6341,145 @@
 				"stdout",
 				"stderr",
 				"combined"
+			]
+		},
+		"ShellSnapshotDialect": {
+			"type": "string",
+			"enum": [
+				"zsh",
+				"bash",
+				"posix"
+			]
+		},
+		"ShellSnapshotMode": {
+			"type": "string",
+			"enum": [
+				"user-snapshot",
+				"system-bash"
+			]
+		},
+		"ShellSnapshotReloadParams": {
+			"type": "object",
+			"properties": {},
+			"additionalProperties": false
+		},
+		"ShellSnapshotReloadResult": {
+			"type": "object",
+			"properties": {
+				"reloaded": {
+					"type": "boolean"
+				},
+				"status": {
+					"$ref": "#/$defs/ShellSnapshotStatusResult"
+				},
+				"diagnostics": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": [
+				"reloaded",
+				"status",
+				"diagnostics"
+			]
+		},
+		"ShellSnapshotSetModeParams": {
+			"type": "object",
+			"properties": {
+				"mode": {
+					"$ref": "#/$defs/ShellSnapshotMode"
+				}
+			},
+			"required": [
+				"mode"
+			],
+			"additionalProperties": false
+		},
+		"ShellSnapshotState": {
+			"type": "string",
+			"enum": [
+				"full-snapshot",
+				"env-only",
+				"launch-env"
+			]
+		},
+		"ShellSnapshotStatusParams": {
+			"type": "object",
+			"properties": {},
+			"additionalProperties": false
+		},
+		"ShellSnapshotStatusResult": {
+			"type": "object",
+			"properties": {
+				"epoch_id": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"mode": {
+					"$ref": "#/$defs/ShellSnapshotMode"
+				},
+				"state": {
+					"$ref": "#/$defs/ShellSnapshotState"
+				},
+				"dialect": {
+					"$ref": "#/$defs/ShellSnapshotDialect"
+				},
+				"executable": {
+					"type": "string"
+				},
+				"source_shell": {
+					"type": "string"
+				},
+				"probe_mode": {
+					"type": "string",
+					"enum": [
+						"confined",
+						"user",
+						"inherit",
+						"none"
+					]
+				},
+				"function_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"alias_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"dropped_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"created_at": {
+					"type": "string"
+				},
+				"diagnostics": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": [
+				"epoch_id",
+				"mode",
+				"state",
+				"dialect",
+				"executable",
+				"source_shell",
+				"probe_mode",
+				"function_count",
+				"alias_count",
+				"dropped_count",
+				"created_at",
+				"diagnostics"
 			]
 		},
 		"ShellTaskIdParams": {

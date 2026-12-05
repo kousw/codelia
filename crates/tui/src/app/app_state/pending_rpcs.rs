@@ -54,6 +54,9 @@ pub(crate) enum PendingRpc {
     ShellStart,
     ShellWait,
     ShellDetach,
+    ShellSnapshotStatus,
+    ShellSnapshotReload,
+    ShellSnapshotSetMode,
     TaskList,
     TaskStatus,
     TaskCancel,
@@ -96,6 +99,9 @@ impl PendingRpc {
             Self::ShellStart => Some(PendingRpcSlot::ShellStart),
             Self::ShellWait => Some(PendingRpcSlot::ShellWait),
             Self::ShellDetach => Some(PendingRpcSlot::ShellDetach),
+            Self::ShellSnapshotStatus | Self::ShellSnapshotReload | Self::ShellSnapshotSetMode => {
+                Some(PendingRpcSlot::ShellSnapshot)
+            }
             Self::TaskList => Some(PendingRpcSlot::TaskList),
             Self::TaskStatus => Some(PendingRpcSlot::TaskStatus),
             Self::TaskCancel => Some(PendingRpcSlot::TaskCancel),
@@ -137,6 +143,7 @@ pub(crate) enum PendingRpcSlot {
     ShellStart,
     ShellWait,
     ShellDetach,
+    ShellSnapshot,
     TaskList,
     TaskStatus,
     TaskCancel,
@@ -179,6 +186,7 @@ impl PendingRpcSlot {
             | Self::ShellStart
             | Self::ShellWait
             | Self::ShellDetach
+            | Self::ShellSnapshot
             | Self::TaskList
             | Self::TaskStatus
             | Self::TaskCancel
@@ -467,6 +475,7 @@ mod tests {
             (ShellStart, true),
             (ShellWait, true),
             (ShellDetach, true),
+            (ShellSnapshot, true),
             (TaskList, true),
             (TaskStatus, true),
             (TaskCancel, true),

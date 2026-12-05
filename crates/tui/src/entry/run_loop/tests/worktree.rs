@@ -210,7 +210,8 @@ fn local_runtime_write_error_exits_run_loop_even_while_child_is_alive() {
         command: "sh",
         args: &args,
     };
-    let launch = crate::app::runtime::launch::RuntimeLaunch::capture(Some(&config), None).unwrap();
+    let launch =
+        crate::app::runtime::launch::RuntimeLaunch::capture(Some(&config), None, None).unwrap();
     let mut runtime =
         crate::app::runtime::host::RuntimeHost::start(launch, std::sync::Arc::new(|| {})).unwrap();
     assert_eq!(
