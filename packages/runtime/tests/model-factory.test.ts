@@ -28,6 +28,8 @@ describe("runtime model factory", () => {
 	test.each([
 		["gemini-4-hydrogen", "xhigh", undefined],
 		["gemini-4-hydrogen", "max", "xhigh"],
+		["gemini-4-neon", "xhigh", undefined],
+		["gemini-4-neon", "max", "xhigh"],
 		["gemini-4-carbon", "xhigh", "high"],
 	] as const)(
 		"reports only actual Google reasoning fallback for %s/%s",
@@ -254,6 +256,20 @@ test.each([
 		undefined,
 		false,
 		{ generation_config: { max_output_tokens: 65_536 } },
+	],
+	[
+		"google",
+		"gemini-4-neon",
+		undefined,
+		false,
+		{ generation_config: { max_output_tokens: 65_536 } },
+	],
+	[
+		"google",
+		"gemini-4-neon",
+		"xhigh",
+		false,
+		{ generation_config: { thinking_level: "xhigh" } },
 	],
 ] as const)(
 	"sends the selected %s/%s contract through the runtime factory",
