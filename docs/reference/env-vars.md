@@ -55,10 +55,10 @@ breakdown.
 
 | Variable | Purpose |
 |---|---|
-| `CODELIA_TUI_CMD` | Override the TUI executable launched by the CLI |
-| `CODELIA_TUI_ARGS` | Extra args for the overridden TUI command |
-| `CODELIA_RUNTIME_CMD` | Override the runtime command used by the TUI/CLI launcher |
-| `CODELIA_RUNTIME_ARGS` | Override runtime arguments |
+| `CODELIA_TUI_CMD` | Override the TUI executable for npm and workspace launches |
+| `CODELIA_TUI_ARGS` | Extra TUI arguments for npm and workspace launches |
+| `CODELIA_RUNTIME_CMD` | Override the runtime command for npm and workspace launches |
+| `CODELIA_RUNTIME_ARGS` | Override runtime arguments for npm and workspace launches |
 | `CODELIA_PROMPT_PROGRESS_STDERR` | Emit prompt-mode progress summaries to stderr |
 | `CODELIA_OPENAI_OAUTH_PORT` | Override the local loopback callback port used by OpenAI OAuth |
 | `CODELIA_MCP_OAUTH_PORT` | Override the local loopback callback port used by MCP OAuth |

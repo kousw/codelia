@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
 import type {
 	InitializeResult,
 	RpcNotification,
 	RpcRequest,
 	RpcResponse,
 } from "@codelia/protocol";
+import { resolveInstallLayout, selfInvocationEnv } from "@codelia/storage";
 import { writeAtifFromSessionJsonl } from "./atif";
 import { resolveBundledRuntimeLaunch } from "./tui/launcher";
 
@@ -283,7 +285,12 @@ export const runPromptMode = async (
 	}
 
 	const child = spawn(runtimeCmd, runtimeArgs, {
-		env: process.env,
+		env:
+			resolveInstallLayout() === "standalone" ||
+			process.versions.bun ||
+			/^bun(?:\.exe)?$/i.test(path.basename(runtimeCmd))
+				? selfInvocationEnv(process.env)
+				: process.env,
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 

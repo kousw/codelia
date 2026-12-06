@@ -12,6 +12,7 @@ import type { DependencyKey, ToolContext } from "@codelia/core";
 import type { ApprovalMode, SandboxMode } from "@codelia/shared-types";
 import { gitMetadataPaths } from "../permissions/git-metadata";
 import { isHomeWriteReserved } from "../permissions/home-dot-paths";
+import { standaloneInstallPaths } from "../permissions/local-shell-installation";
 import {
 	hasReadOnlyAliases,
 	isProtectedAlias,
@@ -61,12 +62,14 @@ const identity = (info: BigIntStats): string =>
 const directoryIdentity = (stat: BigIntStats): string =>
 	`${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 
+const canonicalPath = realpathSync.native ?? realpathSync;
+
 const selectMissingFile = (entry: FileOperand): MissingFileSelection => {
 	let parent = path.dirname(entry.target);
 	for (;;) {
 		try {
 			const stat = lstatSync(parent, { bigint: true });
-			if (!stat.isDirectory() || realpathSync(parent) !== parent)
+			if (!stat.isDirectory() || canonicalPath(parent) !== parent)
 				throw new SecurityError("Expected a canonical parent directory");
 			return Object.freeze({
 				...entry,
@@ -121,7 +124,7 @@ const directoryBindingCurrent = (selection: MissingFileSelection): boolean => {
 		return (
 			stat.isDirectory() &&
 			directoryIdentity(stat) === selection.parentIdentity &&
-			realpathSync(selection.parent) === selection.parent
+			canonicalPath(selection.parent) === selection.parent
 		);
 	} catch {
 		return false;
@@ -191,7 +194,7 @@ export class SandboxContext {
 		const root = rootDir ? path.resolve(rootDir) : process.cwd();
 		if (options.sandboxMode !== "readonly" && !options.requireExistingRoot)
 			await fs.mkdir(root, { recursive: true });
-		const directory = options.protectResources ? await fs.realpath(root) : root;
+		const directory = options.protectResources ? canonicalPath(root) : root;
 		return new SandboxContext({
 			rootDir: directory,
 			workingDir: directory,
@@ -337,6 +340,9 @@ export class SandboxContext {
 				(access === "write" && this.isReadOnlyAlias(opened, selected.target))
 			)
 				throw new SecurityError("Opened file does not match approved target");
+			// Opening and stat'ing the handle can yield after the approved path check.
+			if (mode === "update" && this.hasResourceProtection)
+				this.assertWritableInstallationPath(selected.target);
 			return await callback(handle);
 		} finally {
 			await handle.close();
@@ -461,11 +467,21 @@ export class SandboxContext {
 		);
 		const projectConfig = workspaceConfigProtection(this.rootDir);
 		return [
+			...standaloneInstallPaths(),
 			...readOnlyPaths,
 			...(alias
 				? [...this.readOnlyAliasPaths, ...projectConfig.readOnlyAliasPaths]
 				: [...this.readOnlyPaths, ...projectConfig.readOnlyPaths]),
 		];
+	}
+
+	private assertWritableInstallationPath(target: string): void {
+		if (
+			standaloneInstallPaths().some((root) =>
+				resourceContainsPath(root, target),
+			)
+		)
+			throw new SecurityError("Path is read-only under the resource policy");
 	}
 
 	private isReadOnlyAlias(stat: BigIntStats, target: string): boolean {
@@ -505,7 +521,7 @@ export class SandboxContext {
 		let probe = resolved;
 		for (;;) {
 			try {
-				const actual = realpathSync(probe);
+				const actual = canonicalPath(probe);
 				const target = path.resolve(actual, path.relative(probe, resolved));
 				rejectProtected(target);
 				if (target !== resolved) rejectWrite(target);

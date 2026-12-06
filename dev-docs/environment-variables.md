@@ -32,11 +32,22 @@ Previously env-based handoffs now moved off the environment:
 
 | Name | Read by | Doc | Status |
 | --- | --- | --- | --- |
-| `CODELIA_RUNTIME_CMD` / `_ARGS` | launcher, prompt mode, TUI | Doc | Active developer/packaging override |
-| `CODELIA_TUI_CMD` / `_ARGS` | launcher | Doc | Active developer/packaging override |
+| `CODELIA_RUNTIME_CMD` / `_ARGS` | launcher, prompt mode, TUI | Doc | Developer override for npm and workspace launches. The standalone CLI pins its local runtime to the running executable. |
+| `CODELIA_TUI_CMD` / `_ARGS` | launcher | Doc | Developer override for npm and workspace launches |
+| `CODELIA_RELEASE_BUILD` | npm CLI and standalone builders | — | Set to `1` to omit the developer build ID. |
 
 Removed in favor of direct Git worktree management:
 - `CODELIA_LANE_LAUNCH_COMMAND` → **Removed** with the terminal multiplexer integration. Use `codelia -w` or `/worktree`.
+
+Standalone installation options are set by the caller and read by
+[`scripts/install.sh`](../scripts/install.sh). CLI options take precedence.
+
+| Name | Option | Default / purpose |
+| --- | --- | --- |
+| `CODELIA_INSTALL_VERSION` | `--version` | `latest`, or a specific `X.Y.Z` / `vX.Y.Z` release |
+| `CODELIA_INSTALL_DIR` | `--install-dir` | `${XDG_DATA_HOME:-$HOME/.local/share}/codelia` |
+| `CODELIA_BIN_DIR` | `--bin-dir` | `$HOME/.local/bin`, for the `codelia` command symlink |
+| `CODELIA_RELEASE_BASE_URL` | `--base-url` | Codelia GitHub Releases, or a directory/URL containing the archives and `SHA256SUMS` |
 
 ## 3. Bootstrap (needed before config can be read)
 
@@ -106,8 +117,10 @@ All test/CI hooks use the `CODELIA_TEST_` prefix and are kept out of the user re
 
 ## Not environment variables
 
-`CODELIA_CLIPBOARD_FILE_LIST` is an X11 atom name. `__CODELIA_CLI_VERSION__` is
-a build-time define. `CODELIA_AUTH_KEYCHAIN_SERVICE` /
+`CODELIA_CLIPBOARD_FILE_LIST` is an X11 atom name. `__CODELIA_CLI_VERSION__`,
+`__CODELIA_CLI_BUILD__`, `__CODELIA_INSTALL_LAYOUT__`,
+`__CODELIA_HELPER_SHA256__` and `__CODELIA_MXC_SHA256__` are build-time defines.
+`CODELIA_AUTH_KEYCHAIN_SERVICE` /
 `CODELIA_MCP_AUTH_KEYCHAIN_SERVICE` are exported Keychain service-name
 constants.
 

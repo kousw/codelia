@@ -7,6 +7,7 @@ import { ensureRuntimeShellSnapshot } from "../rpc/shell-snapshot";
 import { requestUiPick } from "../rpc/ui-requests";
 import type { RuntimeState } from "../runtime-state";
 import { createDirectoryMutationBroker } from "../sandbox/file-mutations";
+import { helperAdditionalWritePaths } from "../sandbox/helper-binary";
 import { runtimeSandboxModeSnapshot } from "../sandbox/mode";
 import { isWithin } from "../utils/paths";
 import { runWorktreeSetupCommand } from "../worktree/setup";
@@ -25,6 +26,7 @@ import { runtimeLocalAutoReview } from "./local-reviewer";
 import {
 	localShellInstallPaths,
 	protectsAdditionalWritePaths,
+	standaloneInstallPaths,
 } from "./local-shell-installation";
 import { shellPolicySnapshot, shellPolicyVersion } from "./policy-index";
 import { reviewDiagnosticText } from "./review-failure";
@@ -498,6 +500,8 @@ export const authorizeRuntimeShell =
 				: mode;
 		const backend = runtimeShellBackend(environment, sandboxMode);
 		if (!backend) throw new Error("sandbox_unavailable");
+		if (sandboxMode !== "full-access" && input.escalation !== "unsandboxed")
+			standaloneInstallPaths();
 		const currentPolicyVersion = () => shellPolicyVersion(state, root, scope);
 		const version = currentPolicyVersion();
 		const checkedContext = () => {
@@ -616,6 +620,7 @@ export const authorizeRuntimeShell =
 					? (protection, additional) =>
 							protectsAdditionalWritePaths(additional, [
 								...localShellInstallPaths(),
+								...helperAdditionalWritePaths(protection),
 								...(backend instanceof MacSeatbeltBackend ||
 								backend instanceof LinuxMxcBackend
 									? mxcAdditionalWriteLauncherPaths(protection)

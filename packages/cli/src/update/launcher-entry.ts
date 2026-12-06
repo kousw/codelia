@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fsSync from "node:fs";
 import path from "node:path";
+import { selfInvocationEnv } from "@codelia/storage";
 import { isValidVersion } from "./semver";
 
 export const UPDATE_REEXEC_ENV = "CODELIA_UPDATE_REEXEC";
@@ -30,7 +31,7 @@ export const reexecLauncher: Reexec = (options) =>
 	new Promise((resolve) => {
 		const child = spawn(process.execPath, [options.entry, ...options.args], {
 			stdio: "inherit",
-			env: options.env,
+			env: process.versions.bun ? selfInvocationEnv(options.env) : options.env,
 		});
 		child.on("error", () => resolve(null));
 		child.on("exit", (code, signal) => resolve(signal ? 1 : (code ?? 1)));

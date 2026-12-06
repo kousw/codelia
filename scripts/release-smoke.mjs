@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,7 +93,12 @@ const packPackage = (packageDir, env, packDestination) => {
 };
 
 const main = async () => {
-	const { key, packageDir: tuiPackageDir, includesMxc } = detectTarget();
+	const {
+		key,
+		packageDir: tuiPackageDir,
+		helperBinaryName,
+		includesMxc,
+	} = detectTarget();
 	const npmCache =
 		process.env.npm_config_cache?.trim() ||
 		process.env.NPM_CONFIG_CACHE?.trim() ||
@@ -137,6 +142,28 @@ const main = async () => {
 			cwd: projectDir,
 			env,
 		});
+
+		const { version } = JSON.parse(
+			readFileSync(path.join(rootDir, "packages/cli/package.json"), "utf8"),
+		);
+		const helper = path.join(
+			projectDir,
+			"node_modules",
+			"@codelia",
+			`tui-${key}`,
+			"bin",
+			helperBinaryName,
+		);
+		const helperVersion = run(helper, ["--version"], {
+			cwd: projectDir,
+			env,
+			capture: true,
+		}).stdout.trim();
+		if (helperVersion !== `codelia-helper ${version}`) {
+			throw new Error(
+				`Expected codelia-helper ${version}, got ${helperVersion}`,
+			);
+		}
 
 		const cliEntry = path.join(
 			projectDir,

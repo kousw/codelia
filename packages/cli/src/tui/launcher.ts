@@ -4,7 +4,13 @@ import { createRequire } from "node:module";
 import { constants } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { ensureStorageDirs, resolveStoragePaths } from "@codelia/storage";
+import {
+	ensureStorageDirs,
+	resolveInstallLayout,
+	resolveStandaloneInstallation,
+	resolveStoragePaths,
+	selfInvocationEnv,
+} from "@codelia/storage";
 import {
 	resolveCliPackageRoot,
 	resolveLoadedCliPackageRoot,
@@ -80,11 +86,11 @@ const resolveRuntimeRequireBase = (): string => {
 	return path.resolve(process.cwd(), "package.json");
 };
 
-const runtimeRequire = createRequire(resolveRuntimeRequireBase());
+const runtimeRequire = () => createRequire(resolveRuntimeRequireBase());
 
 const resolveBundledRuntimeEntry = (): string | null => {
 	try {
-		return runtimeRequire.resolve("@codelia/runtime");
+		return runtimeRequire().resolve("@codelia/runtime");
 	} catch {
 		return null;
 	}
@@ -94,7 +100,7 @@ const resolveInstalledPackageJson: PackageJsonResolver = (
 	packageName: string,
 ): string | null => {
 	try {
-		return runtimeRequire.resolve(`${packageName}/package.json`);
+		return runtimeRequire().resolve(`${packageName}/package.json`);
 	} catch {
 		return null;
 	}
@@ -161,17 +167,20 @@ type ResolveTuiCommandOptions = {
 export const resolveTuiCommand = (
 	options: ResolveTuiCommandOptions = {},
 ): string => {
+	const platform = options.platform ?? process.platform;
+	const tuiBinaryName = resolveTuiBinaryName(platform);
+	if (resolveInstallLayout() === "standalone") {
+		const { versionRoot } = resolveStandaloneInstallation();
+		return path.join(versionRoot, "libexec", tuiBinaryName);
+	}
 	const env = options.env ?? process.env;
 	if (env.CODELIA_TUI_CMD) {
 		return env.CODELIA_TUI_CMD;
 	}
-
-	const platform = options.platform ?? process.platform;
 	const arch = options.arch ?? process.arch;
 	const resolveOptionalBinary =
 		options.resolveOptionalTuiBinary ?? resolveOptionalTuiBinaryPath;
 	const isExecutableCandidate = options.isExecutableCandidate ?? isExecutable;
-	const tuiBinaryName = resolveTuiBinaryName(platform);
 	const cwd = options.cwd ?? process.cwd();
 	const cliPackageRoot =
 		options.cliPackageRoot === undefined
@@ -261,10 +270,16 @@ export type TuiRunOptions = {
 export const runTui = async (
 	args: string[],
 	update: LaunchUpdateSession = NOOP_LAUNCH_UPDATE_SESSION,
-	cliPackageRoot: string | null = resolveLoadedCliPackageRoot(),
+	cliPackageRoot?: string | null,
 	{ cwd, signal, startupNotices, remote }: TuiRunOptions = {},
 ): Promise<number> => {
-	const tuiCommand = resolveTuiCommand({ cliPackageRoot });
+	const standalone = resolveInstallLayout() === "standalone";
+	const tuiCommand = resolveTuiCommand({
+		cliPackageRoot:
+			cliPackageRoot === undefined && !standalone
+				? resolveLoadedCliPackageRoot()
+				: cliPackageRoot,
+	});
 	// Explicit relative command paths are relative to the caller's checkout.
 	const tuiCmd =
 		cwd && tuiCommand !== path.basename(tuiCommand)
@@ -272,7 +287,7 @@ export const runTui = async (
 			: tuiCommand;
 	const { wrapperArgs, tuiArgs } = splitTuiCommandArgs(
 		tuiCmd,
-		splitArgs(process.env.CODELIA_TUI_ARGS ?? ""),
+		standalone ? [] : splitArgs(process.env.CODELIA_TUI_ARGS ?? ""),
 	);
 	const context = buildTuiLaunchContext({
 		env: process.env,
@@ -286,7 +301,16 @@ export const runTui = async (
 				? "terminal"
 				: "headless",
 	});
-	const tuiEnv = { ...process.env };
+	const tuiEnv =
+		standalone || process.versions.bun
+			? selfInvocationEnv(process.env)
+			: { ...process.env };
+	if (standalone) {
+		delete tuiEnv.CODELIA_RUNTIME_CMD;
+		delete tuiEnv.CODELIA_RUNTIME_ARGS;
+		delete tuiEnv.CODELIA_TUI_CMD;
+		delete tuiEnv.CODELIA_TUI_ARGS;
+	}
 	// The re-exec marker is for this launcher only; nested launches make their own decision.
 	delete tuiEnv[UPDATE_REEXEC_ENV];
 	const abortSignal = (): "SIGINT" | "SIGTERM" | "SIGHUP" => {
@@ -352,14 +376,17 @@ export const runTui = async (
 			);
 		} else if (code === "ENOENT") {
 			console.error(
-				expectedPackage
-					? `TUI binary not found. Ensure \`${expectedPackage}\` is installed, or run \`bun run build\` (or \`bun run tui:build\`) and retry.`
-					: "TUI binary not found. Run `bun run build` (or `bun run tui:build`) and retry.",
+				standalone
+					? "TUI binary not found. Reinstall the standalone archive."
+					: expectedPackage
+						? `TUI binary not found. Ensure \`${expectedPackage}\` is installed, or run \`bun run build\` (or \`bun run tui:build\`) and retry.`
+						: "TUI binary not found. Run `bun run build` (or `bun run tui:build`) and retry.",
 			);
 		}
-		console.error(
-			"Set CODELIA_TUI_CMD/CODELIA_TUI_ARGS to use a custom TUI command.",
-		);
+		if (!standalone)
+			console.error(
+				"Set CODELIA_TUI_CMD/CODELIA_TUI_ARGS to use a custom TUI command.",
+			);
 		return 1;
 	} finally {
 		update.dispose();

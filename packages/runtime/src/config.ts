@@ -31,7 +31,7 @@ import {
 	updateModelConfig,
 	updateTuiConfig,
 } from "@codelia/config-loader";
-import { getDefaultSystemPromptPath } from "@codelia/core";
+import { getDefaultSystemPrompt } from "@codelia/core";
 import {
 	isModelReasoningLevel,
 	MODEL_REASONING_LEVELS,
@@ -815,19 +815,21 @@ function resolveModelLevelOption(
 }
 
 export const loadSystemPrompt = async (workingDir: string): Promise<string> => {
-	const promptPath = process.env.CODELIA_SYSTEM_PROMPT_PATH
-		? path.resolve(process.env.CODELIA_SYSTEM_PROMPT_PATH)
-		: getDefaultSystemPromptPath();
-	try {
-		const raw = await fs.readFile(promptPath, "utf8");
-		const trimmed = raw.trim();
-		if (!trimmed) {
+	const overridePath = process.env.CODELIA_SYSTEM_PROMPT_PATH;
+	let prompt: string;
+	if (overridePath) {
+		try {
+			prompt = (await fs.readFile(path.resolve(overridePath), "utf8")).trim();
+		} catch {
+			prompt = "";
+		}
+		if (!prompt) {
 			return `${DEFAULT_SYSTEM_PROMPT}\nWorking directory: ${workingDir}`;
 		}
-		return trimmed.includes("{{working_dir}}")
-			? trimmed.replaceAll("{{working_dir}}", workingDir)
-			: `${trimmed}\n\nWorking directory: ${workingDir}`;
-	} catch {
-		return `${DEFAULT_SYSTEM_PROMPT}\nWorking directory: ${workingDir}`;
+	} else {
+		prompt = getDefaultSystemPrompt().trim();
 	}
+	return prompt.includes("{{working_dir}}")
+		? prompt.replaceAll("{{working_dir}}", workingDir)
+		: `${prompt}\n\nWorking directory: ${workingDir}`;
 };

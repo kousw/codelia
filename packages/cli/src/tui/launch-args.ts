@@ -1,4 +1,9 @@
 import path from "node:path";
+import type { SelfInvocation } from "@codelia/shared-types";
+import {
+	resolveInstallLayout,
+	resolveStandaloneInstallation,
+} from "@codelia/storage";
 import { TUI_VALUE_FLAGS } from "../basic-options";
 import {
 	type LaunchUpdateSession,
@@ -74,17 +79,32 @@ export function splitTuiCommandArgs(
 }
 
 /**
- * Bundled runtime for this CLI. `CODELIA_RUNTIME_CMD` / `_ARGS` stay the
- * developer override, so the launcher resolves nothing when either is set.
+ * Standalone launches use the archive runtime. npm and workspace launches allow developer overrides.
  */
 export const resolveBundledRuntimeLaunch = (
 	env: NodeJS.ProcessEnv,
 	resolveRuntimeEntry: () => string | null,
 ): RuntimeLaunch | undefined => {
+	const invocation = resolveBundledRuntimeInvocation(env, resolveRuntimeEntry);
+	return invocation
+		? { command: invocation.executable, args: [...invocation.argsPrefix] }
+		: undefined;
+};
+
+const resolveBundledRuntimeInvocation = (
+	env: NodeJS.ProcessEnv,
+	resolveRuntimeEntry: () => string | null,
+): SelfInvocation | undefined => {
+	if (resolveInstallLayout() === "standalone") {
+		return {
+			executable: resolveStandaloneInstallation().executable,
+			argsPrefix: ["runtime", "stdio"],
+		};
+	}
 	if (env.CODELIA_RUNTIME_CMD || env.CODELIA_RUNTIME_ARGS) return undefined;
 	const runtimeEntry = resolveRuntimeEntry();
 	return runtimeEntry
-		? { command: process.execPath, args: [runtimeEntry] }
+		? { executable: process.execPath, argsPrefix: [runtimeEntry] }
 		: undefined;
 };
 
@@ -121,6 +141,7 @@ export const buildTuiLaunchContext = ({
 	envOrigin?: TuiLaunchEnvOrigin;
 	resolveRuntimeEntry: () => string | null;
 }): TuiLaunchContext => {
+	const standalone = resolveInstallLayout() === "standalone";
 	const runtime = remote
 		? undefined
 		: resolveBundledRuntimeLaunch(env, resolveRuntimeEntry);
@@ -133,9 +154,11 @@ export const buildTuiLaunchContext = ({
 		...(runtime ? { runtime } : {}),
 		...(remote ? { remote } : {}),
 		...(envOrigin ? { env_origin: envOrigin } : {}),
-		...(update.noticeFile ? { update_notice_file: update.noticeFile } : {}),
+		...(!standalone && update.noticeFile
+			? { update_notice_file: update.noticeFile }
+			: {}),
 		// Bind update controls to this launcher, not to PATH or the runtime.
-		...(launcherEntry
+		...(!standalone && launcherEntry
 			? {
 					update_control: {
 						node: process.execPath,
@@ -143,7 +166,7 @@ export const buildTuiLaunchContext = ({
 					},
 				}
 			: {}),
-		...(update.startupConfirmations?.length
+		...(!standalone && update.startupConfirmations?.length
 			? { startup_confirmations: update.startupConfirmations }
 			: {}),
 		...(notices ? { startup_notices: notices } : {}),

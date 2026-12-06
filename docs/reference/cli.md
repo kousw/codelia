@@ -214,6 +214,8 @@ codelia update
 
 Non-npm installations (such as Homebrew, Nix, pnpm, Bun, Yarn, Volta, mise, or source checkouts) print the appropriate manual update hint instead of modifying files automatically.
 
+For standalone archives, both forms show the installed version and instructions for installing a newer archive. Standalone launches skip npm registry checks and update settings.
+
 ## `session` commands
 
 Manage saved session lifecycle and run-log retention from the terminal:

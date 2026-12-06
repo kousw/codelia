@@ -1,0 +1,372 @@
+name: Release standalone
+run-name: ${{ (github.event_name == 'push' || !inputs.dry_run) && format('Release standalone {0}', inputs.release_tag || github.ref_name) || format('Standalone dry run {0}', inputs.release_ref || inputs.release_tag || github.ref_name) }}
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to build (vX.Y.Z, required unless release_ref is set)
+        required: false
+        type: string
+      release_ref:
+        description: Branch or full commit SHA to build in a dry run (defaults to release_tag)
+        required: false
+        type: string
+      dry_run:
+        description: Build and smoke-test without publishing a GitHub Release
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-standalone-${{ inputs.release_ref || inputs.release_tag || github.ref_name }}-${{ inputs.dry_run && 'dry-run' || 'publish' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Validate release source and versions
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.versions.outputs.tag }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+      sha: ${{ steps.versions.outputs.sha }}
+    steps:
+      - name: Resolve release inputs
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_REF: ${{ inputs.release_ref }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="$GITHUB_REF_NAME"
+            ref=""
+            dry_run=false
+          else
+            tag="$INPUT_TAG"
+            ref="$INPUT_REF"
+            dry_run="$INPUT_DRY_RUN"
+          fi
+          if ! [[ "$dry_run" =~ ^(true|false)$ ]]; then
+            echo "Expected a boolean dry_run." >&2
+            exit 1
+          fi
+          if [[ -n "$tag" || -z "$ref" ]] && ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected release_tag in vX.Y.Z format." >&2
+            exit 1
+          fi
+          if [[ -n "$ref" ]]; then
+            if [[ "$dry_run" != true ]]; then
+              echo "release_ref is available only when dry_run is true." >&2
+              exit 1
+            fi
+            if ! [[ "$ref" =~ ^[a-fA-F0-9]{40}$ ]]; then
+              ref="refs/heads/${ref#refs/heads/}"
+              git check-ref-format "$ref"
+            fi
+          else
+            ref="refs/tags/$tag"
+          fi
+          printf 'tag=%s\nref=%s\ndry_run=%s\n' "$tag" "$ref" "$dry_run" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify workspace package versions
+        id: versions
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            version="$(node -p "require('./packages/cli/package.json').version")"
+            RELEASE_TAG="v$version"
+            if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Expected an X.Y.Z version in packages/cli/package.json." >&2
+              exit 1
+            fi
+          fi
+          for manifest in packages/*/package.json packages/tui/*/package.json; do
+            version="$(node -p 'require(process.argv[1]).version' "./$manifest")"
+            if [[ "$version" != "${RELEASE_TAG#v}" ]]; then
+              echo "$manifest version $version does not match $RELEASE_TAG." >&2
+              exit 1
+            fi
+          done
+          printf 'tag=%s\nsha=%s\n' "$RELEASE_TAG" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and smoke-test (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-22.04
+          - target: linux-x64-baseline
+            runner: ubuntu-22.04
+          - target: darwin-arm64
+            runner: macos-latest
+    env:
+      TARGET: ${{ matrix.target }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/tui
+            crates/helper
+            crates/mxc-launcher
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Build release TUI, helper and MXC launcher
+        run: bun run tui:build
+      - name: Build standalone archive (Linux)
+        if: runner.os == 'Linux'
+        run: node scripts/build-standalone.mjs --target "$TARGET"
+      - name: Build standalone archive and optionally sign and notarize (macOS)
+        if: runner.os == 'macOS'
+        env:
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+          ALLOW_UNSIGNED_MACOS: ${{ vars.ALLOW_UNSIGNED_MACOS }}
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE_P12_BASE64" || -z "$APPLE_CERTIFICATE_PASSWORD" \
+                || -z "$APPLE_ID" || -z "$APPLE_TEAM_ID" || -z "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+            if [[ "$DRY_RUN" != true && "$ALLOW_UNSIGNED_MACOS" == true ]]; then
+              echo "::warning::Publishing without Developer ID signing or notarization because ALLOW_UNSIGNED_MACOS=true."
+            elif [[ "$DRY_RUN" == true && -z "$APPLE_CERTIFICATE_P12_BASE64$APPLE_CERTIFICATE_PASSWORD$APPLE_ID$APPLE_TEAM_ID$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+              echo "::notice::Apple signing secrets are absent. This dry run will skip Developer ID signing and notarization."
+            else
+              echo "::error::Developer ID signing requires the complete set of Apple certificate and notarization secrets."
+              exit 1
+            fi
+            unset APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD
+            node scripts/build-standalone.mjs --target "$TARGET"
+            exit 0
+          fi
+
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/codelia-signing.XXXXXX")"
+          export SIGNING_KEYCHAIN="$signing_dir/release.keychain-db"
+          cleanup() {
+            if ! security delete-keychain "$SIGNING_KEYCHAIN" >/dev/null 2>&1; then
+              echo "::warning::Could not delete the temporary signing keychain."
+            fi
+            rm -rf "$signing_dir"
+          }
+          trap cleanup EXIT
+          keychain_password="$(openssl rand -hex 24)"
+          if ! {
+            printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | /usr/bin/base64 -D > "$signing_dir/certificate.p12" &&
+            security create-keychain -p "$keychain_password" "$SIGNING_KEYCHAIN" &&
+            security set-keychain-settings -lut 3600 "$SIGNING_KEYCHAIN" &&
+            security unlock-keychain -p "$keychain_password" "$SIGNING_KEYCHAIN" &&
+            security import "$signing_dir/certificate.p12" -f pkcs12 -k "$SIGNING_KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign &&
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$SIGNING_KEYCHAIN" &&
+            xcrun notarytool store-credentials codelia-release --keychain "$SIGNING_KEYCHAIN" \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD"
+          } >/dev/null 2>&1; then
+            echo "::error::Unable to import the Apple certificate or register notarization credentials."
+            exit 1
+          fi
+          unset APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD keychain_password
+          rm "$signing_dir/certificate.p12"
+
+          SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$SIGNING_KEYCHAIN" |
+            awk '/"Developer ID Application:/ { print $2 }')"
+          if ! [[ "$SIGNING_IDENTITY" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::Expected exactly one valid Developer ID Application identity."
+            exit 1
+          fi
+          export SIGNING_IDENTITY
+          cat > "$signing_dir/jit.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0">
+          <dict><key>com.apple.security.cs.allow-jit</key><true/></dict>
+          </plist>
+          PLIST
+          cat > "$signing_dir/sign" <<'SIGN'
+          #!/bin/bash
+          set -euo pipefail
+          args=(--force --options runtime --timestamp --keychain "$SIGNING_KEYCHAIN" --sign "$SIGNING_IDENTITY")
+          if [[ "$2" == codelia ]]; then
+            args+=(--entitlements "$(dirname "$0")/jit.plist")
+          fi
+          /usr/bin/codesign "${args[@]}" "$1"
+          /usr/bin/codesign --verify --strict "$1"
+          SIGN
+          chmod 0700 "$signing_dir/sign"
+          # The hook signs the companions before digest embedding and signs the final CLI afterward.
+          node scripts/build-standalone.mjs --target "$TARGET" --sign-cmd "$signing_dir/sign"
+
+          # notarytool accepts ZIP, so submit an envelope containing the same signed bytes as the tarball.
+          mkdir "$signing_dir/distribution"
+          tar -xzf "dist/standalone/codelia-$RELEASE_TAG-$TARGET.tar.gz" -C "$signing_dir/distribution"
+          ditto -c -k --keepParent "$signing_dir/distribution" "$signing_dir/notarize.zip"
+          if ! xcrun notarytool submit "$signing_dir/notarize.zip" --keychain "$SIGNING_KEYCHAIN" \
+            --keychain-profile codelia-release --wait --timeout 30m --output-format json > "$signing_dir/notary.json" 2>/dev/null; then
+            echo "::error::Apple notarization submission failed or timed out."
+            exit 1
+          fi
+          jq -e '.status == "Accepted"' "$signing_dir/notary.json" >/dev/null || {
+            jq -r '"Apple notarization status: \(.status), submission: \(.id)"' "$signing_dir/notary.json" >&2
+            exit 1
+          }
+      - name: Check Linux GLIBC compatibility
+        if: runner.os == 'Linux'
+        run: |
+          # Ubuntu 22.04 provides glibc 2.35. Check all ELF requirements, including Bun's.
+          export LC_ALL=C
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          tar -xzf "dist/standalone/codelia-$RELEASE_TAG-$TARGET.tar.gz" -C "$stage"
+          version_dir="$stage/versions/${RELEASE_TAG#v}"
+          for binary in "$version_dir/bin/codelia" "$version_dir/libexec"/codelia-*; do
+            max_glibc="$(readelf --wide --version-info "$binary" |
+              sed -nE 's/.*Name: (GLIBC_[^[:space:]]+).*/\1/p' |
+              sort -V | tail -n1)"
+            if ! [[ "$max_glibc" =~ ^GLIBC_[0-9]+(\.[0-9]+)+$ ]] ||
+               [[ "$(printf '%s\n' "$max_glibc" GLIBC_2.35 | sort -V | tail -n1)" != GLIBC_2.35 ]]; then
+              echo "Unexpected glibc requirement for $(basename "$binary"): ${max_glibc:-none detected}" >&2
+              exit 1
+            fi
+            echo "$(basename "$binary") requires $max_glibc (maximum GLIBC_2.35)."
+          done
+      - name: Enable rootless Bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Smoke-test the release archive on the host
+        run: |
+          node scripts/smoke-standalone.mjs \
+            --archive "dist/standalone/codelia-$RELEASE_TAG-$TARGET.tar.gz" --require-mxc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-${{ matrix.target }}
+          path: |
+            dist/standalone/codelia-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz
+            dist/standalone/codelia-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release assets
+    runs-on: ubuntu-latest
+    needs: [prepare, build]
+    if: needs.prepare.outputs.dry_run != 'true'
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: standalone-*
+          path: release-assets
+          merge-multiple: true
+      - name: Assemble and verify assets
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$RELEASE_SHA" ]]; then
+            echo "Release tag $RELEASE_TAG changed after the archives were built." >&2
+            exit 1
+          fi
+          sh -n scripts/install.sh
+          cd release-assets
+          for target in darwin-arm64 linux-x64 linux-x64-baseline; do
+            archive="codelia-$RELEASE_TAG-$target.tar.gz"
+            line="$(cat "$archive.sha256")"
+            if ! [[ "$line" =~ ^[a-f0-9]{64}"  $archive"$ ]]; then
+              echo "Malformed checksum for $archive" >&2
+              exit 1
+            fi
+            printf '%s\n' "$line"
+          done | LC_ALL=C sort -k2,2 > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - name: Upload verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(
+            "release-assets/codelia-$RELEASE_TAG-darwin-arm64.tar.gz"
+            "release-assets/codelia-$RELEASE_TAG-linux-x64.tar.gz"
+            "release-assets/codelia-$RELEASE_TAG-linux-x64-baseline.tar.gz"
+            scripts/install.sh
+            release-assets/SHA256SUMS
+          )
+          endpoint="repos/$GITHUB_REPOSITORY/releases"
+          # The releases list includes drafts when accessed with the publishing token.
+          release="$(gh api --paginate --slurp "$endpoint" |
+            jq -c --arg tag "$RELEASE_TAG" '
+              [.[][] | select(.tag_name == $tag)]
+              | if length > 1 then error("multiple releases for " + $tag) else .[0] // empty end
+            ')"
+          if [[ -z "$release" ]]; then
+            release="$(gh api --method POST "$endpoint" -f tag_name="$RELEASE_TAG" \
+              -f target_commitish="$RELEASE_SHA" -F draft=true -F generate_release_notes=true)"
+          fi
+          release_id="$(jq -er '.id | numbers' <<< "$release")"
+          draft="$(jq -r '.draft' <<< "$release")"
+          upload_url="$(jq -er '.upload_url | split("{")[0]' <<< "$release")"
+          missing=()
+          starters=()
+          for asset in "${assets[@]}"; do
+            name="$(basename "$asset")"
+            existing="$(jq -c --arg name "$name" '.assets[] | select(.name == $name)' <<< "$release")"
+            if [[ -z "$existing" ]]; then
+              missing+=("$asset")
+            elif [[ "$draft" == true && "$(jq -r '.state' <<< "$existing")" == starter ]]; then
+              # GitHub may leave an empty placeholder after an upload returns 502.
+              starters+=("$(jq -er '.id | numbers' <<< "$existing")")
+              missing+=("$asset")
+            elif [[ "$(jq -r '.digest' <<< "$existing")" != "sha256:$(sha256sum "$asset" | cut -d ' ' -f1)" ]]; then
+              echo "Release asset $name already exists with a different or unknown digest." >&2
+              exit 1
+            fi
+          done
+          for starter in "${starters[@]}"; do
+            gh api --method DELETE "$endpoint/assets/$starter" --silent
+          done
+          for asset in "${missing[@]}"; do
+            name="$(basename "$asset")"
+            gh api --method POST "$upload_url" --silent \
+              -H 'Content-Type: application/octet-stream' --input "$asset" -f name="$name"
+          done
+          if [[ "$draft" == true ]]; then
+            gh api --method PATCH "$endpoint/$release_id" -F draft=false --silent
+          fi

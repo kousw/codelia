@@ -218,16 +218,35 @@ fn pin_arguments(args: &[String], cwd: &Path) -> Result<Vec<OsString>, &'static 
                 );
             }
             _ => {
-                pinned.push(pin_path_arg(arg, cwd)?);
-                pinned.extend(args.map(OsString::from));
-                return Ok(pinned);
+                return pin_runtime_entry(pinned, arg, args.as_slice(), cwd);
             }
         }
     }
     if let Some(entry) = args.next() {
-        pinned.push(pin_path_arg(entry, cwd)?);
-        pinned.extend(args.map(OsString::from));
+        return pin_runtime_entry(pinned, entry, args.as_slice(), cwd);
     }
+    Ok(pinned)
+}
+
+fn pin_runtime_entry(
+    mut pinned: Vec<OsString>,
+    entry: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<Vec<OsString>, &'static str> {
+    if entry == "runtime" && args.first().is_some_and(|arg| arg == "stdio") {
+        if args
+            .iter()
+            .skip(1)
+            .any(|arg| arg == "--cwd" || arg.starts_with("--cwd="))
+        {
+            return Err("The --cwd runtime flag fixes the working directory.");
+        }
+        pinned.push(entry.into());
+    } else {
+        pinned.push(pin_path_arg(entry, cwd)?);
+    }
+    pinned.extend(args.iter().map(OsString::from));
     Ok(pinned)
 }
 

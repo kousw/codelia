@@ -1,4 +1,4 @@
-import { resolveStoragePaths } from "@codelia/storage";
+import { resolveInstallLayout, resolveStoragePaths } from "@codelia/storage";
 import type { StartupConfirmationId } from "../tui/startup-confirmations";
 import { applyUpdate, type CommandRunner } from "./apply";
 import {
@@ -78,6 +78,9 @@ const tryResolveRegistryId = (env: NodeJS.ProcessEnv): string | null => {
 export const prepareTuiLaunch = async (
 	options: PrepareTuiLaunchOptions,
 ): Promise<PrepareTuiLaunchResult> => {
+	if (resolveInstallLayout() === "standalone") {
+		return { kind: "launch", session: NOOP_LAUNCH_UPDATE_SESSION };
+	}
 	const env = options.env ?? process.env;
 	const interactive =
 		options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);

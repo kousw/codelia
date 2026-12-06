@@ -6,9 +6,11 @@ import path from "node:path";
 
 const ROOT_DIR = process.cwd();
 const PACKAGES_DIR = path.join(ROOT_DIR, "packages");
-const TUI_CARGO_MANIFEST = "crates/tui/Cargo.toml";
-const TUI_CARGO_LOCK = "crates/tui/Cargo.lock";
-const TUI_PACKAGE_NAME = "codelia-tui";
+const RUST_CRATES = ["tui", "helper"];
+const RUST_RELEASE_FILES = RUST_CRATES.flatMap((crate) => [
+	`crates/${crate}/Cargo.toml`,
+	`crates/${crate}/Cargo.lock`,
+]);
 
 const [, , versionArg, ...restArgs] = process.argv;
 const noPush = restArgs.includes("--no-push");
@@ -65,17 +67,18 @@ const ensureCleanWorkingTree = () => {
 	);
 };
 
-const syncTuiCargoLockVersion = (nextVersion) => {
-	const lockPath = path.join(ROOT_DIR, TUI_CARGO_LOCK);
+const syncCargoLockVersion = (crate, nextVersion) => {
+	const lockPath = path.join(ROOT_DIR, "crates", crate, "Cargo.lock");
+	const packageName = `codelia-${crate}`;
 	const lockText = readFileSync(lockPath, "utf8");
 	const sectionPattern = new RegExp(
-		`(\\[\\[package\\]\\][\\r\\n]+name = "${TUI_PACKAGE_NAME}"[\\r\\n]+version = ")([^"]+)(")`,
+		`(\\[\\[package\\]\\][\\r\\n]+name = "${packageName}"[\\r\\n]+version = ")([^"]+)(")`,
 		"m",
 	);
 	const match = lockText.match(sectionPattern);
 	if (!match) {
 		throw new Error(
-			`Failed to locate ${TUI_PACKAGE_NAME} package entry in ${TUI_CARGO_LOCK}.`,
+			`Failed to locate ${packageName} package entry in ${lockPath}.`,
 		);
 	}
 	const currentVersion = match[2];
@@ -99,24 +102,23 @@ const main = () => {
 	run("node", ["scripts/bump-workspace-version.mjs", versionArg]);
 	run("bun", ["run", "check:versions"]);
 	const nextVersion = getWorkspaceVersion();
-	syncTuiCargoLockVersion(nextVersion);
+	for (const crate of RUST_CRATES) {
+		syncCargoLockVersion(crate, nextVersion);
+	}
 
 	const changedFilesOutput = runCapture("git", [
 		"diff",
 		"--name-only",
 		"--",
 		"packages",
-		TUI_CARGO_MANIFEST,
-		TUI_CARGO_LOCK,
+		...RUST_RELEASE_FILES,
 	]);
 	const changedReleaseFiles = changedFilesOutput
 		.split("\n")
 		.map((line) => line.trim())
 		.filter(
 			(line) =>
-				line.endsWith("/package.json") ||
-				line === TUI_CARGO_MANIFEST ||
-				line === TUI_CARGO_LOCK,
+				line.endsWith("/package.json") || RUST_RELEASE_FILES.includes(line),
 		);
 
 	if (changedReleaseFiles.length === 0) {

@@ -368,6 +368,130 @@ describe("session-owned subagents", () => {
 });
 
 describe("local child process ownership", () => {
+	test.skipIf(!["darwin", "linux"].includes(process.platform))(
+		"subagent startup filters Bun variables for standalone and Bun while Node inherits them",
+		async () => {
+			const f = await setup();
+			const executable = path.join(f.root, "bin", "codelia");
+			const libexec = path.join(f.root, "libexec");
+			const alias = path.join(f.root, "codelia-link");
+			const entry = path.join(import.meta.dir, "fixtures/subagent-child.mjs");
+			const originalExecutable = process.execPath;
+			const constants = globalThis as typeof globalThis & {
+				__CODELIA_INSTALL_LAYOUT__?: string;
+			};
+			const originalLayout = constants.__CODELIA_INSTALL_LAYOUT__;
+			const bunEnv = {
+				BUN_OPTIONS: "--fixture",
+				BUN_BE_BUN: "1",
+				BUN_CONFIG_VERBOSE_FETCH: "1",
+				BUN_RUNTIME_TRANSPILER_CACHE_PATH: "/fixture",
+				BUN_FUTURE_OPTION: "",
+			};
+			const keys = Object.keys(bunEnv);
+			const originalEnv = [...keys, "FIXTURE_CHILD_ENTRY"].map(
+				(name) => [name, process.env[name]] as const,
+			);
+			const rejectBunEnv = `[ -z "${keys.map((key) => `\${${key}+x}`).join("")}" ] || exit 22`;
+			try {
+				await fs.mkdir(path.dirname(executable));
+				await fs.writeFile(
+					executable,
+					`#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = "__internal" ] && [ "$2" = "subagent-child" ] || exit 21
+${rejectBunEnv}
+exec node "$FIXTURE_CHILD_ENTRY"
+`,
+					{ mode: 0o700 },
+				);
+				await fs.symlink(executable, alias);
+				process.execPath = alias;
+				constants.__CODELIA_INSTALL_LAYOUT__ = "standalone";
+				const standalone = createProcessSubagentFactory({
+					entry: path.join(f.root, "absent.js"),
+				});
+				expect(standalone.isAvailable()).toBe(false);
+				await fs.mkdir(libexec);
+				const explicit = createProcessSubagentFactory({
+					selfInvocation: {
+						executable,
+						argsPrefix: ["__internal", "subagent-child"],
+					},
+				});
+				Object.assign(process.env, bunEnv, { FIXTURE_CHILD_ENTRY: entry });
+				const control = {
+					persistExecutor: async () => {},
+					running: async () => {},
+				};
+				const bun = path.join(f.root, "bin", "bun");
+				await fs.writeFile(
+					bun,
+					`#!/bin/sh\n${rejectBunEnv}\nexec node "$@"\n`,
+					{
+						mode: 0o700,
+					},
+				);
+				const nodeEntry = path.join(f.root, "verify-node-env.mjs");
+				const nodeEnv = path.join(f.root, "node-env.json");
+				await fs.writeFile(
+					nodeEntry,
+					`
+import { writeFileSync } from "node:fs";
+const keys = ${JSON.stringify(keys)};
+writeFileSync(${JSON.stringify(nodeEnv)}, JSON.stringify(
+	Object.fromEntries(keys.map((key) => [key, process.env[key]])),
+));
+${await fs.readFile(entry, "utf8")}
+`,
+				);
+				constants.__CODELIA_INSTALL_LAYOUT__ = "npm";
+				const workspaceBun = createProcessSubagentFactory({
+					executable: bun,
+					entry,
+				});
+				const npmNode = createProcessSubagentFactory({
+					executable: "node",
+					entry: nodeEntry,
+				});
+				for (const [name, factory] of [
+					["standalone", standalone],
+					["explicit self-invocation", explicit],
+					["workspace Bun", workspaceBun],
+					["npm Node", npmNode],
+				] as const) {
+					expect(factory.isAvailable()).toBe(true);
+					const handle = factory.prepare(manifest(f.root));
+					await handle.start(control);
+					expect(await handle.wait, name).toMatchObject({
+						state: "completed",
+						result: { summary: "fixture result" },
+					});
+				}
+				expect(JSON.parse(await fs.readFile(nodeEnv, "utf8"))).toEqual(bunEnv);
+				const prepared = standalone.prepare(manifest(f.root));
+				await fs.rmdir(libexec);
+				expect(standalone.isAvailable()).toBe(false);
+				await prepared.start(control);
+				expect(await prepared.wait).toMatchObject({
+					state: "failed",
+					result: { termination_reason: "startup_error" },
+				});
+				for (const [name, value] of Object.entries(bunEnv)) {
+					expect(process.env[name]).toBe(value);
+				}
+			} finally {
+				for (const [name, value] of originalEnv) {
+					if (value === undefined) delete process.env[name];
+					else process.env[name] = value;
+				}
+				process.execPath = originalExecutable;
+				constants.__CODELIA_INSTALL_LAYOUT__ = originalLayout;
+				await f.cleanup();
+			}
+		},
+		15_000,
+	);
+
 	for (const [prompt, expected] of [
 		["complete", "normal"],
 		["hang", "timeout"],

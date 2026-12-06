@@ -10,7 +10,10 @@ import type {
 	ImageArtifactMetadata,
 	ImageArtifactRef,
 } from "@codelia/shared-types";
-import type { ImageArtifactStore } from "@codelia/storage";
+import {
+	type ImageArtifactStore,
+	ImageModelViewUnavailableError,
+} from "@codelia/storage";
 import { z } from "zod";
 import { prepareImageGeneration } from "./adapter";
 import { type ImageFetch, ImageGenerationError } from "./http";
@@ -23,6 +26,22 @@ import {
 	resolveImageSources,
 } from "./references";
 import type { ImageRoute } from "./route";
+
+const originalReference = ({
+	artifact_id,
+	sha256,
+	media_type,
+	byte_size,
+	width,
+	height,
+}: ImageArtifactMetadata): ImageArtifactRef => ({
+	artifact_id,
+	sha256,
+	media_type,
+	byte_size,
+	width,
+	height,
+});
 
 const imageParts = (
 	m: ImageArtifactMetadata,
@@ -70,11 +89,24 @@ export function createImageTools(input: {
 						"Use original pixels for this inspection instead of the generated-image JPEG view.",
 					),
 			}),
-			execute: async ({ artifact_id, original }) =>
-				imageParts(
-					(await input.store.read(artifact_id)).metadata,
-					await input.store.modelReference(artifact_id, original),
-				),
+			execute: async ({ artifact_id, original }) => {
+				const { metadata } = await input.store.read(artifact_id);
+				try {
+					return imageParts(
+						metadata,
+						await input.store.modelReference(artifact_id, original),
+					);
+				} catch (error) {
+					if (!(error instanceof ImageModelViewUnavailableError)) throw error;
+					return [
+						...imageParts(metadata, originalReference(metadata)),
+						{
+							type: "text",
+							text: "Warning: The JPEG model view helper is unavailable. This inspection uses the original pixels. Use image_inspect with original=true to request the original directly.",
+						},
+					];
+				}
+			},
 		}),
 	];
 	const exportImage = input.exportImage;
@@ -245,24 +277,7 @@ export function createImageTools(input: {
 								),
 							);
 						} catch {
-							const {
-								artifact_id,
-								sha256,
-								media_type,
-								byte_size,
-								width,
-								height,
-							} = metadata;
-							parts.push(
-								...imageParts(metadata, {
-									artifact_id,
-									sha256,
-									media_type,
-									byte_size,
-									width,
-									height,
-								}),
-							);
+							parts.push(...imageParts(metadata, originalReference(metadata)));
 							parts.push({
 								type: "text",
 								text: "JPEG model view could not be prepared. Generation succeeded and the original is saved; this new reference uses original pixels. Do not regenerate.",

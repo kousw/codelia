@@ -22,6 +22,9 @@ test("runtime stdio dispatches independently of TUI flags and parses workspace o
 	expect(parseRuntimeStdioArgs(["--startup-from-stdin"]).startupFromStdin).toBe(
 		true,
 	);
+	expect(
+		parseRuntimeStdioArgs(["--internal-env-origin", "headless"]).options,
+	).toEqual({ shellSnapshotEnvOrigin: "headless" });
 });
 
 test.each([
@@ -29,6 +32,16 @@ test.each([
 	{ args: ["--sandbox-mode", "unknown"] },
 	{ args: ["--startup-from-stdin", "--cwd", "/tmp"] },
 	{ args: ["--cwd=one", "--cwd=two"] },
+	{ args: ["--internal-env-origin"] },
+	{ args: ["--internal-env-origin=unknown"] },
+	{
+		args: [
+			"--internal-env-origin=terminal",
+			"--internal-env-origin",
+			"headless",
+		],
+	},
+	{ args: ["--startup-from-stdin", "--internal-env-origin=headless"] },
 	{ args: ["--unknown"] },
 ])("runtime stdio rejects invalid or ambiguous flags %#", ({ args }) => {
 	expect(() => parseRuntimeStdioArgs(args)).toThrow();
@@ -66,6 +79,54 @@ const spawnRuntimeStdio = (
 			killSignal: "SIGKILL",
 		},
 	);
+
+test("runtime stdio initializes with the flags forwarded by the TUI", async () => {
+	const temp = await mkdtemp(path.join(tmpdir(), "codelia-runtime-tui-flags-"));
+	try {
+		const flags = [
+			"--sandbox-mode",
+			"workspace-write",
+			"--internal-env-origin=terminal",
+		];
+		expect(parseRuntimeStdioArgs(flags).options).toEqual({
+			sandboxMode: "workspace-write",
+			shellSnapshotEnvOrigin: "terminal",
+		});
+		const child = spawnRuntimeStdio(temp, flags);
+		child.stdin.write(
+			'{"jsonrpc":"2.0","id":"init","method":"initialize","params":{}}\n',
+		);
+		child.stdin.end();
+		const [exit, stdout, stderr] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		]);
+		expect(exit, stderr).toBe(0);
+		expect(
+			stdout
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line)),
+		).toContainEqual(
+			expect.objectContaining({
+				jsonrpc: "2.0",
+				id: "init",
+				result: expect.objectContaining({
+					sandbox_mode: expect.objectContaining({
+						value: "workspace-write",
+						source: "cli",
+					}),
+					server_capabilities: expect.objectContaining({
+						supports_shell_snapshot: expect.any(Boolean),
+					}),
+				}),
+			}),
+		);
+	} finally {
+		await rm(temp, { recursive: true, force: true });
+	}
+}, 8_000);
 
 test.each(["--cwd", "--startup-from-stdin"])(
 	"%s sets the workspace for relative runtime paths and reports CLI sandbox provenance",

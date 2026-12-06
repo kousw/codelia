@@ -354,3 +354,55 @@ fn env_origin_flag_is_forwarded_to_initial_and_respawn_runtime_commands() {
         ]
     );
 }
+
+#[test]
+fn standalone_subcommands_are_preserved_during_worktree_respawn() {
+    let Fixture(ref cwd) = Fixture::new();
+    let executable = cwd.join("bin/codelia");
+    fs::copy(cwd.join("bin/bun"), &executable).unwrap();
+    let args = ["runtime", "stdio"].map(str::to_owned);
+    let bundled = RuntimeLaunchConfig {
+        command: executable.to_str().unwrap(),
+        args: &args,
+    };
+    let mut launch =
+        RuntimeLaunch::resolve(Some(&bundled), cwd.clone(), None, None, false, None, None);
+    launch.append_runtime_flags(
+        Some(("--sandbox-mode", "workspace-write")),
+        Some("terminal"),
+    );
+    let checkout = cwd.join("checkout");
+    let assert_respawn = || {
+        let command = launch.respawn_command(&checkout).unwrap();
+        assert_eq!(command.get_program(), executable);
+        assert_eq!(command.get_current_dir(), Some(checkout.as_path()));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "runtime",
+                "stdio",
+                "--sandbox-mode",
+                "workspace-write",
+                "--internal-env-origin=terminal",
+            ]
+        );
+    };
+    assert_respawn();
+    fs::write(cwd.join("runtime"), "").unwrap();
+    assert_respawn();
+
+    for flags in [vec!["--cwd", "/workspace"], vec!["--cwd=/workspace"]] {
+        let mut args = args.to_vec();
+        args.extend(flags.into_iter().map(str::to_owned));
+        let bundled = RuntimeLaunchConfig {
+            args: &args,
+            ..bundled
+        };
+        let launch =
+            RuntimeLaunch::resolve(Some(&bundled), cwd.clone(), None, None, false, None, None);
+        assert!(launch
+            .respawn_command(&checkout)
+            .unwrap_err()
+            .contains("--cwd"));
+    }
+}

@@ -12,5 +12,6 @@ export function createLocalImageStore(
 	return new ImageArtifactStore(
 		path.join(resolveStoragePaths().sessionsDir, "image-artifacts", scope),
 		getSessionId,
+		{ writableRoots: [path.resolve(workspaceRoot)] },
 	);
 }

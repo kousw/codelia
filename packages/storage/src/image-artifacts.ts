@@ -8,6 +8,7 @@ import type {
 	ImageArtifactRef,
 	ImageMediaType,
 } from "@codelia/shared-types";
+import { resolveTrustedHelperBinary } from "./helper-binary";
 import {
 	imageOriginalFilename,
 	validateImageAttachment,
@@ -31,6 +32,7 @@ export class ImageArtifactStore {
 	constructor(
 		readonly root: string,
 		private readonly getSessionId?: () => string | null,
+		private readonly options: { writableRoots?: readonly string[] } = {},
 	) {}
 	async save(
 		bytes: Buffer,
@@ -224,6 +226,10 @@ export class ImageArtifactStore {
 			path.join(this.root, artifactId),
 			metadata,
 			bytes,
+			() =>
+				resolveTrustedHelperBinary({
+					writableDirs: this.options.writableRoots,
+				}),
 		);
 		return model_view ? { ...ref, model_view } : ref;
 	}

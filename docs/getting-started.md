@@ -28,6 +28,26 @@ bun install
 bun run tui
 ```
 
+### Standalone install
+
+Starting with the first standalone-enabled release tag, [GitHub Releases](https://github.com/kousw/codelia/releases)
+will provide `install.sh` and archives for `linux-x64` (AVX2),
+`linux-x64-baseline` (without AVX2), and `darwin-arm64`. Standalone Codelia
+runs without Node.js or Bun. On Linux, use glibc 2.35 or newer, as provided by
+Ubuntu 22.04 and newer releases. On macOS, install via `curl` and `install.sh`
+while Apple Developer ID signing and notarization are not yet enabled.
+
+```sh
+curl -fsSL -o install.sh https://github.com/kousw/codelia/releases/latest/download/install.sh &&
+  sh ./install.sh
+```
+
+The installer selects the archive for your machine, verifies its SHA-256
+and runs the staged CLI before linking `codelia` into `~/.local/bin`.
+Add that directory to your `PATH` if
+needed. To update, download and run the installer again. Standalone updates
+are manual in the first release.
+
 ## 2. Set up provider auth
 
 The easiest way to sign in is directly from the TUI: launch `codelia` and follow the interactive provider and authentication prompts on your first run (or switch later with `/model`).

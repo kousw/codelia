@@ -30,15 +30,14 @@ jobs:
 
       - name: Resolve release version
         id: meta
+        env:
+          ACTUAL_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           version="$(node -p "require('./packages/cli/package.json').version")"
           release_tag="v${version}"
           expected_message="chore(release): bump workspace to ${release_tag}"
-          actual_message="${{ github.event.head_commit.message }}"
-          if [ "${actual_message}" != "${expected_message}" ]; then
-            echo "Release bump commit message/version mismatch" >&2
-            echo "expected: ${expected_message}" >&2
-            echo "actual:   ${actual_message}" >&2
+          if [ "$ACTUAL_MESSAGE" != "${expected_message}" ]; then
+            echo "Release bump commit message/version mismatch (expected: ${expected_message})" >&2
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
@@ -65,6 +64,10 @@ jobs:
         run: bun run check:deps
       - name: Workspace version sync check
         run: bun run check:versions
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/helper
       - name: Test
         run: bun run test:js
 
@@ -74,10 +77,17 @@ jobs:
     needs: prepare
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/tui
+          workspaces: |
+            crates/tui
+            crates/helper
+      - name: Test helper crate
+        run: cargo test --locked --manifest-path crates/helper/Cargo.toml
       - name: Build
         run: cargo build --locked --manifest-path crates/tui/Cargo.toml
       - name: Test
@@ -121,27 +131,57 @@ jobs:
 
       - name: Create and push release tag when missing
         id: tag
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
         run: |
-          release_tag="${{ needs.prepare.outputs.release_tag }}"
-          if git ls-remote --tags origin "refs/tags/${release_tag}" | grep -q .; then
-            echo "created=false" >> "$GITHUB_OUTPUT"
-            echo "- ${release_tag}: already exists on origin, skip" >> "$GITHUB_STEP_SUMMARY"
+          tag_ref="refs/tags/$RELEASE_TAG"
+          release_sha="$(git rev-parse HEAD)"
+          refs="$(git ls-remote --tags origin "$tag_ref" "$tag_ref^{}")"
+          if [[ -n "$refs" ]]; then
+            tagged_sha="$(awk -v ref="$tag_ref" '
+              $2 == ref { object = $1 }
+              $2 == ref "^{}" { peeled = $1 }
+              END { print peeled ? peeled : object }
+            ' <<< "$refs")"
+            if [[ "$tagged_sha" != "$release_sha" ]]; then
+              echo "::error::Tag $RELEASE_TAG points to $tagged_sha, expected $release_sha."
+              exit 1
+            fi
+            echo "- Verified existing tag $RELEASE_TAG at $release_sha" >> "$GITHUB_STEP_SUMMARY"
           else
-            git tag "${release_tag}" "${GITHUB_SHA}"
-            git push origin "refs/tags/${release_tag}"
-            echo "created=true" >> "$GITHUB_OUTPUT"
-            echo "- created tag ${release_tag} from ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+            git tag "$RELEASE_TAG" "$release_sha"
+            git push origin "$tag_ref"
+            echo "- Created tag $RELEASE_TAG from $release_sha" >> "$GITHUB_STEP_SUMMARY"
           fi
+          echo "sha=$release_sha" >> "$GITHUB_OUTPUT"
 
-      - name: Trigger Publish npm workflow
-        if: ${{ steps.tag.outputs.created == 'true' }}
+      # A tag pushed with GITHUB_TOKEN does not trigger a push workflow.
+      - name: Dispatch missing release workflows
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_SHA: ${{ steps.tag.outputs.sha }}
         run: |
-          release_tag="${{ needs.prepare.outputs.release_tag }}"
-          curl -fsSL -X POST \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/publish-npm.yml/dispatches" \
-            -d "{\"ref\":\"${release_tag}\",\"inputs\":{\"release_tag\":\"${release_tag}\",\"dist_tag\":\"latest\",\"dry_run\":\"false\"}}"
-          echo "- dispatched Publish npm for ${release_tag}" >> "$GITHUB_STEP_SUMMARY"
+          dispatch_if_missing() {
+            local workflow="$1" title="$2" existing
+            shift 2
+            # A dry run can use the same tag and SHA. Only count publishing runs.
+            existing="$(gh api --paginate --slurp \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$RELEASE_SHA" |
+              jq -r --arg tag "$RELEASE_TAG" --arg title "$title $RELEASE_TAG" '
+                .[].workflow_runs[]
+                | select(.display_title == $title or (.event == "push" and .head_branch == $tag))
+                | .id
+              ')" || return 1
+            if [[ -n "$existing" ]]; then
+              echo "- $title already started for $RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+              return
+            fi
+            gh workflow run "$workflow" --ref "$RELEASE_TAG" \
+              -f release_tag="$RELEASE_TAG" -f dry_run=false "$@" || return 1
+            echo "- Dispatched $title for $RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          }
+          failed=0
+          dispatch_if_missing publish-npm.yml "Publish npm" -f dist_tag=latest || failed=1
+          dispatch_if_missing release-standalone.yml "Release standalone" || failed=1
+          exit "$failed"

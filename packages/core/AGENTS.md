@@ -5,7 +5,7 @@ Domain SDK package (`src/index.ts` -> `dist/`). No RPC, auth, sandbox, or storag
 ## Core & Services
 
 - DI interfaces live in `src/di/`; config defaults register in `src/config/register.ts`.
-- Default system prompt loads from `getDefaultSystemPromptPath()` (`prompts/system.md`, overridden by `CODELIA_SYSTEM_PROMPT_PATH`). Keep `prompts/system.md` cross-repo and high-level (tool limits/params belong in tool schemas; benchmark rituals in adapters; interactive subagent use requires explicit user task authorization).
+- `getDefaultSystemPrompt()` embeds `prompts/system.md` through the build's text loader. The runtime handles `CODELIA_SYSTEM_PROMPT_PATH` overrides. Keep `prompts/system.md` cross-repo and high-level (tool limits/params belong in tool schemas; benchmark rituals in adapters; interactive subagent use requires explicit user task authorization).
 - `AgentServices.monotonicNowMs` measures `step_complete.duration_ms` only; keep wall timestamps separate and never route timeouts through it.
 - `defineTool` normalizes object unions (`anyOf`/`oneOf`) to top-level `type: "object"`; `prepareToolInvocation` binds one Zod normalization to execution for unchanged registrations.
 - `ContentPart.image_ref` resolves lazily through `AgentServices.resolveImage` (`src/agent/image-input.ts`) immediately before model requests without a rolling last-N window (preserving LLM prefix cache). Missing/corrupt originals abort rather than substituting text; unresolved images must never be described as inspected. `image-context.ts` calibrates unchanged prefixes against observed input usage and resets on compaction (transfer limits never trigger auto-compaction; image token estimates never trigger billing or double-count observed usage).

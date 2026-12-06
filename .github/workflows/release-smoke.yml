@@ -38,6 +38,7 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/git/checkouts
             crates/tui/target
+            crates/helper/target
             crates/mxc-launcher/target
           key: ${{ runner.os }}-cargo-smoke-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |

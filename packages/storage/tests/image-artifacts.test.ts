@@ -10,8 +10,8 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import sharp from "sharp";
 import { ImageArtifactStore, validateImagePng } from "../src";
+import { fixturePng } from "./fixtures/png";
 
 const png = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=",
@@ -67,11 +67,11 @@ test("immutable originals, separate identities, durable reload and reference has
 });
 test("generated JPEG keeps its bytes and extension across reload, while mismatched and truncated bytes fail", async () => {
 	const s = await store();
-	const jpeg = await sharp({
-		create: { width: 8, height: 8, channels: 3, background: "white" },
-	})
-		.jpeg()
-		.toBuffer();
+	// Complete 8 × 8 grayscale JPEG.
+	const jpeg = Buffer.from(
+		"/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAIAAgBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Af3//2Q==",
+		"base64",
+	);
 	const metadata = await s.save(
 		jpeg,
 		{ ...provenance, provider: "google" },
@@ -102,11 +102,7 @@ test("4K square and 4K panoramic PNG dimensions remain within finite artifact li
 		[4096, 4096],
 		[12288, 1536],
 	]) {
-		const bytes = await sharp({
-			create: { width, height, channels: 3, background: "white" },
-		})
-			.png()
-			.toBuffer();
+		const bytes = fixturePng(width, height);
 		const metadata = await s.save(bytes, provenance);
 		expect([metadata.width, metadata.height]).toEqual([width, height]);
 	}

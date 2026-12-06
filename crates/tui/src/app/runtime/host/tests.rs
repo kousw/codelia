@@ -12,6 +12,41 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_HOST_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
 
+#[test]
+fn local_runtime_command_removes_bun_environment_only_for_bun_and_standalone() {
+    let bun_keys = [
+        "BUN_OPTIONS",
+        "BUN_BE_BUN",
+        "BUN_CONFIG_VERBOSE_FETCH",
+        "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
+        "BUN_FUTURE_OPTION",
+    ];
+    for (program, args, strip_bun_env) in [
+        ("node", &["runtime.js"][..], false),
+        ("/tools/bun", &["runtime.ts"][..], true),
+        ("/archive/bin/codelia", &["runtime", "stdio"][..], true),
+    ] {
+        let mut command = Command::new(program);
+        command.args(args).env("OTHER_BUN_OPTION", "preserved");
+        command.envs(bun_keys.map(|key| (key, "fixture")));
+        let command = local_runtime_command(command);
+        for name in bun_keys {
+            assert_eq!(
+                command.get_envs().find(|(key, _)| *key == name).unwrap().1,
+                (!strip_bun_env).then_some(std::ffi::OsStr::new("fixture"))
+            );
+        }
+        assert_eq!(
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "OTHER_BUN_OPTION")
+                .unwrap()
+                .1,
+            Some(std::ffi::OsStr::new("preserved"))
+        );
+    }
+}
+
 const FIXTURE: &str = r#"#!/bin/sh
 target=$1
 mode=$2

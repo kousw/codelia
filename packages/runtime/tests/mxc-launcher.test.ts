@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { StdioMcpClient } from "../src/mcp/stdio-client";
@@ -50,6 +59,69 @@ const detachedFixture = `
     console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: child.pid }));
   });
 `;
+
+test.skipIf(
+	!["darwin-arm64", "linux-arm64", "linux-x64"].includes(
+		`${process.platform}-${process.arch}`,
+	),
+)(
+	"standalone MXC requires its embedded digest and a trusted archive binary",
+	() =>
+		fixture(async (protection) => {
+			const version = realpathSync(
+				mkdtempSync(path.join(tmpdir(), "codelia-mxc-version-")),
+			);
+			const executable = path.join(version, "bin", "codelia");
+			const launcher = path.join(version, "libexec", "codelia-mxc-launcher");
+			const constants = globalThis as typeof globalThis & {
+				__CODELIA_INSTALL_LAYOUT__?: string;
+				__CODELIA_MXC_SHA256__?: string;
+			};
+			const originalLayout = constants.__CODELIA_INSTALL_LAYOUT__;
+			const originalDigest = constants.__CODELIA_MXC_SHA256__;
+			const originalExecutable = process.execPath;
+			try {
+				process.execPath = executable;
+				constants.__CODELIA_INSTALL_LAYOUT__ = "standalone";
+				mkdirSync(path.dirname(executable));
+				mkdirSync(path.dirname(launcher));
+				writeFileSync(executable, "fixture");
+				const bytes = "test launcher";
+				const digest = createHash("sha256").update(bytes).digest("hex");
+				constants.__CODELIA_MXC_SHA256__ = digest;
+				expect(resolveMxcLauncher(protection)).toBeUndefined();
+				writeFileSync(launcher, bytes, { mode: 0o700 });
+				for (const invalid of [undefined, "", "Z".repeat(64), "0".repeat(64)]) {
+					constants.__CODELIA_MXC_SHA256__ = invalid;
+					expect(resolveMxcLauncher(protection)).toBeUndefined();
+				}
+				constants.__CODELIA_MXC_SHA256__ = digest.toUpperCase();
+				expect(resolveMxcLauncher(protection)).toMatchObject({
+					file: launcher,
+				});
+				expect(resolveMxcLauncher(protection)).toMatchObject({
+					file: launcher,
+				});
+				const link = path.join(version, "hardlink");
+				linkSync(launcher, link);
+				expect(resolveMxcLauncher(protection)).toBeUndefined();
+				rmSync(link);
+				chmodSync(path.dirname(launcher), 0o777);
+				expect(resolveMxcLauncher(protection)).toBeUndefined();
+				chmodSync(path.dirname(launcher), 0o700);
+				expect(resolveMxcLauncher(protection)).toMatchObject({
+					file: launcher,
+				});
+				writeFileSync(launcher, "bad launcher!");
+				expect(resolveMxcLauncher(protection)).toBeUndefined();
+			} finally {
+				process.execPath = originalExecutable;
+				constants.__CODELIA_INSTALL_LAYOUT__ = originalLayout;
+				constants.__CODELIA_MXC_SHA256__ = originalDigest;
+				rmSync(version, { recursive: true, force: true });
+			}
+		}),
+);
 
 describe.skipIf(!live)("macOS arm64 MXC", () => {
 	test("probe has a hard deadline even if its process ignores SIGTERM", () =>

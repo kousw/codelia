@@ -11,13 +11,27 @@ Suppose the user asks to run the tests. With Auto approve enabled for this works
 | At admission | Runtime action |
 | --- | --- |
 | Invalid request, missing ownership or registration, explicit deny, host ceiling exceeded, or required isolation unavailable | Reject before execution. A deny that requires shell analysis must be enforceable on the whole request. |
-| The operation needs an additional write grant within the host ceiling | Existing directory-scoped `additional_write_roots` (outside the workspace or targeting a home dot-directory, excluding filesystem roots, Codelia config and credentials, and paths overlapping the running installation or MXC launcher) route through the configured Auto approve reviewer when active and fall back to human confirmation otherwise. Remembered commands and workspace confined auto-launch never grant extra write roots. |
+| The operation needs an additional write grant within the host ceiling | Existing directory-scoped `additional_write_roots` (outside the workspace or targeting a home dot-directory, excluding filesystem roots, Codelia config and credentials, and paths overlapping the running installation or trusted launchers and helpers) route through the configured Auto approve reviewer when active and fall back to human confirmation otherwise. Remembered commands and workspace confined auto-launch never grant extra write roots. |
 | Local parent shell requests `escalation: "unsandboxed"` from `readonly` or `workspace-write` | Launch this one invocation as the login user; the next launch is confined again. The request adds `invoke shell.unsandboxed`, which is never granted ahead of time, matched by saved or configured allows, or covered by workspace confined auto-launch. When Auto Review is active in granted `workspace-write` with no configured `protected_paths`, parsed (`!analysis.opaque`, with `opaqueReason` absent or `"unrestricted_program"`), non-destructive, non-indirect commands whose interpreter scripts (if any) resolve to inspectable non-protected workspace files route through Auto Review and fall back to human confirmation on deny/defer; `readonly`, ungranted `workspace-write`, explicit confirmation mode, configured `protected_paths`, unparsed commands (`analysis.opaque`), other opaque reasons (e.g., unbound working-directory changes), and destructive or indirect invocations stay strictly human-confirmed. Child agents, stdin `pipe`, combination with `additional_write_roots`, and hosts that supply custom shell/approval adapters or host `protectedPaths` are rejected. A session already in `full-access` ignores the field. [Routing order](../../packages/runtime/src/permissions/route.ts) · [Escalation tests](../../packages/runtime/tests/shell-escalation.test.ts) |
 | Local parent shell, current enforced isolation, workspace Auto approve enabled | Allow this invocation once. An unknown executable or partially understood shell program can qualify when all mandatory checks pass. |
 | Ordinary read, owned task lookup, or an applicable allow in explicit confirmation mode | Decide locally using the registered operation, operands and effective authority. |
 | Explicit confirmation with no applicable allowance | Show the command and effective permissions. A client without a confirmation channel receives a reason and the command stays unstarted. |
 
 The runtime binds its decision to the request and rechecks it immediately before dispatch. Child agents remain subject to their delegated ceiling. An SDK host may supply its own reviewer for registered categories. MCP services and host executors have their own execution boundaries. The workspace setting applies specifically to the confined local parent shell. [Routing order](../../packages/runtime/src/permissions/route.ts) · [Shell admission](../../packages/runtime/src/permissions/shell-approval.ts) · [Regression tests](../../packages/runtime/tests/confined-auto-launch.test.ts)
+
+Confined directory-entry mutations and MCP environment delivery use a verified
+`codelia-helper` outside writable sandbox roots. The stdio MCP launcher binds the
+helper identity to the approval and passes configured values in a private stdin
+frame before protocol traffic. The runtime rejects a launch if the helper is
+unavailable or its identity changes before dispatch. When Linux MXC would
+otherwise omit the helper, it bind-mounts just the verified executable read-only
+for the invocation. Protected paths remain masked.
+
+Standalone builds require the embedded SHA-256 for `codelia-helper`. On Windows,
+npm installs rely on the version-matched platform package and the installation's
+ACLs for ownership and write protection. The synchronous file metadata API does
+not expose Windows owners or DACLs, and the credential ACL probe launches
+PowerShell and enforces a policy specific to private credential storage.
 
 ## What the sandbox protects
 
@@ -54,6 +68,14 @@ The runtime resolves the sandbox setting from the CLI, environment, workspace en
 Existing deny rules take effect immediately. Personal allows apply from verified user settings. Shared project allows apply after inherited or explicit trust. With `/permissions trust` the user inspects the current rules and accepts future edits for the workspace. Explicit `/permissions untrust` overrides inherited trust. The decision lives in user-owned `projects.json` under `projects[normalized root].trust_project_allows`. [Migration examples](../../docs/command-approval.md#existing-settings)
 
 Desktop clients check `supports_sandbox_mode_management` and call `sandbox.get` for the next run's mode, its source, the active mode, available choices and any lock reason. `sandbox.set` persists a workspace change while idle and invalidates the cached agent for the next run. A CLI or environment override can lock this choice. [RPC contract](./ui-protocol.md#workspace-sandbox-rpc) · [Desktop menu](./desktop/context-and-runtime.md#workspace-sandbox-menu)
+
+The standalone runtime puts the entire canonical version directory in the
+workspace read-only policy, protects hard links to its files, and denies
+additional write roots that overlap it. Confined shell and file mutations
+require the running executable's real path to reside in `bin/` beside the
+version directory's `libexec/`. The runtime rechecks the layout before
+updating a file after approval. The standalone MXC launcher must pass the
+installed binary trust checks and match the SHA-256 embedded at build time.
 
 ## Platform coverage
 

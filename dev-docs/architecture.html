@@ -717,7 +717,7 @@ footer.doc-foot {
     <p class="prose">At startup, <code>runtime</code> inspects <code>environment.adapters.stores</code> and uses supplied adapters when embedded or falls back to concrete <code>storage</code> implementations. Under <code>persistence.mode = "volatile"</code>, everything switches to in-memory stores with zero disk writes.</p>
 
     <dl class="facts">
-      <dt>Dependencies</dt><dd><code>core</code> (types/interfaces), <code>shared-types</code>, <code>logger</code> (external: better-sqlite3, sharp, image-size)</dd>
+      <dt>Dependencies</dt><dd><code>core</code> (types/interfaces), <code>shared-types</code>, <code>logger</code>, <code>codelia-helper</code> (external: better-sqlite3, image-size)</dd>
       <dt>Rules</dt><dd>Always resolve paths via <code>resolveStoragePaths()</code>; never rewrite canonical message journals; resolve session runs via <code>session_runs</code> instead of scanning JSONL headers.</dd>
       <dt>Specs</dt><dd><a href="./specs/storage-layout.md">storage-layout.md</a> · <a href="./specs/session-store.md">session-store.md</a> · <a href="./specs/conversation-archive.md">conversation-archive.md</a> · <a href="./specs/auth.md">auth.md</a></dd>
     </dl>

@@ -2,6 +2,10 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	resolveInstallLayout,
+	resolveStandaloneInstallation,
+} from "@codelia/storage";
 import { resourceContainsPath } from "./resource-paths";
 
 const runtimeModuleDirectory =
@@ -39,10 +43,28 @@ const dependencyInstallRoot = (directory: string): string => {
 	return outerModules;
 };
 
+export const standaloneInstallPaths = (): readonly string[] => {
+	if (resolveInstallLayout() !== "standalone") return [];
+	const { versionRoot } = resolveStandaloneInstallation();
+	const releases = path.dirname(versionRoot);
+	const versions = path.dirname(releases);
+	if (
+		path.basename(releases) === ".releases" &&
+		path.basename(versions) === "versions" &&
+		/^\d+\.\d+\.\d+\.[a-zA-Z0-9]+$/.test(path.basename(versionRoot))
+	) {
+		// Protect published version links and future release entries as well.
+		return [versionRoot, versions];
+	}
+	return [versionRoot];
+};
+
 /** Resolve release code from the loaded runtime, independent of the workspace and shell PATH. */
 export const localShellInstallPaths = (
 	moduleDirectory = runtimeModuleDirectory,
 ): readonly string[] => {
+	const standalone = standaloneInstallPaths();
+	if (standalone.length) return standalone;
 	const runtime = installedRuntime(moduleDirectory);
 	if (!runtime) return [];
 	const reserved = new Set([dependencyInstallRoot(runtime)]);

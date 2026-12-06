@@ -49,6 +49,11 @@ codelia update
 # or: npm update -g @codelia/cli@latest
 ```
 
+Starting with the first standalone-enabled release tag, [GitHub Releases](https://github.com/kousw/codelia/releases)
+will provide standalone archives and [`install.sh`](docs/getting-started.md#standalone-install)
+for `linux-x64`, `linux-x64-baseline`, and `darwin-arm64`. These builds run
+without Node.js or Bun.
+
 Launch the TUI:
 
 ```sh

@@ -55,6 +55,8 @@ export type { ToolAuthority, ToolEffect } from "./permissions/tool-approval";
 export type { RpcTransport } from "./rpc/connection";
 export { startRuntime } from "./runtime";
 export { readStartupEnvelopeFromStream } from "./startup-envelope";
+/** @internal CLI entry point for the private FD 3 subagent bootstrap. */
+export { runSubagentChild } from "./subagents/child-main";
 export type {
 	SubagentChannel,
 	SubagentExecutorFactory,
