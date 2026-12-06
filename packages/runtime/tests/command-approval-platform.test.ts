@@ -117,6 +117,26 @@ test("ambiguous host mount aliases reject a Linux profile before launch", () => 
 	expect(() =>
 		checkLinuxMountTopology(`${mounts}3 1 0:3 / /altproc ro - proc proc rw\n`),
 	).toThrow("unmediated_system_mount");
+	const snapdRunMounts = [
+		"32 1 0:27 / /run rw,nosuid,nodev shared:12 - tmpfs tmpfs rw",
+		"624 32 0:27 /snapd/ns /run/snapd/ns rw,nosuid,nodev - tmpfs tmpfs rw",
+		"553 624 0:4 mnt:[4026532202] /run/snapd/ns/lxd.mnt rw - nsfs nsfs rw",
+	].join("\n");
+	expect(() =>
+		checkLinuxMountTopology(`${mounts}${snapdRunMounts}\n`),
+	).not.toThrow();
+	expect(() =>
+		checkLinuxMountTopology(
+			`${mounts}553 1 0:4 mnt:[4026532202] /var/ns/lxd.mnt rw - nsfs nsfs rw\n`,
+		),
+	).toThrow("unmediated_system_mount");
+	expect(
+		executableMountSnapshot(
+			"/usr/bin/tool",
+			0x801n,
+			`${mounts}${snapdRunMounts}\n`,
+		),
+	).toBe(mounts.trimEnd());
 });
 
 test("executable mount snapshots ignore unrelated binds and reject relevant aliases and stacks", () => {
