@@ -821,3 +821,132 @@ printf '%s\\n' "$2" >> "$SIGN_LOG"
 		!readdirSync(temp).some((name) => name.startsWith("codelia-install.")),
 	);
 });
+
+test("installer updates shell profiles on --modify-path, skips read-only profiles, and prompts on a TTY", {
+	skip: !installerHosts.includes(host),
+}, (t) => {
+	const temp = temporaryDir(t);
+	const assets = path.join(temp, "assets");
+	mkdirSync(assets);
+	makeNextRelease(temp, assets, "1.2.3", path.join(assets, "SHA256SUMS"));
+
+	const home = path.join(temp, "home");
+	mkdirSync(home);
+	const baseArgs = [
+		installer,
+		"--base-url",
+		assets,
+		"--target",
+		host,
+		"--version",
+		"1.2.3",
+	];
+	const baseEnv = {
+		PATH: process.env.PATH,
+		HOME: home,
+		TMPDIR: temp,
+	};
+
+	// --no-modify-path leaves profile untouched and prints a copy-paste shell update command.
+	const noModifyOut = execFileSync("sh", [...baseArgs, "--no-modify-path"], {
+		encoding: "utf8",
+		env: { ...baseEnv, SHELL: "/bin/zsh" },
+	});
+	const zshrc = path.join(home, ".zshrc");
+	assert.ok(!existsSync(zshrc));
+	assert.match(
+		noModifyOut,
+		/echo 'export PATH="\$HOME\/\.local\/bin:\$PATH"' >> ~\/\.zshrc && source ~\/\.zshrc/,
+	);
+
+	// --modify-path appends once and is idempotent on rerun.
+	const addOut = execFileSync("sh", [...baseArgs, "--modify-path"], {
+		encoding: "utf8",
+		env: { ...baseEnv, SHELL: "/bin/zsh" },
+	});
+	assert.match(addOut, /Added .* to PATH in .*\.zshrc/);
+	const expectedLine = 'export PATH="$HOME/.local/bin:$PATH"';
+	assert.ok(readFileSync(zshrc, "utf8").includes(expectedLine));
+	const rerunOut = execFileSync("sh", [...baseArgs, "--modify-path"], {
+		encoding: "utf8",
+		env: { ...baseEnv, SHELL: "/bin/zsh" },
+	});
+	assert.match(rerunOut, /PATH entry already exists/);
+	assert.equal(readFileSync(zshrc, "utf8").split(expectedLine).length - 1, 1);
+
+	// Fish shell writes fish_add_path into config.fish.
+	execFileSync("sh", [...baseArgs, "--modify-path"], {
+		encoding: "utf8",
+		env: { ...baseEnv, SHELL: "/usr/bin/fish" },
+	});
+	assert.ok(
+		readFileSync(path.join(home, ".config/fish/config.fish"), "utf8").includes(
+			'fish_add_path "$HOME/.local/bin"',
+		),
+	);
+
+	// Read-only profile (e.g., Nix/Home Manager symlink) succeeds without error.
+	const roHome = path.join(temp, "ro-home");
+	mkdirSync(roHome);
+	const roTarget = path.join(temp, "nix-zshrc");
+	writeFileSync(roTarget, "# managed by nix\n", { mode: 0o444 });
+	symlinkSync(roTarget, path.join(roHome, ".zshrc"));
+	const roOut = execFileSync("sh", [...baseArgs, "--modify-path"], {
+		encoding: "utf8",
+		env: { ...baseEnv, HOME: roHome, SHELL: "/bin/zsh" },
+	});
+	assert.match(roOut, /is read-only/);
+	assert.doesNotMatch(roOut, />>/);
+	assert.equal(readFileSync(roTarget, "utf8"), "# managed by nix\n");
+
+	// Interactive TTY prompt updates only when confirmed.
+	const ttyHome = path.join(temp, "tty-home");
+	mkdirSync(ttyHome);
+	const runInPty = (reply) =>
+		execFileSync(
+			"python3",
+			[
+				"-c",
+				`import os, pty, select, subprocess, sys, time
+master, slave = pty.openpty()
+proc = subprocess.Popen(sys.argv[2:], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+out = bytearray()
+sent = False
+deadline = time.monotonic() + 15
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out.extend(chunk)
+        if not sent and b"[y/N]" in out:
+            os.write(master, (sys.argv[1] + "\\n").encode())
+            sent = True
+    if proc.poll() is not None:
+        break
+os.close(master)
+sys.stdout.write(out.decode("utf-8", errors="replace"))
+sys.exit(proc.wait())`,
+				reply,
+				"sh",
+				...baseArgs,
+			],
+			{
+				encoding: "utf8",
+				env: { ...baseEnv, HOME: ttyHome, SHELL: "/bin/zsh" },
+			},
+		);
+	const declined = runInPty("n");
+	assert.match(declined, /\[y\/N\]/);
+	assert.ok(!existsSync(path.join(ttyHome, ".zshrc")));
+	const accepted = runInPty("y");
+	assert.match(accepted, /Added .* to PATH in .*\.zshrc/);
+	assert.ok(
+		readFileSync(path.join(ttyHome, ".zshrc"), "utf8").includes(expectedLine),
+	);
+});
