@@ -141,6 +141,12 @@ export type ProtectedShellBackend = {
 	 */
 	supportsCommandBinding?: true;
 	/**
+	 * Set when the sandbox kernel virtualizes filesystem device/inode identities
+	 * (for example gVisor Sentry gofer mounts), so host-captured `(dev, ino)`
+	 * directory mutation checks cannot match inside the child.
+	 */
+	virtualizesHostFileIdentity?: true;
+	/**
 	 * Check the profile on the current host. The launcher must confine all
 	 * descendants, hide protected objects, restrict writes to the selected
 	 * roots and private scratch, and block outbound network access (plus

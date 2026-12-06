@@ -37,6 +37,7 @@ export const createDirectoryMutationBroker = ({
 			: undefined;
 	return {
 		supports: () => {
+			if (backend.virtualizesHostFileIdentity) return false;
 			const protection = resolveProtection();
 			if (fixedBackend)
 				return fixedBackend.supportsFixedFileMutation(protection);
@@ -94,6 +95,8 @@ export const createDirectoryMutationBroker = ({
 			if (fixedBackend) {
 				child = fixedBackend.launchFixedFileMutation(protection, mutation);
 			} else {
+				if (backend.virtualizesHostFileIdentity)
+					throw new Error("sandbox_directory_mutation_unavailable");
 				const helper = resolveSandboxHelper(protection);
 				if (!helper) throw new Error("sandbox_directory_mutation_unavailable");
 				const { invocation } = fixedFileMutation(helper, mutation);

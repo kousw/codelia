@@ -197,6 +197,15 @@ test.each(backends)(
 			if (selected.identity !== null)
 				throw new Error("Expected a missing file");
 			expect(selected.parent).toBe(parent);
+			if (backend.virtualizesHostFileIdentity) {
+				expect(context.supportsDirectoryMutation()).toBe(false);
+				await expect(
+					context
+						.bindFiles([selected])
+						.writeSelectedFile(destination, "created"),
+				).rejects.toThrow("sandbox_directory_mutation_unavailable");
+				return;
+			}
 			expect(context.supportsDirectoryMutation()).toBe(true);
 			await context
 				.bindFiles([selected])
