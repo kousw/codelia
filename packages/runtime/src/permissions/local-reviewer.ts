@@ -76,6 +76,7 @@ import {
 	confinedAutoLaunchDirectoryName,
 	confinedWorkspaceConfigName,
 } from "./workspace-config-paths";
+
 export { confinedWorkspaceConfigName } from "./workspace-config-paths";
 
 export const localReviewConfigName = "auto-review.json";
@@ -1268,6 +1269,7 @@ export class LocalAutoReview {
 		const root = state.runtimeSandboxRoot ?? state.runtimeWorkingDir;
 		if (
 			!root ||
+			state.sandboxMode.value === "full-access" ||
 			state.effectiveEnvironment.sourcePreset !== "tui-local" ||
 			state.effectiveEnvironment.adapters.approvalReviewer ||
 			request.origin !== "parent_agent" ||

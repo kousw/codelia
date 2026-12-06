@@ -270,6 +270,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 			expect(gates.startupStatus(workspace).auto_review).toBe("unavailable");
 			await expect(propose()).rejects.toThrow("user_denied");
 
+			gates.configuration(workspace).enable();
 			save({});
 			expect(gates.status(workspace)).toMatchObject({
 				state: "active",
