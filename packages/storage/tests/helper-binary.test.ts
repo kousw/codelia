@@ -257,3 +257,72 @@ test.skipIf(!supported || process.platform === "win32")(
 			expect(probe()).toBeNull();
 		}),
 );
+
+test.skipIf(!supported || process.platform === "win32")(
+	"workspace cargo resolution accounts for Build Dir Layout v2 hard links and rejects outside links",
+	() =>
+		withTrustFixture((root) => {
+			const storage = path.join(root, "packages", "storage");
+			const moduleDir = path.join(storage, "src");
+			const releaseDir = path.join(
+				root,
+				"crates",
+				"helper",
+				"target",
+				"release",
+			);
+			const layoutV2Out = path.join(
+				root,
+				"crates",
+				"helper",
+				"target",
+				"build",
+				"unit-abc",
+				"out",
+			);
+			mkdirSync(moduleDir, { recursive: true });
+			mkdirSync(releaseDir, { recursive: true });
+			mkdirSync(layoutV2Out, { recursive: true });
+			for (const name of [
+				"helper-binary.ts",
+				"binary-integrity.ts",
+				"install-layout.ts",
+			]) {
+				copyFileSync(
+					path.resolve(import.meta.dir, "../src", name),
+					path.join(moduleDir, name),
+				);
+			}
+			writeFileSync(
+				path.join(storage, "package.json"),
+				JSON.stringify({ name: "@codelia/storage", version: "1.2.3" }),
+			);
+			const file = path.join(releaseDir, binaryName);
+			writeFileSync(file, "helper fixture", { mode: 0o700 });
+			linkSync(file, path.join(layoutV2Out, "codelia_helper-deadbeef"));
+			const module = path.join(moduleDir, "helper-binary.ts");
+			const probe = (writableDirs: string[] = []) =>
+				JSON.parse(
+					execFileSync(
+						process.execPath,
+						[
+							"-e",
+							`import { pathToFileURL } from "node:url";
+							const { resolveTrustedHelperBinary } = await import(pathToFileURL(process.argv[1]).href);
+							const writableDirs = JSON.parse(process.argv[2]);
+							console.log(JSON.stringify(resolveTrustedHelperBinary({ writableDirs }) ?? null));`,
+							module,
+							JSON.stringify(writableDirs),
+						],
+						{ encoding: "utf8" },
+					),
+				);
+			expect(probe()).toMatchObject({ file });
+			expect(probe([layoutV2Out])).toBeNull();
+			const outsideLink = path.join(root, "outside-alias");
+			linkSync(file, outsideLink);
+			expect(probe()).toBeNull();
+			rmSync(outsideLink);
+			expect(probe()).toMatchObject({ file });
+		}),
+);

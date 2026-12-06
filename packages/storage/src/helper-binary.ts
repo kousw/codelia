@@ -1,7 +1,7 @@
 import {
 	type BigIntStats,
 	lstatSync,
-	opendirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	statSync,
@@ -90,37 +90,74 @@ const trustedDirectory = (
 	(uid === undefined ||
 		((info.uid === uid || info.uid === 0n) && (info.mode & 0o022n) === 0n));
 
-// Cargo can link the top-level bin to its hashed artifact in the same profile.
+const MAX_CARGO_LINK_SCAN_DEPTH = 6;
+const MAX_CARGO_LINK_SCAN_ENTRIES = 100_000;
+const SKIPPED_CARGO_SUBDIRS = new Set([".fingerprint", "incremental"]);
+
+// Cargo can link the top-level bin to hashed artifacts under target/<profile>/deps
+// (layout v1) or target/{build,deps} (Build Dir Layout v2).
 const cargoLinksAccounted = (
 	directory: string,
+	helperFile: string,
 	info: BigIntStats,
 	writable: ReadonlySet<string>,
 	uid: bigint | undefined,
 ): boolean => {
-	const deps = path.join(directory, "deps");
-	const depsInfo = lstatSync(deps, { bigint: true });
-	if (!trustedDirectory(depsInfo, uid) || writable.has(directoryId(depsInfo)))
-		return false;
-	const entries = opendirSync(deps);
-	try {
-		let accounted = 1n;
-		for (let scanned = 0; scanned < 100_000; scanned++) {
-			const entry = entries.readSync();
-			if (!entry) return false;
-			if (!entry.isFile()) continue;
-			const link = lstatSync(path.join(deps, entry.name), {
+	const targetDir = path.dirname(directory);
+	const queue: Array<{ dir: string; depth: number }> = [
+		{ dir: directory, depth: 0 },
+	];
+	for (const sibling of ["build", "deps"]) {
+		const root = path.join(targetDir, sibling);
+		const rootInfo = lstatSync(root, { bigint: true, throwIfNoEntry: false });
+		if (
+			rootInfo &&
+			trustedDirectory(rootInfo, uid) &&
+			!writable.has(directoryId(rootInfo))
+		) {
+			queue.push({ dir: root, depth: 0 });
+		}
+	}
+	let accounted = 1n;
+	let visited = 0;
+	for (let head = 0; head < queue.length; head += 1) {
+		const item = queue[head];
+		if (!item || item.depth > MAX_CARGO_LINK_SCAN_DEPTH) continue;
+		let names: string[];
+		try {
+			names = readdirSync(item.dir);
+		} catch {
+			continue;
+		}
+		names.sort((left, right) => {
+			const leftPriority = left.includes("codelia") ? 0 : 1;
+			const rightPriority = right.includes("codelia") ? 0 : 1;
+			return leftPriority - rightPriority;
+		});
+		for (const name of names) {
+			if (SKIPPED_CARGO_SUBDIRS.has(name)) continue;
+			if (++visited > MAX_CARGO_LINK_SCAN_ENTRIES) return false;
+			const entryPath = path.join(item.dir, name);
+			if (entryPath === helperFile) continue;
+			const child = lstatSync(entryPath, {
 				bigint: true,
 				throwIfNoEntry: false,
 			});
-			if (link?.isFile() && link.dev === info.dev && link.ino === info.ino) {
+			if (!child) continue;
+			if (child.isFile() && child.dev === info.dev && child.ino === info.ino) {
 				accounted += 1n;
 				if (accounted === info.nlink) return true;
+			} else if (
+				item.depth < MAX_CARGO_LINK_SCAN_DEPTH &&
+				child.isDirectory() &&
+				trustedDirectory(child, uid) &&
+				!writable.has(directoryId(child))
+			) {
+				queue.push({ dir: entryPath, depth: item.depth + 1 });
 			}
 		}
-		return false;
-	} finally {
-		entries.closeSync();
 	}
+	return accounted === info.nlink;
 };
 
 /** Resolve relative to this installation, independent of cwd, PATH and NODE_PATH. */
@@ -193,7 +230,7 @@ export function resolveTrustedHelperBinary({
 				if (
 					info.nlink !== 1n &&
 					(!options.cargo ||
-						!cargoLinksAccounted(directory, info, writable, uid))
+						!cargoLinksAccounted(directory, file, info, writable, uid))
 				)
 					return undefined;
 				const identity = binaryFileIdentity(info);
