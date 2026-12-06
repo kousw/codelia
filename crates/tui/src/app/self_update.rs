@@ -95,12 +95,13 @@ impl Drop for PendingUpdateControl {
 
 pub(crate) struct LauncherPaths {
     pub(crate) node: PathBuf,
-    pub(crate) entry: PathBuf,
+    pub(crate) entry: Option<PathBuf>,
 }
 
 impl LauncherPaths {
-    pub(crate) fn new(node: PathBuf, entry: PathBuf) -> Option<Self> {
-        (node.is_absolute() && entry.is_absolute()).then_some(Self { node, entry })
+    pub(crate) fn new(node: PathBuf, entry: Option<PathBuf>) -> Option<Self> {
+        (node.is_absolute() && entry.as_ref().is_none_or(|path| path.is_absolute()))
+            .then_some(Self { node, entry })
     }
 }
 
@@ -132,7 +133,10 @@ pub(crate) fn start(app: &mut AppState, action: UpdateControlAction) {
         return;
     };
     let mut command = Command::new(&paths.node);
-    command.arg(&paths.entry).arg("update");
+    if let Some(entry) = &paths.entry {
+        command.arg(entry);
+    }
+    command.arg("update");
     if let UpdateControlAction::Save(mode) = action {
         command.args(["--tui-set-mode", mode.id()]);
     } else {
@@ -350,14 +354,63 @@ mod tests {
 
     fn launcher() -> LauncherPaths {
         let root = std::env::temp_dir();
-        LauncherPaths::new(root.join("node"), root.join("cli.js")).unwrap()
+        LauncherPaths::new(root.join("node"), Some(root.join("cli.js"))).unwrap()
     }
 
     #[test]
     fn launcher_paths_require_absolute_node_and_entry() {
         let valid = launcher();
-        assert!(LauncherPaths::new(PathBuf::from("node"), valid.entry).is_none());
-        assert!(LauncherPaths::new(valid.node, PathBuf::from("entry.js")).is_none());
+        assert!(LauncherPaths::new(PathBuf::from("node"), valid.entry.clone()).is_none());
+        assert!(LauncherPaths::new(valid.node.clone(), Some(PathBuf::from("entry.js"))).is_none());
+        assert!(LauncherPaths::new(valid.node, None).is_some());
+        assert!(LauncherPaths::new(PathBuf::from("codelia"), None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_update_control_runs_executable_directly_without_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "codelia-tui-standalone-update-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("codelia");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+if [ "$1" != "update" ] || [ "$2" != "--tui-status" ] || [ "$#" -ne 2 ]; then
+  exit 17
+fi
+printf '{"current_version":"1.2.3","channel":"latest","candidate":"1.2.4","saved_mode":"notify","effective_mode":"notify","mode_source":"config","auto_apply_supported":true}\n'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut app = AppState {
+            update_control_launcher: LauncherPaths::new(exe, None),
+            ..AppState::default()
+        };
+        start(&mut app, UpdateControlAction::Status);
+        assert!(app.pending_update_control.is_some());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let completion = loop {
+            if let Some(done) = poll(&mut app) {
+                break done;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for standalone helper"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        let status = completion.status.expect("standalone status response");
+        assert_eq!(status.current_version, "1.2.3");
+        assert_eq!(status.candidate.as_deref(), Some("1.2.4"));
+        assert!(status.auto_apply_supported);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

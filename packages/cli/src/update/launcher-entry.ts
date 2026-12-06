@@ -22,6 +22,7 @@ export const readInstalledVersion = (packageRoot: string): string | null => {
 
 export type Reexec = (options: {
 	entry: string;
+	direct?: boolean;
 	args: string[];
 	env: NodeJS.ProcessEnv;
 }) => Promise<number | null>;
@@ -29,9 +30,17 @@ export type Reexec = (options: {
 /** Starts the freshly installed launcher; null when it could not start. */
 export const reexecLauncher: Reexec = (options) =>
 	new Promise((resolve) => {
-		const child = spawn(process.execPath, [options.entry, ...options.args], {
+		const command = options.direct ? options.entry : process.execPath;
+		const args = options.direct
+			? options.args
+			: [options.entry, ...options.args];
+		const env =
+			options.direct || process.versions.bun
+				? selfInvocationEnv(options.env)
+				: options.env;
+		const child = spawn(command, args, {
 			stdio: "inherit",
-			env: process.versions.bun ? selfInvocationEnv(options.env) : options.env,
+			env,
 		});
 		child.on("error", () => resolve(null));
 		child.on("exit", (code, signal) => resolve(signal ? 1 : (code ?? 1)));

@@ -226,7 +226,7 @@ async function main() {
 			return `initialize ${elapsed} ms`;
 		});
 		await step("concurrent CLI MCP config changes and standalone update", () =>
-			checkMcpAndUpdate(command, options, configDir, version),
+			checkMcpAndUpdate(command, options, configDir, version, assets),
 		);
 		await step("working-directory autoload canaries", async () => {
 			const elapsed = await checkAutoload(

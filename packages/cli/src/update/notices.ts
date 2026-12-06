@@ -8,10 +8,17 @@ import { type UpdatePaths, type UpdateState, writeJsonAtomic } from "./state";
 
 const STALE_NOTICE_AGE_MS = 60 * 60 * 1000;
 
-export const commandHint = (command: string | null): string =>
-	command
-		? `Update with: ${command}`
-		: "Update using the package manager that installed Codelia.";
+export const STANDALONE_MANUAL_UPDATE_HINT =
+	"Re-run the standalone installer or install a newer standalone archive from GitHub Releases.";
+
+export const commandHint = (
+	command: string | null,
+	kind?: InstallMethod["kind"],
+): string => {
+	if (command) return `Update with: ${command}`;
+	if (kind === "standalone") return STANDALONE_MANUAL_UPDATE_HINT;
+	return "Update using the package manager that installed Codelia.";
+};
 
 export type BuildStartupNoticesOptions = {
 	currentVersion: string;
@@ -46,8 +53,8 @@ export const buildStartupNotices = (
 
 	if (state.apply_failure && state.apply_failure.version === latest) {
 		const hint = state.apply_failure.unmanaged
-			? commandHint(null)
-			: commandHint(command);
+			? commandHint(null, options.method?.kind)
+			: commandHint(command, options.method?.kind);
 		notices.push(
 			`Automatic update to ${latest} failed (${state.apply_failure.message}). ${hint}`,
 		);
@@ -57,7 +64,7 @@ export const buildStartupNotices = (
 	if (options.mode === "notify" || !options.method?.autoApply.supported) {
 		const hint = options.method?.autoApply.supported
 			? "Run `codelia update` to install."
-			: commandHint(command);
+			: commandHint(command, options.method?.kind);
 		notices.push(
 			`Update available: ${options.currentVersion} -> ${latest}. ${hint}`,
 		);

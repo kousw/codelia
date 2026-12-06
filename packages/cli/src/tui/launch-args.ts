@@ -30,7 +30,7 @@ export type TuiLaunchContext = {
 	remote?: RemoteLaunch;
 	env_origin?: TuiLaunchEnvOrigin;
 	update_notice_file?: string;
-	update_control?: { node: string; entry: string };
+	update_control?: { node: string; entry?: string };
 	startup_confirmations?: readonly StartupConfirmationId[];
 	startup_notices?: readonly string[];
 };
@@ -148,25 +148,35 @@ export const buildTuiLaunchContext = ({
 	const version = cliVersion.trim();
 	const build = cliBuild?.trim();
 	const notices = normalizeStartupNotices(startupNotices);
+	const standaloneExecutable = standalone
+		? (() => {
+				try {
+					return resolveStandaloneInstallation().executable;
+				} catch {
+					return undefined;
+				}
+			})()
+		: undefined;
+	const updateControl = standalone
+		? standaloneExecutable
+			? { node: standaloneExecutable }
+			: undefined
+		: launcherEntry
+			? {
+					node: process.execPath,
+					entry: path.resolve(launcherEntry),
+				}
+			: undefined;
 	return {
 		...(version ? { cli_version: version } : {}),
 		...(build ? { cli_build: build } : {}),
 		...(runtime ? { runtime } : {}),
 		...(remote ? { remote } : {}),
 		...(envOrigin ? { env_origin: envOrigin } : {}),
-		...(!standalone && update.noticeFile
-			? { update_notice_file: update.noticeFile }
-			: {}),
+		...(update.noticeFile ? { update_notice_file: update.noticeFile } : {}),
 		// Bind update controls to this launcher, not to PATH or the runtime.
-		...(!standalone && launcherEntry
-			? {
-					update_control: {
-						node: process.execPath,
-						entry: path.resolve(launcherEntry),
-					},
-				}
-			: {}),
-		...(!standalone && update.startupConfirmations?.length
+		...(updateControl ? { update_control: updateControl } : {}),
+		...(update.startupConfirmations?.length
 			? { startup_confirmations: update.startupConfirmations }
 			: {}),
 		...(notices ? { startup_notices: notices } : {}),

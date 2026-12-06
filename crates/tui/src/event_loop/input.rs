@@ -1226,7 +1226,7 @@ printf '{"current_version":"1.2.3","channel":"latest","candidate":"1.2.4","saved
         let mut app = AppState {
             update_control_launcher: Some(LauncherPaths {
                 node: "/bin/sh".into(),
-                entry: fixture,
+                entry: Some(fixture),
             }),
             ..AppState::default()
         };

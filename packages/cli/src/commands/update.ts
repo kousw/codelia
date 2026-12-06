@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import { resolveInstallLayout, resolveStoragePaths } from "@codelia/storage";
 import { resolveLoadedCliPackageRoot } from "../package-root";
 import { applyUpdate, type CommandRunner } from "../update/apply";
-import { runRegistryCheck } from "../update/check";
+import { runRegistryCheck, runStandaloneCheck } from "../update/check";
 import { runUpdateControl } from "../update/control";
 import {
 	buildUpdateCommand,
@@ -41,16 +41,13 @@ export const runUpdateCommand = async (
 	const standalone = resolveInstallLayout() === "standalone";
 	const currentVersion = deps.currentVersion ?? CLI_VERSION;
 	if (args[0] === "--tui-status" || args[0] === "--tui-set-mode") {
-		if (standalone) {
-			err("npm update controls are unavailable for standalone installations.");
-			return 1;
-		}
 		return runUpdateControl(
 			args,
 			{
 				currentVersion,
-				packageRoot:
-					deps.packageRoot === undefined
+				packageRoot: standalone
+					? null
+					: deps.packageRoot === undefined
 						? resolveLoadedCliPackageRoot()
 						: deps.packageRoot,
 				configFile: deps.configFile,
@@ -70,22 +67,21 @@ export const runUpdateCommand = async (
 		err(USAGE);
 		return 1;
 	}
-	if (standalone) {
-		out(`Current: ${currentVersion} (standalone archive).`);
-		out(
-			"To update, install a newer standalone archive from the Codelia releases page or rerun the standalone installer.",
-		);
-		return 0;
-	}
 	const checkOnly = args[0] === "--check";
 	const env = deps.env ?? process.env;
-	const packageRoot =
-		deps.packageRoot === undefined
+	const packageRoot = standalone
+		? null
+		: deps.packageRoot === undefined
 			? resolveLoadedCliPackageRoot()
 			: deps.packageRoot;
-	const method = packageRoot
-		? detectInstallMethod({ packageRoot, env, resolveNpm: deps.resolveNpm })
-		: null;
+	const method =
+		standalone || packageRoot
+			? detectInstallMethod({
+					packageRoot,
+					env,
+					resolveNpm: deps.resolveNpm,
+				})
+			: null;
 	const storagePaths = resolveStoragePaths();
 	const paths = resolveUpdatePaths(deps.cacheDir ?? storagePaths.cacheDir);
 	await fs.mkdir(paths.dir, { recursive: true });
@@ -96,7 +92,8 @@ export const runUpdateCommand = async (
 	});
 	for (const warning of settings.warnings) err(warning);
 
-	const outcome = await runRegistryCheck({
+	const runCheck = standalone ? runStandaloneCheck : runRegistryCheck;
+	const outcome = await runCheck({
 		paths,
 		currentVersion,
 		configuredChannel: settings.channel,
@@ -126,7 +123,7 @@ export const runUpdateCommand = async (
 	});
 	const hint = method.autoApply.supported
 		? "Update with: codelia update"
-		: commandHint(command);
+		: commandHint(command, method.kind);
 	if (checkOnly) {
 		out(hint);
 		return 0;
@@ -144,6 +141,7 @@ export const runUpdateCommand = async (
 		to: outcome.latest,
 		configuredChannel: settings.channel,
 		env,
+		fetchImpl: deps.fetchImpl,
 		runner: deps.runner,
 	});
 	if (result.status === "installed") {
@@ -171,7 +169,7 @@ export const runUpdateCommand = async (
 		return 1;
 	}
 	err(
-		`Update failed: ${result.message}. ${result.unmanaged ? commandHint(null) : hint}`,
+		`Update failed: ${result.message}. ${result.unmanaged ? commandHint(null, method.kind) : hint}`,
 	);
 	return 1;
 };

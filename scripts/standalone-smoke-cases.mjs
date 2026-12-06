@@ -19,7 +19,13 @@ import { poisonedBunEnv, runProcess } from "./standalone-test-process.mjs";
 const mcpIds = ["smoke-alpha", "smoke-beta", "smoke-gamma", "smoke-delta"];
 const noMcp = "no MCP servers configured";
 
-export async function checkMcpAndUpdate(command, options, configDir, version) {
+export async function checkMcpAndUpdate(
+	command,
+	options,
+	configDir,
+	version,
+	assetsDir,
+) {
 	const npm = path.join(options.env.HOME, "npm-shim");
 	const npmMarker = path.join(npm, "called");
 	mkdirSync(npm);
@@ -76,21 +82,27 @@ export async function checkMcpAndUpdate(command, options, configDir, version) {
 		PATH: `${npm}:${options.env.PATH}`,
 		npm_config_cache: cache,
 		SMOKE_NPM_MARKER: npmMarker,
+		CODELIA_RELEASE_BASE_URL: assetsDir,
+		CODELIA_BIN_DIR: path.dirname(command),
 	};
 	for (const flags of [[], ["--check"]]) {
 		assert.equal(
 			await run(["update", ...flags], updateEnv),
-			`Current: ${version} (standalone archive).\nTo update, install a newer standalone archive from the Codelia releases page or rerun the standalone installer.`,
+			`Current: ${version}. Latest (latest): ${version}.\nCodelia is up to date.`,
 		);
 	}
+	const status = JSON.parse(await run(["update", "--tui-status"], updateEnv));
+	assert.equal(status.current_version, version);
+	assert.equal(status.channel, "latest");
+	assert.equal(status.candidate, null);
+	assert.equal(status.auto_apply_supported, true);
+	assert.ok(
+		existsSync(path.join(updateCache, "state.json")),
+		"standalone update check should populate update state cache",
+	);
 	assert.deepEqual(readFileSync(config), original);
 	assert.deepEqual(metadata(), before);
-	for (const file of [
-		cache,
-		npmMarker,
-		updateCache,
-		path.join(options.env.HOME, ".npm"),
-	]) {
+	for (const file of [cache, npmMarker, path.join(options.env.HOME, ".npm")]) {
 		assert.ok(!existsSync(file), `standalone update touched ${file}`);
 	}
 }

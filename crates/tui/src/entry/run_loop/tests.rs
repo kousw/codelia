@@ -345,7 +345,7 @@ fn update_picker_requires_a_drawn_choice_in_the_current_size() {
         let mut app = AppState {
             update_control_launcher: self_update::LauncherPaths::new(
                 std::env::temp_dir().join("node"),
-                std::env::temp_dir().join("cli"),
+                Some(std::env::temp_dir().join("cli")),
             ),
             ..AppState::default()
         };

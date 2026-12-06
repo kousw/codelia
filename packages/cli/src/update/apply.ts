@@ -3,8 +3,13 @@ import fsSync from "node:fs";
 import path from "node:path";
 import type { InstallMethod } from "./install-method";
 import { readInstalledVersion } from "./launcher-entry";
-import { CLI_PACKAGE_NAME, resolveRegistryUrl } from "./registry";
+import {
+	CLI_PACKAGE_NAME,
+	type FetchLike,
+	resolveRegistryUrl,
+} from "./registry";
 import { compareVersions, isNewerVersion } from "./semver";
+import { applyStandaloneUpdate } from "./standalone-apply";
 import {
 	clampMessage,
 	mutateUpdateState,
@@ -31,7 +36,12 @@ export type CommandRunner = (options: {
 	timeoutMs: number;
 }) => Promise<CommandResult>;
 
-const defaultRunner: CommandRunner = ({ command, args, env, timeoutMs }) =>
+export const defaultCommandRunner: CommandRunner = ({
+	command,
+	args,
+	env,
+	timeoutMs,
+}) =>
 	new Promise((resolve) => {
 		execFile(
 			command,
@@ -67,7 +77,10 @@ const canonicalDir = (target: string): string => {
 	}
 };
 
-const summarizeStderr = (stderr: string, fallback: string): string => {
+export const summarizeCommandStderr = (
+	stderr: string,
+	fallback: string,
+): string => {
 	const lines = stderr
 		.split(/\r?\n/)
 		.map((l) => l.trim())
@@ -92,6 +105,7 @@ export type ApplyUpdateOptions = {
 	to: string;
 	configuredChannel: string | null;
 	env?: NodeJS.ProcessEnv;
+	fetchImpl?: FetchLike;
 	runner?: CommandRunner;
 	now?: () => number;
 };
@@ -104,13 +118,31 @@ export const applyUpdate = async (
 	options: ApplyUpdateOptions,
 ): Promise<ApplyUpdateResult> => {
 	const env = options.env ?? process.env;
-	const runner = options.runner ?? defaultRunner;
+	const runner = options.runner ?? defaultCommandRunner;
 	const now = options.now ?? Date.now;
+
+	if (
+		options.method.kind === "standalone" &&
+		options.method.autoApply.supported &&
+		"standalone" in options.method.autoApply
+	) {
+		return applyStandaloneUpdate({
+			paths: options.paths,
+			layout: options.method.autoApply.standalone,
+			from: options.from,
+			to: options.to,
+			env,
+			fetchImpl: options.fetchImpl,
+			runner: options.runner,
+			now,
+		});
+	}
 
 	if (
 		options.method.kind !== "npm-global" ||
 		!options.method.prefix ||
-		!options.method.autoApply.supported
+		!options.method.autoApply.supported ||
+		!("npmPath" in options.method.autoApply)
 	) {
 		return {
 			status: "failed",
@@ -191,7 +223,7 @@ export const applyUpdate = async (
 			});
 			if (prefixProbe.code !== 0) {
 				return failAndRecord(
-					summarizeStderr(prefixProbe.stderr, "npm prefix check failed"),
+					summarizeCommandStderr(prefixProbe.stderr, "npm prefix check failed"),
 				);
 			}
 			const reportedPrefix = canonicalDir(prefixProbe.stdout.trim());
@@ -218,7 +250,7 @@ export const applyUpdate = async (
 			});
 			if (install.code !== 0) {
 				return failAndRecord(
-					summarizeStderr(
+					summarizeCommandStderr(
 						install.stderr,
 						`npm install exited with status ${install.code}`,
 					),
@@ -255,7 +287,7 @@ export const applyUpdate = async (
 	return locked.value;
 };
 
-const recordApplyFailure = async (
+export const recordApplyFailure = async (
 	stateFile: string,
 	version: string,
 	message: string,
@@ -272,5 +304,7 @@ const recordApplyFailure = async (
 			message: clampMessage(message),
 			...(unmanaged ? { unmanaged: true as const } : {}),
 		},
-	})).catch(() => undefined);
+	})).catch(() => {
+		// Best-effort failure cache update; original apply failure is preserved.
+	});
 };

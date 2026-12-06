@@ -82,18 +82,24 @@ test.skipIf(!posix)(
 				launcherEntry: alias,
 				update: {
 					...NOOP_LAUNCH_UPDATE_SESSION,
-					noticeFile: "/ignored/npm-notice.json",
+					noticeFile: "/tmp/standalone-notice.json",
 					startupConfirmations: ["update-mode"] as const,
 				},
 			};
 			expect(buildTuiLaunchContext(options)).toEqual({
 				cli_version: "1.2.3",
 				runtime,
+				update_notice_file: "/tmp/standalone-notice.json",
+				update_control: { node: executable },
+				startup_confirmations: ["update-mode"],
 			});
 			const remote = { host: "example.test", cwd: "." };
 			expect(buildTuiLaunchContext({ ...options, remote })).toEqual({
 				cli_version: "1.2.3",
 				remote,
+				update_notice_file: "/tmp/standalone-notice.json",
+				update_control: { node: executable },
+				startup_confirmations: ["update-mode"],
 			});
 
 			const tui = path.join(version, "libexec", "codelia-tui");
@@ -137,7 +143,7 @@ printf '%s\n' "$1"
 			expect(handoff.startsWith(prefix)).toBe(true);
 			const launchContext = JSON.parse(handoff.slice(prefix.length));
 			expect(launchContext.runtime).toEqual(runtime);
-			expect(launchContext).not.toHaveProperty("update_control");
+			expect(launchContext.update_control).toEqual({ node: executable });
 
 			rmSync(path.join(version, "libexec"), { recursive: true });
 			expect(() => resolveTuiCommand({ env: {} })).toThrow(
@@ -151,28 +157,49 @@ printf '%s\n' "$1"
 	},
 );
 
-test("standalone update commands leave npm settings and cache alone", async () => {
-	const root = mkdtempSync(path.join(tmpdir(), "codelia-standalone-update-"));
+test("standalone update commands never touch npm and report manual hint for unmanaged installs", async () => {
+	const root = realpathSync(
+		mkdtempSync(path.join(tmpdir(), "codelia-standalone-update-")),
+	);
 	const configFile = path.join(root, "config.json");
 	const cacheDir = path.join(root, "cache");
+	const assetsDir = path.join(root, "assets");
+	const manualVersion = path.join(root, "versions", "1.2.3");
+	const executable = path.join(manualVersion, "bin", "codelia");
 	const config = '{"update":{"mode":"auto"}}\n';
+	const originalExec = process.execPath;
 	const originalLayout = embeddedLayout.__CODELIA_INSTALL_LAYOUT__;
+	const targetGlobal = globalThis as typeof globalThis & {
+		__CODELIA_STANDALONE_TARGET__?: string;
+	};
+	const originalTarget = targetGlobal.__CODELIA_STANDALONE_TARGET__;
 	try {
+		mkdirSync(path.dirname(executable), { recursive: true });
+		mkdirSync(path.join(manualVersion, "libexec"));
+		writeFileSync(executable, "fixture");
+		mkdirSync(assetsDir, { recursive: true });
+		writeFileSync(
+			path.join(assetsDir, "SHA256SUMS"),
+			`${"a".repeat(64)}  codelia-v1.2.4-darwin-arm64.tar.gz\n`,
+		);
 		writeFileSync(configFile, config);
+		process.execPath = executable;
 		embeddedLayout.__CODELIA_INSTALL_LAYOUT__ = "standalone";
+		targetGlobal.__CODELIA_STANDALONE_TARGET__ = "darwin-arm64";
 		const unexpected = () => {
-			throw new Error(
-				"unexpected npm resolution, registry request or installer call",
-			);
+			throw new Error("unexpected npm resolution or runner call");
+		};
+		const env = {
+			CODELIA_AUTO_UPDATE: "auto",
+			CODELIA_RELEASE_BASE_URL: assetsDir,
 		};
 		const deps = {
 			currentVersion: "1.2.3",
-			packageRoot: path.join(root, "lib/node_modules/@codelia/cli"),
+			packageRoot: null,
 			configFile,
 			cacheDir,
-			env: { CODELIA_AUTO_UPDATE: "auto" },
+			env,
 			resolveNpm: unexpected,
-			fetchImpl: unexpected,
 			runner: unexpected,
 		};
 		const method = detectInstallMethod(deps);
@@ -180,7 +207,7 @@ test("standalone update commands leave npm settings and cache alone", async () =
 			kind: "standalone",
 			autoApply: {
 				supported: false,
-				reason: "standalone archive installation",
+				reason: "manual standalone archive installation",
 			},
 		});
 		expect(buildUpdateCommand(method, { channel: "latest" })).toBeNull();
@@ -190,36 +217,55 @@ test("standalone update commands leave npm settings and cache alone", async () =
 			interactive: true,
 			reexec: unexpected,
 		});
-		expect(prepared).toEqual({
-			kind: "launch",
-			session: NOOP_LAUNCH_UPDATE_SESSION,
-		});
-		if (prepared.kind === "launch") await prepared.session.startBackground();
-		for (const args of [[], ["--check"]]) {
-			const lines: string[] = [];
-			expect(
-				await runUpdateCommand(args, {
-					...deps,
-					out: (line) => lines.push(line),
-					err: unexpected,
-				}),
-			).toBe(0);
-			expect(lines.join("\n")).toContain("1.2.3 (standalone archive)");
-			expect(lines.join("\n")).toContain("standalone installer");
+		expect(prepared.kind).toBe("launch");
+		if (prepared.kind === "launch") {
+			await prepared.session.startBackground();
+			prepared.session.dispose();
 		}
-		const errors: string[] = [];
+		const checkLines: string[] = [];
 		expect(
-			await runUpdateCommand(["--tui-set-mode", "off"], {
+			await runUpdateCommand(["--check"], {
 				...deps,
-				out: unexpected,
-				err: (line) => errors.push(line),
+				out: (line) => checkLines.push(line),
+				err: unexpected,
+			}),
+		).toBe(0);
+		expect(checkLines.join("\n")).toContain(
+			"Current: 1.2.3. Latest (latest): 1.2.4.",
+		);
+		expect(checkLines.join("\n")).toContain("standalone installer");
+
+		const applyErrors: string[] = [];
+		expect(
+			await runUpdateCommand([], {
+				...deps,
+				out: () => undefined,
+				err: (line) => applyErrors.push(line),
 			}),
 		).toBe(1);
-		expect(errors.join("\n")).toContain("unavailable for standalone");
+		expect(applyErrors.join("\n")).toContain(
+			"manual standalone archive installation",
+		);
+
+		const statusLines: string[] = [];
+		expect(
+			await runUpdateCommand(["--tui-status"], {
+				...deps,
+				out: (line) => statusLines.push(line),
+				err: unexpected,
+			}),
+		).toBe(0);
+		expect(JSON.parse(statusLines[0] ?? "{}")).toMatchObject({
+			current_version: "1.2.3",
+			channel: "latest",
+			candidate: "1.2.4",
+			auto_apply_supported: false,
+		});
 		expect(readFileSync(configFile, "utf8")).toBe(config);
-		expect(existsSync(cacheDir)).toBe(false);
 	} finally {
+		process.execPath = originalExec;
 		embeddedLayout.__CODELIA_INSTALL_LAYOUT__ = originalLayout;
+		targetGlobal.__CODELIA_STANDALONE_TARGET__ = originalTarget;
 		rmSync(root, { recursive: true, force: true });
 	}
 });

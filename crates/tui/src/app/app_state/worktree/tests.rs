@@ -94,7 +94,7 @@ fn fresh_workspace_preserves_shell_settings_and_resets_runtime_state() {
         cli_image_protocol_override: true,
         update_control_launcher: Some(LauncherPaths {
             node: "/fixture/node".into(),
-            entry: "/fixture/entry.js".into(),
+            entry: Some("/fixture/entry.js".into()),
         }),
         startup_confirmations: StartupConfirmations::from_list(&["update-mode".to_owned()]),
         enable_debug_print: true,

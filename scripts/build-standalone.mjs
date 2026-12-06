@@ -339,6 +339,7 @@ async function main() {
 			__CODELIA_CLI_VERSION__: version,
 			__CODELIA_CLI_BUILD__: resolveCliBuild(),
 			__CODELIA_INSTALL_LAYOUT__: "standalone",
+			__CODELIA_STANDALONE_TARGET__: targetName,
 			__CODELIA_HELPER_SHA256__: await sha256(
 				path.join(libexec, "codelia-helper"),
 			),

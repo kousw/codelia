@@ -36,40 +36,53 @@ export const resolveRegistryUrl = (
 export const computeRegistryId = (registryUrl: string): string =>
 	createHash("sha256").update(registryUrl).digest("hex");
 
-const readBoundedText = async (
+export const readBoundedText = async (
 	response: Response,
 	maxBytes: number,
+	label = "Registry response",
+	signal?: AbortSignal,
 ): Promise<string> => {
 	const declaredLength = response.headers.get("content-length");
 	if (declaredLength) {
 		const parsedLength = Number.parseInt(declaredLength, 10);
 		if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
-			throw new Error("Registry response exceeded maximum allowed size");
+			throw new Error(`${label} exceeded maximum allowed size`);
 		}
 	}
 	if (!response.body) {
+		if (signal?.aborted) throw new Error(`${label} request aborted`);
 		const text = await response.text();
+		if (signal?.aborted) throw new Error(`${label} request aborted`);
 		if (Buffer.byteLength(text, "utf8") > maxBytes) {
-			throw new Error("Registry response exceeded maximum allowed size");
+			throw new Error(`${label} exceeded maximum allowed size`);
 		}
 		return text;
 	}
 	const reader = response.body.getReader();
+	const onAbort = () => {
+		void reader.cancel().catch(() => {
+			// Best-effort stream cancellation on timeout/abort.
+		});
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
 	const chunks: Uint8Array[] = [];
 	let total = 0;
 	try {
 		for (;;) {
+			if (signal?.aborted) throw new Error(`${label} request aborted`);
 			const { done, value } = await reader.read();
+			if (signal?.aborted) throw new Error(`${label} request aborted`);
 			if (done) break;
 			if (!value) continue;
 			total += value.byteLength;
 			if (total > maxBytes) {
 				await reader.cancel();
-				throw new Error("Registry response exceeded maximum allowed size");
+				throw new Error(`${label} exceeded maximum allowed size`);
 			}
 			chunks.push(value);
 		}
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		reader.releaseLock();
 	}
 	return Buffer.concat(chunks, total).toString("utf8");
@@ -103,7 +116,12 @@ export const fetchLatestVersion = async (
 		if (!response.ok) {
 			throw new Error(`Registry returned HTTP ${response.status}`);
 		}
-		const raw = await readBoundedText(response, MAX_REGISTRY_RESPONSE_BYTES);
+		const raw = await readBoundedText(
+			response,
+			MAX_REGISTRY_RESPONSE_BYTES,
+			"Registry response",
+			controller.signal,
+		);
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(raw);

@@ -20,7 +20,8 @@ pub(crate) struct RuntimeLaunch {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct UpdateControl {
     pub(crate) node: String,
-    pub(crate) entry: String,
+    #[serde(default)]
+    pub(crate) entry: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -136,7 +137,7 @@ mod tests {
             context.update_control,
             Some(UpdateControl {
                 node: "/n".to_owned(),
-                entry: "/e".to_owned(),
+                entry: Some("/e".to_owned()),
             })
         );
         assert_eq!(context.startup_confirmations, vec!["update-mode"]);
@@ -206,5 +207,20 @@ mod tests {
             parse_launch_context_from_args([r#"--internal-launch-context={"env_origin":"ssh"}"#])
                 .expect("unknown origin still parses context");
         assert_eq!(unknown.validated_env_origin(), None);
+    }
+
+    #[test]
+    fn parses_standalone_update_control_without_entry() {
+        let context = parse_launch_context_from_args([
+            r#"--internal-launch-context={"update_control":{"node":"/opt/codelia/bin/codelia"}}"#,
+        ])
+        .expect("standalone update_control");
+        assert_eq!(
+            context.update_control,
+            Some(UpdateControl {
+                node: "/opt/codelia/bin/codelia".to_owned(),
+                entry: None,
+            })
+        );
     }
 }

@@ -361,7 +361,7 @@ Global-only CLI self-update settings (project config is ignored):
 ```
 
 - `mode`: `"notify"` (default), `"auto"`, or `"off"` (can be overridden by `CODELIA_AUTO_UPDATE`)
-- `channel`: npm dist-tag to follow (inferred from the running version when omitted)
+- `channel`: release channel to follow — npm dist-tag for npm installs (inferred from the running version when omitted); standalone installs currently support `"latest"` only
 
 Note: `codelia update` and launcher checks read the standard global `config.json` (ignoring `CODELIA_CONFIG_PATH`), whereas `auth.storage` respects `CODELIA_CONFIG_PATH`.
 
