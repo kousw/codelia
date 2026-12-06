@@ -47,7 +47,7 @@ Standalone installation options are set by the caller and read by
 | `CODELIA_INSTALL_VERSION` | `--version` | `latest`, or a specific `X.Y.Z` / `vX.Y.Z` release |
 | `CODELIA_INSTALL_DIR` | `--install-dir` | `${XDG_DATA_HOME:-$HOME/.local/share}/codelia` |
 | `CODELIA_BIN_DIR` | `--bin-dir` | `$HOME/.local/bin`, for the `codelia` command symlink |
-| `CODELIA_RELEASE_BASE_URL` | `--base-url` | Codelia GitHub Releases, or a directory/URL containing the archives and `SHA256SUMS` |
+| `CODELIA_RELEASE_BASE_URL` | `--base-url` | Codelia GitHub Releases, or a directory/URL containing the archives and `SHA256SUMS` (also read by standalone CLI self-update) |
 
 ## 3. Bootstrap (needed before config can be read)
 
@@ -119,7 +119,8 @@ All test/CI hooks use the `CODELIA_TEST_` prefix and are kept out of the user re
 
 `CODELIA_CLIPBOARD_FILE_LIST` is an X11 atom name. `__CODELIA_CLI_VERSION__`,
 `__CODELIA_CLI_BUILD__`, `__CODELIA_INSTALL_LAYOUT__`,
-`__CODELIA_HELPER_SHA256__` and `__CODELIA_MXC_SHA256__` are build-time defines.
+`__CODELIA_STANDALONE_TARGET__`, `__CODELIA_HELPER_SHA256__` and
+`__CODELIA_MXC_SHA256__` are build-time defines.
 `CODELIA_AUTH_KEYCHAIN_SERVICE` /
 `CODELIA_MCP_AUTH_KEYCHAIN_SERVICE` are exported Keychain service-name
 constants.

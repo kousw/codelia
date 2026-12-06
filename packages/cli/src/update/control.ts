@@ -1,8 +1,11 @@
 import { parseUpdateMode, updateConfigValue } from "@codelia/config-loader";
-import { resolveStoragePaths } from "@codelia/storage";
-import { isMatchingCheckScope, resolveEffectiveChannel } from "./check";
+import { resolveInstallLayout, resolveStoragePaths } from "@codelia/storage";
+import {
+	isMatchingCheckScope,
+	resolveEffectiveChannel,
+	tryResolveUpdateSourceId,
+} from "./check";
 import { detectInstallMethod, type ResolveNpm } from "./install-method";
-import { computeRegistryId, resolveRegistryUrl } from "./registry";
 import { isNewerVersion } from "./semver";
 import { resolveUpdateSettings } from "./settings";
 import { readUpdateState, resolveUpdatePaths } from "./state";
@@ -43,6 +46,7 @@ export const runUpdateControl = async (
 		}
 	}
 
+	const standalone = resolveInstallLayout() === "standalone";
 	const settings = await resolveUpdateSettings({
 		configFile,
 		env: options.env,
@@ -51,33 +55,33 @@ export const runUpdateControl = async (
 	const channel = resolveEffectiveChannel(
 		options.currentVersion,
 		settings.channel,
+		standalone,
 	);
 	const paths = resolveUpdatePaths(options.cacheDir ?? storage.cacheDir);
 	const state = await readUpdateState(paths.stateFile);
 	let candidate: string | null = null;
-	try {
-		const registryId = computeRegistryId(resolveRegistryUrl(options.env));
-		if (
-			isMatchingCheckScope(state, {
-				channel,
-				configuredChannel: settings.channel,
-				registryId,
-			}) &&
-			state.latest_version &&
-			isNewerVersion(state.latest_version, options.currentVersion)
-		) {
-			candidate = state.latest_version;
-		}
-	} catch {
-		// An invalid registry override cannot match any cached candidate.
+	const sourceId = tryResolveUpdateSourceId(standalone, options.env);
+	if (
+		sourceId &&
+		(!standalone || channel === "latest") &&
+		isMatchingCheckScope(state, {
+			channel,
+			configuredChannel: settings.channel,
+			registryId: sourceId,
+		}) &&
+		state.latest_version &&
+		isNewerVersion(state.latest_version, options.currentVersion)
+	) {
+		candidate = state.latest_version;
 	}
-	const method = options.packageRoot
-		? detectInstallMethod({
-				packageRoot: options.packageRoot,
-				env: options.env,
-				resolveNpm: options.resolveNpm,
-			})
-		: null;
+	const method =
+		standalone || options.packageRoot
+			? detectInstallMethod({
+					packageRoot: options.packageRoot,
+					env: options.env,
+					resolveNpm: options.resolveNpm,
+				})
+			: null;
 	out(
 		JSON.stringify({
 			current_version: options.currentVersion,

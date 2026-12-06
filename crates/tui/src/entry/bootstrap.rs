@@ -88,7 +88,7 @@ pub(crate) fn build_initial_app(
     app.update_control_launcher = launch.update_control.as_ref().and_then(|control| {
         crate::app::self_update::LauncherPaths::new(
             PathBuf::from(&control.node),
-            PathBuf::from(&control.entry),
+            control.entry.as_ref().map(PathBuf::from),
         )
     });
     if app.update_control_launcher.is_some() {

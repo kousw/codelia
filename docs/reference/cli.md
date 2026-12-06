@@ -205,16 +205,16 @@ codelia mcp auth clear <server-id>
 
 ## `update` command
 
-Check for a newer `@codelia/cli` release or apply an in-place update for supported global npm installations:
+Check for a newer Codelia release or apply an update for supported global npm and installer-managed standalone installations:
 
 ```sh
 codelia update --check
 codelia update
 ```
 
-Non-npm installations (such as Homebrew, Nix, pnpm, Bun, Yarn, Volta, mise, or source checkouts) print the appropriate manual update hint instead of modifying files automatically.
+External package-manager installations (such as Homebrew, Nix, pnpm, Bun, Yarn, Volta, mise, or source checkouts) and manually extracted standalone archives print the appropriate manual update hint instead of modifying files automatically.
 
-For standalone archives, both forms show the installed version and instructions for installing a newer archive. Standalone launches skip npm registry checks and update settings.
+Installer-managed standalone installations check `SHA256SUMS` from GitHub Releases (or `CODELIA_RELEASE_BASE_URL`), verify the archive SHA-256 and staged `--version`, install into an immutable `versions/.releases/` tree, and switch symlinks atomically. They support the same `update.mode` (`notify`, `auto`, `off`), `CODELIA_AUTO_UPDATE`, startup notices, and TUI `/update` controls as global npm installations (channel is currently `latest` only).
 
 ## `session` commands
 

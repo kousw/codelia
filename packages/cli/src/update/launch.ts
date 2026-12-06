@@ -1,3 +1,4 @@
+import path from "node:path";
 import { resolveInstallLayout, resolveStoragePaths } from "@codelia/storage";
 import type { StartupConfirmationId } from "../tui/startup-confirmations";
 import { applyUpdate, type CommandRunner } from "./apply";
@@ -5,7 +6,9 @@ import {
 	isMatchingCheckScope,
 	resolveEffectiveChannel,
 	runRegistryCheck,
+	runStandaloneCheck,
 	shouldCheckNow,
+	tryResolveUpdateSourceId,
 } from "./check";
 import { detectInstallMethod, type ResolveNpm } from "./install-method";
 import {
@@ -19,11 +22,7 @@ import {
 	removeNoticeFileSync,
 	writeStartupNoticeFile,
 } from "./notices";
-import {
-	computeRegistryId,
-	type FetchLike,
-	resolveRegistryUrl,
-} from "./registry";
+import type { FetchLike } from "./registry";
 import { isNewerVersion, isValidVersion } from "./semver";
 import { resolveUpdateSettings } from "./settings";
 import { readUpdateState, resolveUpdatePaths } from "./state";
@@ -60,27 +59,18 @@ export type PrepareTuiLaunchOptions = {
 	now?: () => number;
 };
 
-const tryResolveRegistryId = (env: NodeJS.ProcessEnv): string | null => {
-	try {
-		return computeRegistryId(resolveRegistryUrl(env));
-	} catch {
-		return null;
-	}
-};
-
 /**
  * Coordinates interactive TUI self-update:
- * 1. If mode is `auto` and a newer cached version is eligible, applies it in-place
- *    and re-execs the updated launcher.
+ * 1. If mode is `auto` and a newer cached version is eligible, applies it
+ *    (in-place npm global update or immutable standalone tree swap) and
+ *    re-execs the updated launcher.
  * 2. Prepares the startup notice file passed in the TUI launch context.
  * 3. Returns a background check hook to run after the TUI spawns.
  */
 export const prepareTuiLaunch = async (
 	options: PrepareTuiLaunchOptions,
 ): Promise<PrepareTuiLaunchResult> => {
-	if (resolveInstallLayout() === "standalone") {
-		return { kind: "launch", session: NOOP_LAUNCH_UPDATE_SESSION };
-	}
+	const standalone = resolveInstallLayout() === "standalone";
 	const env = options.env ?? process.env;
 	const interactive =
 		options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -92,13 +82,14 @@ export const prepareTuiLaunch = async (
 		interactive,
 		configFile,
 	});
-	const method = options.packageRoot
-		? detectInstallMethod({
-				packageRoot: options.packageRoot,
-				env,
-				resolveNpm: options.resolveNpm,
-			})
-		: null;
+	const method =
+		standalone || options.packageRoot
+			? detectInstallMethod({
+					packageRoot: options.packageRoot,
+					env,
+					resolveNpm: options.resolveNpm,
+				})
+			: null;
 
 	const rawReexecFrom = env[UPDATE_REEXEC_ENV];
 	const reexecFrom = isValidVersion(rawReexecFrom) ? rawReexecFrom : undefined;
@@ -109,17 +100,19 @@ export const prepareTuiLaunch = async (
 
 	let state = await readUpdateState(paths.stateFile);
 
-	const currentRegistryId = tryResolveRegistryId(env);
+	const currentSourceId = tryResolveUpdateSourceId(standalone, env);
 	const effectiveChannel = resolveEffectiveChannel(
 		options.currentVersion,
 		settings.channel,
+		standalone,
 	);
 	const cacheMatchesScope =
-		currentRegistryId !== null &&
+		currentSourceId !== null &&
+		(!standalone || effectiveChannel === "latest") &&
 		isMatchingCheckScope(state, {
 			channel: effectiveChannel,
 			configuredChannel: settings.channel,
-			registryId: currentRegistryId,
+			registryId: currentSourceId,
 		});
 
 	// Apply cached update before launching the TUI when eligible.
@@ -140,13 +133,28 @@ export const prepareTuiLaunch = async (
 			to: cachedTarget,
 			configuredChannel: settings.channel,
 			env,
+			fetchImpl: options.fetchImpl,
 			runner: options.runner,
 			now: options.now,
 		});
 		if (applied.status === "installed") {
 			const reexec = options.reexec ?? reexecLauncher;
+			const nextTarget =
+				method.kind === "standalone" &&
+				method.autoApply.supported &&
+				"standalone" in method.autoApply
+					? {
+							entry: path.join(
+								method.autoApply.standalone.versionsDir,
+								cachedTarget,
+								"bin",
+								"codelia",
+							),
+							direct: true as const,
+						}
+					: { entry: launcherEntry(method.packageRoot) };
 			const exitCode = await reexec({
-				entry: launcherEntry(method.packageRoot),
+				...nextTarget,
 				args: options.args,
 				env: {
 					...env,
@@ -179,20 +187,23 @@ export const prepareTuiLaunch = async (
 	const abortController = new AbortController();
 	const startBackground = async (): Promise<void> => {
 		if (settings.mode === "off" || method?.kind === "development") return;
-		const regId = tryResolveRegistryId(env);
-		if (!regId) return;
+		if (standalone && effectiveChannel !== "latest") return;
+		const sourceId = tryResolveUpdateSourceId(standalone, env);
+		if (!sourceId) return;
 		const latestState = await readUpdateState(paths.stateFile);
 		if (
 			!shouldCheckNow(latestState, {
 				now: options.now?.(),
 				currentVersion: options.currentVersion,
 				configuredChannel: settings.channel,
-				registryId: regId,
+				registryId: sourceId,
+				standalone,
 			})
 		) {
 			return;
 		}
-		await runRegistryCheck({
+		const runCheck = standalone ? runStandaloneCheck : runRegistryCheck;
+		await runCheck({
 			paths,
 			currentVersion: options.currentVersion,
 			configuredChannel: settings.channel,
@@ -200,7 +211,9 @@ export const prepareTuiLaunch = async (
 			fetchImpl: options.fetchImpl,
 			signal: abortController.signal,
 			now: options.now,
-		}).catch(() => undefined);
+		}).catch(() => {
+			// Best-effort background check; failures must never disrupt the TUI session.
+		});
 	};
 
 	const dispose = (): void => {

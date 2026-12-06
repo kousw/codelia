@@ -2,6 +2,10 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { resolveInstallLayout } from "@codelia/storage";
 import { CLI_PACKAGE_NAME } from "./registry";
+import {
+	resolveStandaloneManagedLayout,
+	type StandaloneManagedLayout,
+} from "./standalone-apply";
 
 export type InstallMethodKind =
 	| "standalone"
@@ -20,6 +24,7 @@ export type InstallMethodKind =
 
 export type AutoApplyEligibility =
 	| { supported: true; npmPath: string }
+	| { supported: true; standalone: StandaloneManagedLayout }
 	| { supported: false; reason: string };
 
 export type InstallMethod = {
@@ -127,7 +132,7 @@ const hasMatchingBinLink = (
 };
 
 export type DetectInstallMethodOptions = {
-	packageRoot: string;
+	packageRoot?: string | null;
 	env?: NodeJS.ProcessEnv;
 	platform?: NodeJS.Platform;
 	resolveNpm?: ResolveNpm;
@@ -209,15 +214,27 @@ const EXTERNAL_MANAGER_MATCHERS: ReadonlyArray<{
 export const detectInstallMethod = (
 	options: DetectInstallMethodOptions,
 ): InstallMethod => {
-	if (resolveInstallLayout() === "standalone") {
-		return unsupportedInstall(
-			"standalone",
-			options.packageRoot,
-			"standalone archive installation",
-		);
-	}
 	const platform = options.platform ?? process.platform;
 	const env = options.env ?? process.env;
+	if (resolveInstallLayout() === "standalone") {
+		const resolved = resolveStandaloneManagedLayout({ env, platform });
+		if (!resolved.ok) {
+			return unsupportedInstall(
+				"standalone",
+				resolved.versionRoot || (options.packageRoot ?? ""),
+				resolved.reason,
+			);
+		}
+		return {
+			kind: "standalone",
+			packageRoot: resolved.versionRoot,
+			prefix: resolved.layout.installDir,
+			autoApply: { supported: true, standalone: resolved.layout },
+		};
+	}
+	if (!options.packageRoot) {
+		return unsupportedInstall("unknown", "", "unrecognized package layout");
+	}
 	const resolveNpm = options.resolveNpm ?? resolveNpmBinary;
 
 	let packageRoot = path.resolve(options.packageRoot);

@@ -45,8 +45,9 @@ curl -fsSL -o install.sh https://github.com/kousw/codelia/releases/latest/downlo
 The installer selects the archive for your machine, verifies its SHA-256
 and runs the staged CLI before linking `codelia` into `~/.local/bin`.
 Add that directory to your `PATH` if
-needed. To update, download and run the installer again. Standalone updates
-are manual in the first release.
+needed. Installer-managed standalone installations support `codelia update`,
+TUI `/update`, startup update notifications (`notify` by default), and opt-in
+automatic updates (`auto`), or you can rerun `install.sh` at any time.
 
 ## 2. Set up provider auth
 
