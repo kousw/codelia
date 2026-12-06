@@ -3,10 +3,14 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	appendFileSync,
+	chmodSync,
 	cpSync,
 	existsSync,
 	lstatSync,
+	mkdirSync,
 	readFileSync,
+	realpathSync,
+	statSync,
 	symlinkSync,
 } from "node:fs";
 import path from "node:path";
@@ -214,9 +218,75 @@ function launcherDigest(file) {
 	return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
+function linuxMxcFailureContext(launcher, cloned) {
+	if (process.platform !== "linux") return "";
+	const ancestors = [];
+	for (
+		let current = path.dirname(launcher);
+		;
+		current = path.dirname(current)
+	) {
+		const info = lstatSync(current, { throwIfNoEntry: false });
+		ancestors.push(
+			`${current}:${info ? `${info.uid}:${(info.mode & 0o7777).toString(8)}` : "missing"}`,
+		);
+		if (path.dirname(current) === current) break;
+	}
+	const tools = [
+		"/usr/bin/bwrap",
+		"/bin/bwrap",
+		"/usr/bin/sh",
+		"/bin/sh",
+		"/usr/bin/bash",
+		"/bin/bash",
+	].map((candidate) => {
+		try {
+			const real = realpathSync(candidate);
+			const info = statSync(real);
+			return `${candidate}->${real}:${info.uid}:${(info.mode & 0o7777).toString(8)}`;
+		} catch (error) {
+			return `${candidate}:${error.code ?? error.message}`;
+		}
+	});
+	const cleanProbe = spawnSync(launcher, ["--probe-v4", "/usr/bin/bwrap"], {
+		cwd: "/tmp",
+		env: {},
+		encoding: "utf8",
+		timeout: 6_000,
+		killSignal: "SIGKILL",
+	});
+	const mountinfo = readFileSync("/proc/self/mountinfo", "utf8");
+	return JSON.stringify(
+		{
+			cloned,
+			ancestors,
+			tools,
+			cleanProbe: {
+				status: cleanProbe.status,
+				signal: cleanProbe.signal,
+				stderr: cleanProbe.stderr?.trim(),
+			},
+			mountinfo,
+		},
+		null,
+		2,
+	);
+}
+
 export async function checkMxc(versionRoot, options, temp, requireMxc) {
-	const cloned = path.join(temp, "copied-install", "versions", "smoke");
+	const copiedRoot = path.join(temp, "copied-install");
+	const copiedVersions = path.join(copiedRoot, "versions");
+	const cloned = path.join(copiedVersions, "smoke");
+	mkdirSync(copiedVersions, { recursive: true, mode: 0o755 });
+	chmodSync(copiedRoot, 0o755);
+	chmodSync(copiedVersions, 0o755);
 	cpSync(versionRoot, cloned, { recursive: true });
+	for (const dir of [
+		cloned,
+		path.join(cloned, "bin"),
+		path.join(cloned, "libexec"),
+	])
+		chmodSync(dir, 0o755);
 	const executable = path.join(cloned, "bin", "codelia");
 	const launcher = path.join(cloned, "libexec", "codelia-mxc-launcher");
 	const originalDigest = launcherDigest(launcher);
@@ -251,7 +321,11 @@ export async function checkMxc(versionRoot, options, temp, requireMxc) {
 			});
 		});
 	const original = await echo();
-	assert.equal(original.result?.exit_code, 0, JSON.stringify(original));
+	assert.equal(
+		original.result?.exit_code,
+		0,
+		`${JSON.stringify(original)}\n${linuxMxcFailureContext(launcher, cloned)}`,
+	);
 	assert.equal(original.result.stdout.trim(), "smoke-mxc");
 
 	// Keep the altered copy executable, so signature or loader errors cannot
