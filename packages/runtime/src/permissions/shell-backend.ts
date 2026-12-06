@@ -157,6 +157,16 @@ export type ProtectedShellBackend = {
 	 * Never infer support from installation or OS identity alone.
 	 */
 	supports: (protection: ShellProtection) => boolean;
+	/**
+	 * Side-effect-free capability check used during concurrency preflight.
+	 * Must validate the protection policy without spawning probe subprocesses or
+	 * mutating global caches/stores, returning `false` when host capability has
+	 * not been probed yet.
+	 */
+	supportsCached?: (
+		protection: ShellProtection,
+		options?: { extraReadableDirs?: readonly string[] },
+	) => boolean;
 	/** Optional additional check for the resolved executable, argv or shell dialect. */
 	supportsInvocation?: (
 		invocation: ShellInvocation,
@@ -187,15 +197,30 @@ export const supportsProtectedShell = (
 	backend: ProtectedShellBackend,
 	protection: ShellProtection,
 	invocation?: ShellInvocation,
+	options?: {
+		preflight?: boolean;
+		extraReadableDirs?: readonly string[];
+	},
 ): boolean => {
 	try {
+		// During preflight, require an explicit side-effect-free `supportsCached`
+		// implementation rather than falling back to `supports()` (which may spawn
+		// synchronous capability probes on custom/host backends).
+		const supported =
+			options?.preflight === true
+				? backend.supportsCached
+					? backend.supportsCached(protection, {
+							extraReadableDirs: options.extraReadableDirs,
+						})
+					: false
+				: backend.supports(protection);
 		return (
 			(protection.profile === "full-access" ||
 				((!protection.readOnlyPaths?.length ||
 					backend.supportsReadOnlyPaths === true) &&
 					(!protection.homeDotDirectory ||
 						backend.supportsHomeDotProtection === true))) &&
-			backend.supports(protection) === true &&
+			supported === true &&
 			(!invocation ||
 				!backend.supportsInvocation ||
 				backend.supportsInvocation(invocation, protection) === true)
@@ -810,6 +835,23 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 		return this.available;
 	}
 
+	supportsCached(protection: ShellProtection): boolean {
+		if (
+			process.platform !== "darwin" ||
+			protection.profile === "full-access" ||
+			!protection.binPaths?.length
+		)
+			return false;
+		if (this.launcher === "mxc") {
+			const helper = resolveMxcLauncher(protection);
+			if (!helper || helper.identity !== this.mxcProbe?.identity) return false;
+			if (!this.mxcProbe.available) return false;
+		} else if (this.available !== true) {
+			return false;
+		}
+		return this.supports(protection);
+	}
+
 	supportsLaunchBinding(candidate: LaunchRuleCandidate): boolean {
 		return candidate.rule.template === "bun-typecheck/v1";
 	}
@@ -967,6 +1009,10 @@ export class UserShellBackend implements ProtectedShellBackend {
 
 	supports(protection: ShellProtection): boolean {
 		return protection.profile === "full-access";
+	}
+
+	supportsCached(protection: ShellProtection): boolean {
+		return this.supports(protection);
 	}
 
 	launch(invocation: ShellInvocation, protection: ShellProtection): ShellChild {

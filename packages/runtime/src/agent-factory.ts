@@ -43,7 +43,6 @@ import {
 	describeExecutionEnvironmentHost,
 	logInitialExecutionEnvironmentDebug,
 } from "./execution-environment";
-import { ensureRuntimeShellSnapshot } from "./rpc/shell-snapshot";
 import { persistImageAttachments } from "./image-generation/attachments";
 import { exportImageBytes } from "./image-generation/export";
 import { ImageGenerationError } from "./image-generation/http";
@@ -81,6 +80,7 @@ import {
 	buildConfiguredModelRegistry,
 	getResponsesProvider,
 } from "./responses-provider";
+import { ensureRuntimeShellSnapshot } from "./rpc/shell-snapshot";
 import { createToolContext } from "./rpc/tool";
 import { sendRunStatus } from "./rpc/transport";
 import { requestUiConfirm, requestUiPrompt } from "./rpc/ui-requests";
@@ -102,6 +102,7 @@ import {
 	ATTACHMENT_READ_TOOL_NAME,
 	createAttachmentReadTool,
 } from "./tools/attachment-read";
+import { createToolSchedulingPolicy } from "./tools/concurrency";
 import { createConversationTools } from "./tools/conversation";
 import { createToolSessionContextKey } from "./tools/session-context";
 import { createSubagentTaskTools } from "./tools/task";
@@ -851,6 +852,7 @@ export const createAgentFactory = (
 				toolOutputCache: {
 					totalBudgetTrim: false,
 				},
+				toolScheduling: createToolSchedulingPolicy(),
 				services: {
 					toolOutputCacheStore,
 					...(imageStore

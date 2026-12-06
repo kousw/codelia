@@ -247,3 +247,20 @@ Read-only local image inspection tool.
 ## 8. Edit tool (enhanced behavior)
 
 The `edit` tool semantics are defined in `dev-docs/specs/edit-tool.md`.
+
+---
+
+## 9. Concurrency classification (runtime parallel tool execution)
+
+Implemented (`packages/runtime/src/tools/concurrency.ts`, `packages/runtime/src/permissions/tool-approval.ts`, `packages/runtime/src/permissions/shell-inspection.ts`, `packages/runtime/src/permissions/shell-approval.ts`):
+
+- Concurrency eligibility is never model-supplied; it is registered by `Tool` object identity on unwrapped built-in tools (`sourceClassifiers`) and only propagated into the active `Agent` scheduling policy (`effectiveClassifiers`) when `createRuntimeToolApproval(...).wrap(...)` wraps a verified built-in tool. Unwrapped tools and all `mcp` / `host` / `client` tools remain `"exclusive"`.
+- A tool call may run as `"shared"` only when **both** conditions hold:
+  1. **Non-interference**: the parsed invocation performs no shared-state mutation and has no sibling ordering dependency.
+  2. **Side-effect-free approval preflight**: the same routing function (`routeApproval`) used at execution resolves to `route.kind === "immediate"` without mutating approval/launch stores (aside from idempotent read-only observation memoization), invoking confirmations/auto-review, or spawning capability/snapshot probe subprocesses. Any `review`, `defer`, `human`, or `deny` route (or invalid/aborted/unprobed preflight) fails closed to `"exclusive"`. At execution time `executeRaw` / `authorize` still re-runs full admission.
+- Eligible built-ins (when preflight is `"immediate"`):
+  - Read-only local tools: `read`, `read_line`, `view_image` (local file path only), `attachment_read`, `skill_search`, `todo_read`.
+  - Dry-run previews: `edit` (`dry_run: true` on existing readable/writable target) and `apply_patch` (`dry_run: true`).
+  - Cached output reads: `tool_output_cache`, `tool_output_cache_grep`, `tool_output_cache_line` (only when `ref_id` does not match any `precedingToolCallIds` for the same turn after cache-key normalization; custom cache stores fail closed whenever `precedingToolCallIds` is non-empty).
+  - Read-only local `shell` (`{ mode: "shared", group: "shell", maxParallel: 2 }`): only when parsed command shape is `effects.localRead` with non-empty operations, `!opaque`, no complex/cyclic snapshot aliases, no snapshot function invocations, no special-file/FIFO read operands, `detached_wait: false`, `stdin_mode: "closed"`, no escalation or `additional_write_roots`, confined `investigation` profile (`sandboxMode !== "full-access"`), and `route.kind === "immediate"` (using cached backend support check and pre-initialized shell snapshot epoch when applicable).
+- Explicitly `"exclusive"` (serial barrier): all mutating/network/external/stateful tools, including `write`, `edit` (non-dry-run), `apply_patch` (non-dry-run), `skill_load`, `agents_resolve`, `image_inspect`, `image_generate`, `decision`, `webfetch`, `search`, `conversation_search`, `conversation_read`, `get_goal`, `shell_list`/`shell_status`/`shell_logs`/`shell_result`/`shell_wait`/`shell_cancel`/`shell_stdin_write`, `task_*`, `todo_new`/`todo_append`/`todo_patch`/`todo_clear`, `git` shell commands, and all MCP/host/client tools.

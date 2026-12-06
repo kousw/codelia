@@ -175,6 +175,18 @@ const computeBundleDeliveryDigest = (
  */
 const launchEnvStore = new Map<string, LaunchEnvBundle>();
 
+/**
+ * Pure delivery-digest computation matching `registerLaunchEnvironment` without
+ * mutating `launchEnvStore`. Used by side-effect-free concurrency preflight so
+ * `ShellProtection` (and exact launch rule authority hashes) stay identical.
+ */
+export const computeLaunchEnvironmentId = (
+	resolved: Pick<ResolvedLaunchEnvironment, "env"> & {
+		extraReadableDirs?: readonly string[];
+	},
+): string =>
+	computeBundleDeliveryDigest(resolved.env, resolved.extraReadableDirs ?? []);
+
 export const registerLaunchEnvironment = (
 	resolved: Pick<ResolvedLaunchEnvironment, "env"> & {
 		extraReadableDirs?: readonly string[];

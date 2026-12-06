@@ -25,6 +25,7 @@ import {
 	isBuiltinApplyPatch,
 } from "../tools/apply-patch";
 import { isNativeTuiClientTool } from "../tools/client";
+import { propagateBuiltinToolConcurrency } from "../tools/concurrency";
 import { serializeApprovalInput } from "./approval-input";
 import {
 	bindChildWorkspace,
@@ -38,6 +39,7 @@ import {
 	coversApprovalResource,
 	type ExecutionProfile,
 	type Resource,
+	routeApproval,
 } from "./route";
 import {
 	configuredWorkspaceWrite,
@@ -248,14 +250,12 @@ export const createRuntimeToolApproval = ({
 		{ registration: Registration; files?: BoundFiles }
 	>();
 	const builtinReads = new Map<string, Registration>();
-	const dispatch = async <T>(
+	const prepareApprovalEvaluation = async (
 		registration: Registration,
 		origin: ApprovalOrigin,
 		raw: string,
-		ctx: ToolContext,
-		execute: (consume: () => void) => T | Promise<T>,
 		files?: BoundFiles,
-	): Promise<T> => {
+	) => {
 		const tool = registration.name;
 		const builtin = registration.kind === "builtin";
 		const args = parseRawArgsForPrompt(raw);
@@ -308,21 +308,6 @@ export const createRuntimeToolApproval = ({
 			hasWorkspaceWriteGrant(state, workspace)
 				? "granted"
 				: configuredWorkspaceAccess;
-		const workspaceGrant =
-			workspace &&
-			workspaceAccess === "confirm" &&
-			builtin &&
-			origin === "parent_agent" &&
-			state.effectiveEnvironment.sourcePreset === "tui-local" &&
-			!adapters.approvalToolAuthority &&
-			(tool === "write" || tool === "edit" || tool === "apply_patch") &&
-			files?.resources.length &&
-			files.resources.every(
-				({ operation, target }) =>
-					operation === "write" && isWithin(workspace, target),
-			)
-				? runtimeWorkspaceGrant(state, workspace, owner)
-				: undefined;
 		const localDevelopment =
 			builtin &&
 			["write", "edit", "apply_patch", "image_export"].includes(tool) &&
@@ -368,40 +353,6 @@ export const createRuntimeToolApproval = ({
 					shellPolicyVersion(state, root) === expectedPolicyVersion)) &&
 			(!configuredInvocation || localAllowStillCurrent(configuredInvocation)) &&
 			(files?.current() ?? true);
-		let save:
-			| { description: string; rememberProject: () => Promise<void> }
-			| undefined;
-		if (
-			configuredPolicy &&
-			root &&
-			!explicitlyDenied &&
-			!configuredInvocation &&
-			!files?.resources.length
-		) {
-			const project = realpathSync(root);
-			const store = new ProjectsPolicyStore();
-			const writable = await store.verifyProjectModeWritable(project).then(
-				() => true,
-				() => false,
-			);
-			if (writable)
-				save = {
-					description: `Remember ${tool} for this workspace in your personal permissions.`,
-					rememberProject: async () => {
-						await store.updateRememberedTool(project, tool, true, () => {
-							if (ctx.signal?.aborted || !current())
-								throw new Error("approval_expired");
-						});
-						const version = shellPolicyVersion(state, root);
-						const latest = await shellPolicySnapshot(state, root, version);
-						const saved = latest.allow.find(allowed);
-						if (latest.deny?.some(matchesTool) || !saved)
-							throw new Error("approval_expired");
-						expectedPolicyVersion = version;
-						configuredInvocation = saved;
-					},
-				};
-		}
 		const toolAuthority = () => {
 			const provided = adapters.approvalToolAuthority?.(registration);
 			if (provided) return provided;
@@ -479,6 +430,123 @@ export const createRuntimeToolApproval = ({
 				launchRule: authority.launchRule,
 			};
 		};
+		return {
+			tool,
+			builtin,
+			context,
+			owner,
+			generation,
+			root,
+			workspace,
+			workspaceAccess,
+			configuredPolicy,
+			matchesTool,
+			allowed,
+			explicitlyDenied,
+			getConfiguredInvocation: () => configuredInvocation,
+			updateSavedInvocation: (version: string, saved: PermissionRule): void => {
+				expectedPolicyVersion = version;
+				configuredInvocation = saved;
+			},
+			current,
+			check,
+		};
+	};
+	const preflightImmediate = async (
+		registration: Registration,
+		origin: ApprovalOrigin,
+		raw: string,
+		files: BoundFiles | undefined,
+		signal?: AbortSignal,
+	): Promise<boolean> => {
+		if (signal?.aborted) return false;
+		const evaluated = await prepareApprovalEvaluation(
+			registration,
+			origin,
+			raw,
+			files,
+		);
+		if (signal?.aborted || !evaluated.current()) return false;
+		return routeApproval(evaluated.check()).kind === "immediate";
+	};
+	const dispatch = async <T>(
+		registration: Registration,
+		origin: ApprovalOrigin,
+		raw: string,
+		ctx: ToolContext,
+		execute: (consume: () => void) => T | Promise<T>,
+		files?: BoundFiles,
+	): Promise<T> => {
+		const evaluated = await prepareApprovalEvaluation(
+			registration,
+			origin,
+			raw,
+			files,
+		);
+		const {
+			tool,
+			builtin,
+			context,
+			owner,
+			generation,
+			root,
+			workspace,
+			workspaceAccess,
+			configuredPolicy,
+			matchesTool,
+			allowed,
+			explicitlyDenied,
+			current,
+			check,
+		} = evaluated;
+		const workspaceGrant =
+			workspace &&
+			workspaceAccess === "confirm" &&
+			builtin &&
+			origin === "parent_agent" &&
+			state.effectiveEnvironment.sourcePreset === "tui-local" &&
+			!adapters.approvalToolAuthority &&
+			(tool === "write" || tool === "edit" || tool === "apply_patch") &&
+			files?.resources.length &&
+			files.resources.every(
+				({ operation, target }) =>
+					operation === "write" && isWithin(workspace, target),
+			)
+				? runtimeWorkspaceGrant(state, workspace, owner)
+				: undefined;
+		let save:
+			| { description: string; rememberProject: () => Promise<void> }
+			| undefined;
+		if (
+			configuredPolicy &&
+			root &&
+			!explicitlyDenied &&
+			!evaluated.getConfiguredInvocation() &&
+			!files?.resources.length
+		) {
+			const project = realpathSync(root);
+			const store = new ProjectsPolicyStore();
+			const writable = await store.verifyProjectModeWritable(project).then(
+				() => true,
+				() => false,
+			);
+			if (writable)
+				save = {
+					description: `Remember ${tool} for this workspace in your personal permissions.`,
+					rememberProject: async () => {
+						await store.updateRememberedTool(project, tool, true, () => {
+							if (ctx.signal?.aborted || !current())
+								throw new Error("approval_expired");
+						});
+						const version = shellPolicyVersion(state, root);
+						const latest = await shellPolicySnapshot(state, root, version);
+						const saved = latest.allow.find(allowed);
+						if (latest.deny?.some(matchesTool) || !saved)
+							throw new Error("approval_expired");
+						evaluated.updateSavedInvocation(version, saved);
+					},
+				};
+		}
 		return dispatcher.dispatch({
 			request: {
 				id: randomUUID(),
@@ -537,6 +605,93 @@ export const createRuntimeToolApproval = ({
 			throw error;
 		}
 	};
+	const resolveInvocationFiles = async (
+		mode: "execute" | "preflight",
+		tool: Tool,
+		kind: Registration["kind"],
+		patchUsesRegisteredHandler: boolean,
+		invocationInput: string,
+		context?: ToolContext,
+		operatorId?: string,
+	): Promise<{ files?: BoundFiles; ctx?: ToolContext }> => {
+		const scope =
+			builtinNames.has(tool.name) && kind === "builtin" && sandboxKey
+				? fileRequests(tool.name, invocationInput)
+				: [];
+		if (!scope.length || !sandboxKey) {
+			return { ctx: context };
+		}
+		if (mode === "execute" && !context) {
+			throw new Error("Missing execution context for file binding");
+		}
+		const sandbox = context
+			? await context.resolve(sandboxKey)
+			: await sandboxKey.create();
+		const selected = scope.map((entry) =>
+			sandbox.selectFile(
+				entry.operand,
+				entry.access,
+				entry.patchKind === "delete" || entry.patchKind === "move",
+			),
+		);
+		const patchPreview =
+			patchUsesRegisteredHandler &&
+			selected.every(({ access }) => access === "read");
+		if (
+			patchPreview &&
+			selected.some(({ target }) => !isWithin(sandbox.rootDir, target))
+		)
+			throw new Error("Patch preview path escapes the workspace");
+		const ordinaryPatch =
+			patchUsesRegisteredHandler &&
+			sandbox.hasResourceProtection &&
+			scope.every(({ patchKind }, index) =>
+				patchKind === "add"
+					? selected[index].identity === null
+					: patchKind === "update" && selected[index].identity !== null,
+			);
+		if (
+			patchUsesRegisteredHandler &&
+			sandbox.hasResourceProtection &&
+			!patchPreview
+		)
+			checkPatchTargetsAreIndependent(selected);
+		const bound = mode === "execute" ? sandbox.bindFiles(selected) : undefined;
+		const needsDirectoryMutation = scope.some(
+			(entry, index) =>
+				entry.requiresDirectoryMutation ||
+				(entry.access === "write" && selected[index].identity === null),
+		);
+		const enforceable =
+			!needsDirectoryMutation ||
+			(mode === "execute" && sandbox.supportsDirectoryMutation());
+		const files: BoundFiles = {
+			current: () =>
+				mode === "preflight" ? true : (bound?.fileBindingsCurrent() ?? false),
+			resources: selected.map(({ target, access }) => ({
+				operation: access,
+				target,
+			})),
+			enforceable,
+			...(patchUsesRegisteredHandler
+				? {
+						deferConsumption: true,
+						ordinaryPatch,
+						patchPreview,
+					}
+				: {}),
+		};
+		if (mode === "preflight" || !context || !bound) {
+			return { files };
+		}
+		const nextCtx: ToolContext = {
+			...context,
+			resolve: <T>(key: DependencyKey<T>) =>
+				key === sandboxKey ? Promise.resolve(bound as T) : context.resolve(key),
+		};
+		if (operatorId) setOperatorContext(nextCtx, operatorId);
+		return { files, ctx: nextCtx };
+	};
 	const wrap = (
 		tool: Tool,
 		kind: Registration["kind"],
@@ -574,75 +729,17 @@ export const createRuntimeToolApproval = ({
 				const invocationInput = prepared
 					? serializeApprovalInput(prepared.input)
 					: raw;
-				const scope =
-					builtinNames.has(tool.name) && kind === "builtin" && sandboxKey
-						? fileRequests(tool.name, invocationInput)
-						: [];
-				let ctx = context;
-				let files: BoundFiles | undefined;
-				if (scope.length && sandboxKey) {
-					const sandbox = await context.resolve(sandboxKey);
-					const selected = scope.map((entry) =>
-						sandbox.selectFile(
-							entry.operand,
-							entry.access,
-							entry.patchKind === "delete" || entry.patchKind === "move",
-						),
-					);
-					const patchPreview =
-						patchUsesRegisteredHandler &&
-						selected.every(({ access }) => access === "read");
-					if (
-						patchPreview &&
-						selected.some(({ target }) => !isWithin(sandbox.rootDir, target))
-					)
-						throw new Error("Patch preview path escapes the workspace");
-					const ordinaryPatch =
-						patchUsesRegisteredHandler &&
-						sandbox.hasResourceProtection &&
-						scope.every(({ patchKind }, index) =>
-							patchKind === "add"
-								? selected[index].identity === null
-								: patchKind === "update" && selected[index].identity !== null,
-						);
-					if (
-						patchUsesRegisteredHandler &&
-						sandbox.hasResourceProtection &&
-						!patchPreview
-					)
-						checkPatchTargetsAreIndependent(selected);
-					const bound = sandbox.bindFiles(selected);
-					const needsDirectoryMutation = scope.some(
-						(entry, index) =>
-							entry.requiresDirectoryMutation ||
-							(entry.access === "write" && selected[index].identity === null),
-					);
-					const enforceable =
-						!needsDirectoryMutation || sandbox.supportsDirectoryMutation();
-					files = {
-						current: () => bound.fileBindingsCurrent(),
-						resources: selected.map(({ target, access }) => ({
-							operation: access,
-							target,
-						})),
-						enforceable,
-						...(patchUsesRegisteredHandler
-							? {
-									deferConsumption: true,
-									ordinaryPatch,
-									patchPreview,
-								}
-							: {}),
-					};
-					ctx = {
-						...context,
-						resolve: <T>(key: DependencyKey<T>) =>
-							key === sandboxKey
-								? Promise.resolve(bound as T)
-								: context.resolve(key),
-					};
-					if (operatorId) setOperatorContext(ctx, operatorId);
-				}
+				const resolved = await resolveInvocationFiles(
+					"execute",
+					tool,
+					kind,
+					patchUsesRegisteredHandler,
+					invocationInput,
+					context,
+					operatorId,
+				);
+				let ctx = resolved.ctx ?? context;
+				const files = resolved.files;
 				if (
 					state.approvalContext() !== invocationContext ||
 					context.signal?.aborted
@@ -669,6 +766,49 @@ export const createRuntimeToolApproval = ({
 				);
 			},
 		};
+		// Only verified built-ins propagate concurrency classifiers into the
+		// Agent scheduling policy (which runs exclusively for parent_agent turns).
+		// If policy/context mutates between preflight and execution (TOCTOU),
+		// `executeRaw` still re-evaluates full admission and `requestUiConfirm`
+		// serializes any fallback modal dialog.
+		if (kind === "builtin" && builtinNames.has(tool.name) && !internal) {
+			propagateBuiltinToolConcurrency(tool, wrapped, async (raw, ctx) => {
+				if (ctx.signal?.aborted) return false;
+				try {
+					const prepared = prepareToolInvocation(tool, raw);
+					if (!prepared) tool.validateRaw?.(raw);
+					const invocationInput = prepared
+						? serializeApprovalInput(prepared.input)
+						: raw;
+					const { files } = await resolveInvocationFiles(
+						"preflight",
+						tool,
+						kind,
+						builtinPatch && prepared !== undefined,
+						invocationInput,
+					);
+					return await preflightImmediate(
+						registration,
+						"parent_agent",
+						invocationInput,
+						files,
+						ctx.signal,
+					);
+				} catch {
+					// Preflight errors fail closed so the call runs exclusively.
+					return false;
+				}
+			});
+		} else if (
+			kind === "builtin" &&
+			builtinNames.has(tool.name) &&
+			internal &&
+			tool.name === "shell"
+		) {
+			// `shell` is an internal-approval built-in whose own `authorizeShell.classifyConcurrency`
+			// performs the full side-effect-free `routeApproval(...).kind === "immediate"` preflight.
+			propagateBuiltinToolConcurrency(tool, wrapped);
+		}
 		securedTools.add(wrapped);
 		return wrapped;
 	};
