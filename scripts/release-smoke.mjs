@@ -187,7 +187,16 @@ const main = async () => {
 
 		console.log(`Release smoke passed on ${key}.`);
 	} finally {
-		rmSync(tempRoot, { recursive: true, force: true });
+		try {
+			rmSync(tempRoot, {
+				recursive: true,
+				force: true,
+				maxRetries: 5,
+				retryDelay: 100,
+			});
+		} catch {
+			// Best-effort temp cleanup: never mask a smoke-check assertion failure.
+		}
 	}
 };
 

@@ -260,7 +260,7 @@ export const checkInstalledAutoReview = async (projectDir, tempRoot) => {
 	env.GEMINI_API_KEY = "fixture-google-key";
 	env.ANTHROPIC_API_KEY = "fixture-anthropic-key";
 	const screens = [];
-	const [initialized, enabled, following, picked, status, disabled] =
+	const [initialized, autoEnabled, reviewOff, picked, status, disabled] =
 		await runInstalledRpc(
 			projectDir,
 			env,
@@ -279,22 +279,33 @@ export const checkInstalledAutoReview = async (projectDir, tempRoot) => {
 					},
 				},
 				{ method: "auto_review.configure", params: { action: "pick" } },
-				{ method: "auto_review.configure", params: { action: "pick" } },
-				{ method: "auto_review.configure", params: { action: "pick" } },
+				{ method: "auto_review.configure", params: { action: "global" } },
+				{ method: "auto_review.configure", params: { action: "global" } },
 				{ method: "auto_review.configure", params: { action: "status" } },
 				{ method: "auto_review.configure", params: { action: "off" } },
 			],
 			(message, requestIndex) => {
 				assert.equal(message.method, "ui.pick.request");
 				screens.push([requestIndex, message.params.title]);
-				if (message.params.title === "Select an Auto approve mode") {
-					const mode = ["enable", "follow", "pin"][requestIndex - 1];
-					assert.ok(mode);
-					assert.ok(message.params.items.some(({ id }) => id === mode));
-					return { ids: [mode] };
+				if (message.params.title === "Auto approve (this workspace)") {
+					assert.ok(message.params.items.some(({ id }) => id === "auto"));
+					return { ids: ["auto"] };
 				}
-				assert.equal(message.params.title, "Select an Auto approve model");
-				assert.equal(message.params.items.length, 8);
+				if (message.params.title === "Auto approve (global settings)") {
+					assert.ok(
+						message.params.items.some(({ id }) => id === "review_model"),
+					);
+					return { ids: ["review_model"] };
+				}
+				assert.equal(
+					message.params.title,
+					"Select global Auto approve review model",
+				);
+				assert.equal(message.params.items.length, 10);
+				if (requestIndex === 2) {
+					assert.ok(message.params.items.some(({ id }) => id === "off"));
+					return { ids: ["off"] };
+				}
 				const item = message.params.items.find(
 					({ id }) => id === "anthropic/claude-haiku-5-5",
 				);
@@ -306,10 +317,11 @@ export const checkInstalledAutoReview = async (projectDir, tempRoot) => {
 			},
 		);
 	assert.deepEqual(screens, [
-		[1, "Select an Auto approve mode"],
-		[2, "Select an Auto approve mode"],
-		[3, "Select an Auto approve mode"],
-		[3, "Select an Auto approve model"],
+		[1, "Auto approve (this workspace)"],
+		[2, "Auto approve (global settings)"],
+		[2, "Select global Auto approve review model"],
+		[3, "Auto approve (global settings)"],
+		[3, "Select global Auto approve review model"],
 	]);
 	assert.equal(
 		initialized.result?.server_capabilities?.supports_auto_review_configure,
@@ -319,12 +331,13 @@ export const checkInstalledAutoReview = async (projectDir, tempRoot) => {
 		initialized.result?.tui?.auto_review_confined_launch_enabled,
 		false,
 	);
-	assert.equal(enabled.result?.confined_launch_enabled, true);
-	assert.equal(enabled.result?.state, "off");
-	assert.equal(following.result?.mode, "follow");
-	assert.equal(following.result?.confined_launch_enabled, true);
-	assert.equal(following.result?.state, "active");
-	assert.equal(following.result?.provider, "google");
+	assert.equal(autoEnabled.result?.confined_launch_enabled, true);
+	assert.equal(autoEnabled.result?.confined_launch_source, "workspace");
+	assert.equal(autoEnabled.result?.mode, "follow");
+	assert.equal(autoEnabled.result?.state, "active");
+	assert.equal(autoEnabled.result?.provider, "google");
+	assert.equal(reviewOff.result?.confined_launch_enabled, true);
+	assert.equal(reviewOff.result?.state, "off");
 	assert.equal(picked.result?.state, "active");
 	assert.equal(status.result?.state, "active");
 	assert.equal(status.result?.confined_launch_enabled, true);
