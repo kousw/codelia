@@ -1,6 +1,6 @@
 [package]
 name = "codelia-helper"
-version = "0.1.99"
+version = "0.1.100"
 edition = "2021"
 publish = false
 license = "MIT"

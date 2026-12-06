@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/config-loader",
-	"version": "0.1.99",
+	"version": "0.1.100",
 	"license": "MIT",
 	"type": "module",
 	"files": [
@@ -21,8 +21,8 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@codelia/config": "0.1.99",
-		"@codelia/storage": "0.1.99",
+		"@codelia/config": "0.1.100",
+		"@codelia/storage": "0.1.100",
 		"cosmiconfig": "^9.0.0"
 	},
 	"publishConfig": {
