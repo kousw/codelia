@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/storage",
-	"version": "0.1.96",
+	"version": "0.1.97",
 	"license": "MIT",
 	"type": "module",
 	"engines": {
@@ -24,18 +24,18 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@codelia/core": "0.1.96",
-		"@codelia/logger": "0.1.96",
-		"@codelia/shared-types": "0.1.96",
+		"@codelia/core": "0.1.97",
+		"@codelia/logger": "0.1.97",
+		"@codelia/shared-types": "0.1.97",
 		"better-sqlite3": "^12.6.2",
 		"image-size": "^2.0.2"
 	},
 	"optionalDependencies": {
-		"@codelia/tui-darwin-arm64": "0.1.96",
-		"@codelia/tui-darwin-x64": "0.1.96",
-		"@codelia/tui-linux-arm64": "0.1.96",
-		"@codelia/tui-linux-x64": "0.1.96",
-		"@codelia/tui-win32-x64": "0.1.96"
+		"@codelia/tui-darwin-arm64": "0.1.97",
+		"@codelia/tui-darwin-x64": "0.1.97",
+		"@codelia/tui-linux-arm64": "0.1.97",
+		"@codelia/tui-linux-x64": "0.1.97",
+		"@codelia/tui-win32-x64": "0.1.97"
 	},
 	"publishConfig": {
 		"access": "public"
