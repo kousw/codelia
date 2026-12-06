@@ -347,7 +347,7 @@ describe("one-command unsandboxed escalation", () => {
 		expect(confirm.launches).toEqual(["user:full-access"]);
 	});
 
-	test("explicit deny rules block escalation for parsed, opaque, and indirect wrapper commands", async () => {
+	test("explicit deny rules block escalation for parsed and wrapper-prefixed commands", async () => {
 		const parsed = setup({
 			autoReview: true,
 			deny: [{ tool: "shell", command: "gh" }],
@@ -357,25 +357,23 @@ describe("one-command unsandboxed escalation", () => {
 		expect(parsed.prompts).toHaveLength(0);
 		expect(parsed.launches).toEqual([]);
 
-		const opaque = setup({
+		const wrapped = setup({
 			autoReview: true,
 			deny: [{ tool: "shell", command: "rm" }],
 		});
-		await expect(
-			opaque.run({ source: "cat <<EOF\nhello\nEOF" }),
-		).rejects.toThrow("deny_rule_unverifiable");
 		for (const wrapper of [
 			"env rm -rf x",
+			"timeout 30 rm -rf x",
 			"bash -c 'rm -rf x'",
 			"sudo rm -rf x",
 		]) {
-			await expect(opaque.run({ source: wrapper })).rejects.toThrow(
-				"deny_rule_unverifiable",
+			await expect(wrapped.run({ source: wrapper })).rejects.toThrow(
+				"legacy_deny_rule",
 			);
 		}
-		expect(opaque.reviews).toHaveLength(0);
-		expect(opaque.prompts).toHaveLength(0);
-		expect(opaque.launches).toEqual([]);
+		expect(wrapped.reviews).toHaveLength(0);
+		expect(wrapped.prompts).toHaveLength(0);
+		expect(wrapped.launches).toEqual([]);
 	});
 
 	test("keeps the protected-path warning in the first preview section for compact shell pickers", async () => {

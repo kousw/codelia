@@ -40,8 +40,10 @@ import {
 } from "./route";
 import { matchesShellAllow } from "./shell-allow";
 import {
+	analyzeShell,
 	isSimpleAndChain,
 	type ShellInvocation,
+	type ShellOperation,
 	singleCommandWords,
 } from "./shell-analysis";
 import {
@@ -60,8 +62,9 @@ import {
 	workspacePathProtection,
 } from "./shell-backend";
 import {
+	extractInlineShellScript,
 	extractInterpreterScriptTarget,
-	hasNonExecutingOperands,
+	unwrapShellCommandForDeny,
 } from "./shell-command-policy";
 import {
 	inspectShellInvocation,
@@ -95,7 +98,7 @@ import {
 	resolveSystemShell,
 } from "./user-shell/system-shell";
 import type { EnvironmentEpoch } from "./user-shell/types";
-import { isShellPermissionRule, matchBashRule } from "./utils";
+import { matchBashRule } from "./utils";
 
 export type ShellAuthority = Readonly<{
 	investigation: boolean;
@@ -134,7 +137,7 @@ export type ShellApprovalInput = {
 	/** Optional caller-supplied display-only explanation for human confirmation. */
 	justification?: string;
 	/** Initial ceiling of an admitted child, supplied only by its parent channel. */
-	childSandboxCeiling?: "readonly" | "workspace-write";
+	childSandboxCeiling?: SandboxMode;
 	/** Target and protection snapshot supplied by the child task's parent channel. */
 	childWorkspace?: ChildWorkspaceBinding;
 	childProtectedPaths?: readonly string[];
@@ -240,6 +243,7 @@ export const createShellAuthorizer = ({
 	autoReviewEnabled,
 	confinedLaunchRevision,
 	confinedLaunchUnavailable,
+	fullAccessAutoAllow = false,
 	allowSharedGitObjects = false,
 	allowGitWrites = false,
 	allowsAdditionalWrite,
@@ -279,6 +283,8 @@ export const createShellAuthorizer = ({
 	autoReviewEnabled?: () => boolean;
 	confinedLaunchRevision?: () => string | undefined;
 	confinedLaunchUnavailable?: () => boolean;
+	/** `full-access` runs all non-denied shell commands without confirmation. */
+	fullAccessAutoAllow?: boolean;
 	allowSharedGitObjects?: boolean;
 	/**
 	 * Explicit opt-in to open workspace-root Git metadata writes on backends
@@ -568,10 +574,7 @@ export const createShellAuthorizer = ({
 				return undefined;
 			}
 		};
-		const knownCommands =
-			effects.localRead || effects.fullAccessInspectable
-				? bindKnownCommands()
-				: undefined;
+		const knownCommands = effects.localRead ? bindKnownCommands() : undefined;
 		const localRead = effects.localRead && knownCommands !== undefined;
 		const resource: Resource = Object.freeze(
 			escalated
@@ -821,8 +824,6 @@ export const createShellAuthorizer = ({
 			reviewed = resolveReviewedDirectory();
 		}
 		const reviewedDirectory = reviewed?.path;
-		const knownFullAccessLaunch =
-			effects.fullAccessInspectable && knownCommands !== undefined;
 		const opaqueReason =
 			directoryChange && !reviewedDirectory
 				? "unbound_working_directory"
@@ -830,9 +831,7 @@ export const createShellAuthorizer = ({
 					? "interactive_stdin"
 					: effects.humanOnly === "indirect_execution"
 						? "indirect_execution"
-						: profile === "full-access" && !knownFullAccessLaunch
-							? "unrestricted_program"
-							: undefined;
+						: undefined;
 		const reviewable =
 			!operatorProbe &&
 			!analysis.opaque &&
@@ -959,7 +958,7 @@ export const createShellAuthorizer = ({
 			!effects.indirectExecution &&
 			escalatedInterpreterScriptsInspectable &&
 			escalatedSnapshotFunctions.allEligibleForAutoReview &&
-			(opaqueReason === undefined || opaqueReason === "unrestricted_program");
+			opaqueReason === undefined;
 		const usesAutoReview =
 			usesConfinedAutoReview || escalatedAutoReviewEligible;
 		const initialPolicy = policy();
@@ -973,40 +972,49 @@ export const createShellAuthorizer = ({
 			? confinedLaunchRevision?.()
 			: undefined;
 		const autoLaunch = launchRevision !== undefined;
-		const bindDenyOperations = () => {
-			if (
-				analysis.opaque ||
-				(invocation.kind === "source" && !fixedShell) ||
-				backend.supportsCommandBinding !== true
-			)
-				return undefined;
-			try {
-				const bound = [];
-				for (const operation of effects.indirectOperations) {
-					if (!hasNonExecutingOperands(operation)) return undefined;
-					const [name, ...args] = operation.argv;
-					const executable = bindKnownSystemExecutable(
-						name,
-						binPaths,
-						commandPathPolicy,
-						invocation.kind === "argv",
-					);
-					if (!executable) return undefined;
-					bound.push({ executable, args, identity: fileIdentity(executable) });
+		const fullAccessImmediate = fullAccessAutoAllow && !escalated;
+		const collectDenyMatchStrings = (
+			operations: readonly ShellOperation[],
+			depth = 0,
+		): string[] => {
+			const matches: string[] = [];
+			for (const operation of operations) {
+				for (const unwrapped of unwrapShellCommandForDeny(operation.argv)) {
+					matches.push(unwrapped.join(" "));
+					const head = unwrapped[0];
+					if (head && !head.includes("/") && !head.includes("\\")) {
+						try {
+							const resolved = resolveShellExecutable(head, binPaths, cwd);
+							if (resolved && resolved !== head) {
+								matches.push([resolved, ...unwrapped.slice(1)].join(" "));
+							}
+						} catch {
+							// Unresolvable command names still match against their literal argv above.
+						}
+					}
+					if (depth < 2) {
+						const inlineScript = extractInlineShellScript(unwrapped);
+						if (inlineScript) {
+							matches.push(inlineScript);
+							const inner = analyzeShell({
+								kind: "source",
+								dialect: "bash",
+								executable: "bash",
+								options: ["-c"],
+								source: inlineScript,
+							});
+							if (inner.operations.length > 0) {
+								matches.push(
+									...collectDenyMatchStrings(inner.operations, depth + 1),
+								);
+							}
+						}
+					}
 				}
-				return bound;
-			} catch {
-				return undefined;
 			}
+			return matches;
 		};
-		const boundDenyOperations =
-			(autoLaunch || escalated) &&
-			effects.indirectExecution &&
-			[...(input.deny ?? []), ...(initialPolicy.deny ?? [])].some(
-				isShellPermissionRule,
-			)
-				? bindDenyOperations()
-				: undefined;
+		const denyMatchStrings = collectDenyMatchStrings(analysis.operations);
 		const bindEscalatedTargets = (): string | undefined => {
 			if (!escalated || analysis.opaque) return undefined;
 			const currentReviewedDirectory = reviewed
@@ -1097,24 +1105,9 @@ export const createShellAuthorizer = ({
 								rule,
 								[candidate.rule.executable, ...candidate.rule.args].join(" "),
 							)) ||
-						analysis.operations.some(({ argv }) =>
-							matchBashRule(rule, argv.join(" ")),
-						) ||
-						boundDenyOperations?.some(({ executable, args }) =>
-							matchBashRule(rule, [executable, ...args].join(" ")),
-						),
+						denyMatchStrings.some((command) => matchBashRule(rule, command)),
 				);
-			const denyUnverifiable =
-				(analysis.opaque ||
-					((autoLaunch || autoReview || escalated) &&
-						((effects.indirectExecution && !boundDenyOperations) ||
-							opaqueReason === "unbound_working_directory"))) &&
-				denyRules.some(isShellPermissionRule);
-			const explicitDeny = denyMatched
-				? "legacy_deny_rule"
-				: denyUnverifiable
-					? "deny_rule_unverifiable"
-					: undefined;
+			const explicitDeny = denyMatched ? "legacy_deny_rule" : undefined;
 			const reviewCategory = (
 				autoReview
 					? reviewCoverageDiagnostic === undefined
@@ -1171,6 +1164,7 @@ export const createShellAuthorizer = ({
 				requireAnalysis,
 				autoReview,
 				confinedAutoLaunch: autoLaunch,
+				...(fullAccessImmediate ? { fullAccessAutoAllow: true } : {}),
 				...(reviewCategory ? { reviewCategory } : {}),
 				...(externalMutation
 					? { humanOnly: "external_mutation" as const }
@@ -1201,9 +1195,6 @@ export const createShellAuthorizer = ({
 				return (
 					context() === initialContext &&
 					(!autoLaunch || confinedLaunchRevision?.() === launchRevision) &&
-					(!boundDenyOperations ||
-						JSON.stringify(bindDenyOperations()) ===
-							JSON.stringify(boundDenyOperations)) &&
 					(!escalatedTargetBinding ||
 						bindEscalatedTargets() === escalatedTargetBinding) &&
 					(!reviewed ||

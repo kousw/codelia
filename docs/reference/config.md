@@ -182,7 +182,7 @@ Allowed values for `experimental.openai.websocket_mode`:
 
 ### `permissions`
 
-Explicit deny rules still apply to tool admission. Save new launch rules through the structured approval screen. Positive entries in old config files are migration data.
+Explicit deny rules apply across all sandbox modes (including `full-access`). Shell deny rules match direct commands, transparent wrapper-prefixed invocations (`env`, `timeout`, `time`, `nice`, `nohup`, `command`, `builtin`, `sudo`, etc.), and parsed inline `-c` shell scripts. Save new launch rules through the structured approval screen. Positive entries in old config files are migration data.
 
 ```json
 {

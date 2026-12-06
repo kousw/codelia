@@ -459,17 +459,6 @@ export function classifyShellOperations(
 		["destructive", "external_mutation", "indirect_execution"] as const
 	).find((reason) => reasons.has(reason));
 	const localRead = !analysis.opaque && analysis.operations.every(builtinRead);
-	const fullAccessInspectable =
-		!analysis.opaque &&
-		!analysis.compound &&
-		analysis.operations.length === 1 &&
-		analysis.operations.every(({ argv: [program, ...args] }) => {
-			const name = systemName(program);
-			return (
-				(readCommands.has(name) && args.length === 0) ||
-				(name === "uname" && args.length === 1 && /^-[asnrmvp]$/u.test(args[0]))
-			);
-		});
 	const investigation =
 		!analysis.opaque &&
 		analysis.operations.every(
@@ -483,8 +472,341 @@ export function classifyShellOperations(
 		indirectOperations,
 		localRead,
 		investigation,
-		fullAccessInspectable,
 	};
+}
+
+const inlineShellNames = new Set(["sh", "bash", "zsh", "dash", "fish"]);
+
+const splitEnvSplitString = (value: string): string[] => {
+	const tokens: string[] = [];
+	let current = "";
+	let inSingle = false;
+	let inDouble = false;
+	let hasToken = false;
+	for (let index = 0; index < value.length; index += 1) {
+		const ch = value[index];
+		if (inSingle) {
+			if (ch === "'") {
+				inSingle = false;
+			} else {
+				current += ch;
+			}
+			continue;
+		}
+		if (inDouble) {
+			if (ch === '"') {
+				inDouble = false;
+			} else if (ch === "\\" && index + 1 < value.length) {
+				index += 1;
+				current += value[index];
+			} else {
+				current += ch;
+			}
+			continue;
+		}
+		if (ch === "'") {
+			inSingle = true;
+			hasToken = true;
+			continue;
+		}
+		if (ch === '"') {
+			inDouble = true;
+			hasToken = true;
+			continue;
+		}
+		if (ch === "\\" && index + 1 < value.length) {
+			index += 1;
+			current += value[index];
+			hasToken = true;
+			continue;
+		}
+		if (/\s/u.test(ch)) {
+			if (hasToken) {
+				tokens.push(current);
+				current = "";
+				hasToken = false;
+			}
+			continue;
+		}
+		current += ch;
+		hasToken = true;
+	}
+	if (hasToken) tokens.push(current);
+	return tokens;
+};
+
+const unwrapSingleWrapper = (argv: readonly string[]): string[] | undefined => {
+	if (argv.length < 2) return undefined;
+	const name = path.basename(argv[0]);
+	let i = 1;
+	switch (name) {
+		case "nohup":
+		case "noglob":
+		case "builtin":
+			if (argv[i] === "--") i += 1;
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "exec":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				if (arg === "-a") {
+					i += 2;
+					continue;
+				}
+				if (/^-[cl]+$/u.test(arg)) {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "command":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				// `command -v` / `-V` only inspect command lookup and do not execute the operand.
+				if (/^-[pvV]*[vV][pvV]*$/u.test(arg)) {
+					return undefined;
+				}
+				if (arg === "-p") {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "time":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				if (
+					arg === "-f" ||
+					arg === "--format" ||
+					arg === "-o" ||
+					arg === "--output"
+				) {
+					i += 2;
+					continue;
+				}
+				if (arg.startsWith("-")) {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "nice":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				if (arg === "-n" || arg === "--adjustment") {
+					i += 2;
+					continue;
+				}
+				if (arg.startsWith("-")) {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "env":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				if (arg === "-S" || arg === "--split-string") {
+					const split =
+						i + 1 < argv.length ? splitEnvSplitString(argv[i + 1]) : [];
+					if (split.length > 0) {
+						return ["env", ...split, ...argv.slice(i + 2)];
+					}
+					i += 2;
+					continue;
+				}
+				if (arg.startsWith("--split-string=")) {
+					const split = splitEnvSplitString(
+						arg.slice("--split-string=".length),
+					);
+					if (split.length > 0) {
+						return ["env", ...split, ...argv.slice(i + 1)];
+					}
+					i += 1;
+					continue;
+				}
+				if (arg.startsWith("-S") && arg.length > 2) {
+					const split = splitEnvSplitString(arg.slice(2));
+					if (split.length > 0) {
+						return ["env", ...split, ...argv.slice(i + 1)];
+					}
+					i += 1;
+					continue;
+				}
+				if (
+					arg === "-u" ||
+					arg === "--unset" ||
+					arg === "-C" ||
+					arg === "--chdir"
+				) {
+					i += 2;
+					continue;
+				}
+				if (arg.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg)) {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "timeout":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				if (
+					arg === "-s" ||
+					arg === "--signal" ||
+					arg === "-k" ||
+					arg === "--kill-after"
+				) {
+					i += 2;
+					continue;
+				}
+				if (arg.startsWith("-")) {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			// Skip timeout duration operand.
+			i += 1;
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "stdbuf":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				if (
+					arg === "-i" ||
+					arg === "-o" ||
+					arg === "-e" ||
+					arg === "--input" ||
+					arg === "--output" ||
+					arg === "--error"
+				) {
+					i += 2;
+					continue;
+				}
+				if (arg.startsWith("-")) {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			return i < argv.length ? argv.slice(i) : undefined;
+		case "sudo":
+		case "doas":
+			while (i < argv.length) {
+				const arg = argv[i];
+				if (arg === "--") {
+					i += 1;
+					break;
+				}
+				if (
+					arg === "-u" ||
+					arg === "-g" ||
+					arg === "-C" ||
+					arg === "-D" ||
+					arg === "-h" ||
+					arg === "-p" ||
+					arg === "-r" ||
+					arg === "-R" ||
+					arg === "-t" ||
+					arg === "-T" ||
+					arg === "-U"
+				) {
+					i += 2;
+					continue;
+				}
+				if (arg.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg)) {
+					i += 1;
+					continue;
+				}
+				break;
+			}
+			return i < argv.length ? argv.slice(i) : undefined;
+		default:
+			return undefined;
+	}
+};
+
+/**
+ * Peel transparent command wrappers (e.g. `timeout`, `env`, `nice`, `nohup`,
+ * `command`, `builtin`, `sudo`) so `permissions.deny` rules match wrapped commands.
+ */
+export function unwrapShellCommandForDeny(argv: readonly string[]): string[][] {
+	const results: string[][] = [];
+	let current = [...argv];
+	for (let depth = 0; depth < 8 && current.length > 0; depth += 1) {
+		results.push(current);
+		const next = unwrapSingleWrapper(current);
+		if (!next || next.length === 0) break;
+		current = next;
+	}
+	return results;
+}
+
+/** Extract the inline `-c` script string from a direct shell invocation (e.g. `bash -c '...'`). */
+export function extractInlineShellScript(
+	argv: readonly string[],
+): string | undefined {
+	if (argv.length < 3 || !inlineShellNames.has(path.basename(argv[0])))
+		return undefined;
+	let sawC = false;
+	for (let i = 1; i < argv.length; i += 1) {
+		const arg = argv[i];
+		if (arg === "--") {
+			return sawC && i + 1 < argv.length ? argv[i + 1] : undefined;
+		}
+		if (
+			arg === "-o" ||
+			arg === "+o" ||
+			arg === "-O" ||
+			arg === "+O" ||
+			arg === "--rcfile" ||
+			arg === "--init-file"
+		) {
+			i += 1;
+			continue;
+		}
+		if (arg === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/u.test(arg)) {
+			sawC = true;
+			continue;
+		}
+		if (arg.startsWith("-") || arg.startsWith("+")) {
+			continue;
+		}
+		return sawC ? arg : undefined;
+	}
+	return undefined;
 }
 
 /** Check only literal forms whose behavior is known for a bound system executable. */

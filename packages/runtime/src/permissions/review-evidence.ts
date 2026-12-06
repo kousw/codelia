@@ -143,7 +143,6 @@ const shellRequest = z.object({
 		.enum([
 			"indirect_execution",
 			"interactive_stdin",
-			"unrestricted_program",
 			"unbound_working_directory",
 		])
 		.optional(),
@@ -232,14 +231,8 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 	const { cwd, profile } = protection;
 	const incomplete = analysis.opaque || input.opaqueReason !== undefined;
 	const escalated = input.escalation === "unsandboxed";
-	const escalatedAllowedOpaque =
-		escalated &&
-		!analysis.opaque &&
-		(input.opaqueReason === undefined ||
-			input.opaqueReason === "unrestricted_program");
 	if (
-		(analysis.opaque && profile === "full-access") ||
-		(incomplete && profile === "full-access" && !escalatedAllowedOpaque) ||
+		(incomplete && profile === "full-access") ||
 		(!incomplete && analysis.operations.length === 0) ||
 		(escalated && analysis.operations.length === 0)
 	)

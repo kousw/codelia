@@ -88,7 +88,7 @@ export const startRuntime = async (
 	);
 	if (state.sandboxMode.legacy === "full-access")
 		log(
-			"Legacy approval_mode full-access uses workspace-write. Specify --sandbox-mode full-access to disable OS isolation and keep command approval.",
+			"Legacy approval_mode full-access uses workspace-write. Specify --sandbox-mode full-access to disable OS isolation and run without confirmation (except explicit deny rules).",
 		);
 	const workingDir = environment.workspace.root;
 	if (workingDir) {

@@ -192,7 +192,7 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
             app.runtime_info.sandbox_mode = Some(mode.to_owned());
             let message = match sandbox.legacy.as_ref().map(|legacy| legacy.as_str()) {
                 Some("full-access") => {
-                    format!("Sandbox mode is {mode}. To disable OS isolation while keeping command approval, use /sandbox full-access or restart with --sandbox-mode full-access.")
+                    format!("Sandbox mode is {mode}. To disable OS isolation and run without confirmation (except explicit deny rules), use /sandbox full-access or restart with --sandbox-mode full-access.")
                 }
                 Some(legacy @ ("minimal" | "trusted")) => {
                     format!("Sandbox mode is {mode} (from legacy {legacy}).")
@@ -203,7 +203,7 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
             if mode == "full-access" {
                 app.push_line(
                     LogKind::Status,
-                    "Shell commands run with your user permissions after approval. Use /sandbox workspace-write (or restart with --sandbox-mode workspace-write) to require OS isolation.",
+                    "Shell commands run with your user permissions without OS isolation, and operations run without confirmation (except explicit deny rules); Auto approve settings have no effect in full-access. Use /sandbox workspace-write (or restart with --sandbox-mode workspace-write) to restore OS isolation and approval.",
                 );
             }
         }

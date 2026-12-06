@@ -32,7 +32,6 @@ export type ApprovalFacts = Readonly<{
 	opaqueReason?:
 		| "indirect_execution"
 		| "interactive_stdin"
-		| "unrestricted_program"
 		| "unbound_working_directory";
 	requireAnalysis?: boolean;
 	humanOnly?: "destructive" | "external_mutation" | "policy_change";
@@ -40,6 +39,8 @@ export type ApprovalFacts = Readonly<{
 	reviewCategory?: "local_test" | "local_shell" | "dependency_read";
 	/** A user selected Auto approve for this launch under an enforced local profile. */
 	confinedAutoLaunch?: boolean;
+	/** `full-access` supersedes approval after hard deny/ceiling checks. */
+	fullAccessAutoAllow?: boolean;
 	/** Confined TUI shell with user-enabled review and agent-facing fallbacks. */
 	autoReview?: boolean;
 }>;
@@ -107,6 +108,8 @@ export const routeApproval = (facts: ApprovalFacts): ApprovalRoute => {
 	if (!facts.enforceable) return result("deny", "sandbox_unavailable");
 	if (facts.opaque && facts.requireAnalysis)
 		return result("deny", "analysis_required");
+	if (facts.fullAccessAutoAllow)
+		return result("immediate", "full_access_auto_allow");
 
 	const additional = facts.requested.filter(
 		(item) => !coversApprovalResource(facts.granted, item),
@@ -118,7 +121,7 @@ export const routeApproval = (facts: ApprovalFacts): ApprovalRoute => {
 			facts.autoReview &&
 			((unsandboxedOnly &&
 				facts.profile === "full-access" &&
-				(!facts.opaque || facts.opaqueReason === "unrestricted_program") &&
+				!facts.opaque &&
 				facts.humanOnly !== "destructive" &&
 				facts.humanOnly !== "policy_change") ||
 				(!additional.some(isUnsandboxedShellResource) &&

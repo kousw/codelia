@@ -9,6 +9,7 @@ import {
 import { ProjectsPolicyStore } from "@codelia/storage";
 import { runtimeShellBackend } from "../permissions/runtime-approval";
 import type { RuntimeState } from "../runtime-state";
+import { runtimeSandboxModeSnapshot } from "../sandbox/mode";
 import { parseRequestParams, sendRequestResult } from "./protocol";
 import { sendError } from "./transport";
 
@@ -28,7 +29,7 @@ const choices: readonly SandboxModeChoice[] = [
 		id: "full-access",
 		label: "Full access",
 		description:
-			"Use the login user's file and network permissions. Command approval still applies.",
+			"Use the login user's file and network permissions without confirmation (except explicit deny rules). Auto approve settings have no effect in this mode.",
 	},
 ];
 
@@ -93,8 +94,17 @@ const status = async (
 	store: ProjectsPolicyStore,
 ): Promise<SandboxGetResult> => {
 	const target = await projectTarget(state, store);
+	const root =
+		state.runtimeSandboxRoot ?? state.effectiveEnvironment.workspace.root;
+	const effective = root
+		? {
+				...state.sandboxMode,
+				value: (await runtimeSandboxModeSnapshot(state.sandboxMode, root))
+					.value,
+			}
+		: state.sandboxMode;
 	return {
-		effective: state.sandboxMode,
+		effective,
 		applied: state.appliedSandboxMode,
 		project:
 			"reason" in target

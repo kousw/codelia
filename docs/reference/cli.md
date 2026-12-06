@@ -19,7 +19,7 @@ usage: codelia [options] [-- <tui-options>]
 | `-w`, `--worktree [name]` | Launch the interactive TUI in a managed Git worktree, with an optional name |
 | `--base <ref>` | With `--worktree`, create the checkout from this Git ref (default `HEAD`) |
 | `--detach` | With `--worktree`, create a detached checkout |
-| `--sandbox-mode <mode>` | Select `readonly`, `workspace-write` (default) or `full-access`. Full access runs as the current user after command approval. |
+| `--sandbox-mode <mode>` | Select `readonly`, `workspace-write` (default) or `full-access`. `full-access` disables OS isolation and runs non-denied operations without confirmation (Auto approve settings have no effect). |
 
 ## TUI startup options
 
@@ -37,7 +37,7 @@ These flags are passed through to the TUI launcher:
 | `--color-scheme <dark\|light>` | Select accent palette (`dark` or `light`, overrides `tui.color_scheme`) |
 | `--image-protocol <halfblocks\|kitty>` | Select local image preview protocol (`halfblocks` default, or `kitty`) |
 | `--debug-perf[=true\|false]` | Enable the live perf footer bar |
-| `--sandbox-mode <mode>` | Select `readonly`, `workspace-write` (default) or `full-access`. Full access runs as the current user after command approval. |
+| `--sandbox-mode <mode>` | Select `readonly`, `workspace-write` (default) or `full-access`. `full-access` disables OS isolation and runs non-denied operations without confirmation (Auto approve settings have no effect). |
 
 Examples:
 

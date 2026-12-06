@@ -337,11 +337,17 @@ export class SandboxContext {
 					opened,
 					canonicalPolicyPaths(this.protectedAliasPaths ?? []),
 				) ||
-				(access === "write" && this.isReadOnlyAlias(opened, selected.target))
+				(this.sandboxMode !== "full-access" &&
+					access === "write" &&
+					this.isReadOnlyAlias(opened, selected.target))
 			)
 				throw new SecurityError("Opened file does not match approved target");
 			// Opening and stat'ing the handle can yield after the approved path check.
-			if (mode === "update" && this.hasResourceProtection)
+			if (
+				mode === "update" &&
+				this.hasResourceProtection &&
+				this.sandboxMode !== "full-access"
+			)
 				this.assertWritableInstallationPath(selected.target);
 			return await callback(handle);
 		} finally {
@@ -363,7 +369,9 @@ export class SandboxContext {
 	}
 
 	supportsDirectoryMutation(): boolean {
-		return this.mutations?.supports() === true;
+		return (
+			this.sandboxMode === "full-access" || this.mutations?.supports() === true
+		);
 	}
 
 	private checkSelected(
@@ -395,6 +403,13 @@ export class SandboxContext {
 	): Promise<void> {
 		const selected = this.checkSelected(operand, "write");
 		if (selected.identity === null) {
+			if (this.sandboxMode === "full-access") {
+				signal?.throwIfAborted();
+				await fs.mkdir(path.dirname(selected.target), { recursive: true });
+				signal?.throwIfAborted();
+				await fs.writeFile(selected.target, value, { flag: "wx" });
+				return;
+			}
 			if (!this.mutations)
 				throw new SecurityError("sandbox_write_creation_unavailable");
 			return this.mutations.run(
@@ -410,7 +425,7 @@ export class SandboxContext {
 		});
 	}
 
-	createSelectedFile(
+	async createSelectedFile(
 		operand: string,
 		value: Uint8Array,
 		mode: number,
@@ -419,6 +434,14 @@ export class SandboxContext {
 		const selected = this.checkSelected(operand, "write");
 		if (selected.identity !== null)
 			throw new SecurityError("Destination exists");
+		if (this.sandboxMode === "full-access") {
+			signal?.throwIfAborted();
+			await fs.mkdir(path.dirname(selected.target), { recursive: true });
+			signal?.throwIfAborted();
+			await fs.writeFile(selected.target, value, { flag: "wx", mode });
+			await fs.chmod(selected.target, mode);
+			return;
+		}
 		if (!this.mutations)
 			throw new SecurityError("sandbox_write_creation_unavailable");
 		return this.mutations.run(
@@ -427,31 +450,59 @@ export class SandboxContext {
 		);
 	}
 
-	deleteSelectedFile(operand: string, signal?: AbortSignal): Promise<void> {
+	async deleteSelectedFile(
+		operand: string,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const source = this.checkSelected(operand, "write", true);
+		if (this.sandboxMode === "full-access") {
+			signal?.throwIfAborted();
+			await fs.unlink(source.target);
+			return;
+		}
 		if (!this.mutations)
 			throw new SecurityError("sandbox_directory_mutation_unavailable");
-		return this.mutations.run(
-			{ kind: "delete", source: this.checkSelected(operand, "write", true) },
-			signal,
-		);
+		return this.mutations.run({ kind: "delete", source }, signal);
 	}
 
-	moveSelectedFile(
+	async moveSelectedFile(
 		operand: string,
 		target: string,
 		content: string,
 		mode?: number,
 		signal?: AbortSignal,
 	): Promise<void> {
-		if (!this.mutations)
-			throw new SecurityError("sandbox_directory_mutation_unavailable");
 		const destination = this.checkSelected(target, "write", true);
 		if (destination.identity !== null)
 			throw new SecurityError("Move destination exists");
+		const source = this.checkSelected(operand, "write", true);
+		if (this.sandboxMode === "full-access") {
+			signal?.throwIfAborted();
+			await fs.mkdir(path.dirname(destination.target), { recursive: true });
+			signal?.throwIfAborted();
+			await fs.writeFile(destination.target, content, {
+				flag: "wx",
+				...(mode !== undefined ? { mode } : {}),
+			});
+			if (mode !== undefined) {
+				await fs.chmod(destination.target, mode);
+			}
+			try {
+				signal?.throwIfAborted();
+				await fs.unlink(source.target);
+			} catch (error) {
+				// Best-effort rollback of the newly created destination preserves the original unlink/abort error.
+				await fs.unlink(destination.target).catch(() => {});
+				throw error;
+			}
+			return;
+		}
+		if (!this.mutations)
+			throw new SecurityError("sandbox_directory_mutation_unavailable");
 		return this.mutations.run(
 			{
 				kind: "move",
-				source: this.checkSelected(operand, "write", true),
+				source,
 				destination,
 				content,
 				mode,
@@ -496,6 +547,7 @@ export class SandboxContext {
 		resolved: string,
 		access: "read" | "write",
 	): string {
+		const fullAccess = this.sandboxMode === "full-access";
 		const protectedPaths = canonicalPolicyPaths(this.protectedPaths ?? []);
 		const rejectProtected = (value: string) => {
 			if (protectedPaths.some((entry) => resourceContainsPath(entry, value))) {
@@ -503,7 +555,7 @@ export class SandboxContext {
 			}
 		};
 		const rejectWrite = (value: string) => {
-			if (access !== "write") return;
+			if (access !== "write" || fullAccess) return;
 			if (!isWithin(this.rootDir, value))
 				throw new SecurityError("Write path escapes the workspace");
 			if (
@@ -533,7 +585,11 @@ export class SandboxContext {
 						const inode = lstatSync(target, { bigint: true });
 						if (isProtectedAlias(inode, protectedPaths))
 							throw new SecurityError("Path aliases a protected file");
-						if (access === "write" && this.isReadOnlyAlias(inode, target))
+						if (
+							!fullAccess &&
+							access === "write" &&
+							this.isReadOnlyAlias(inode, target)
+						)
 							throw new SecurityError("Path aliases a read-only file");
 					}
 				}

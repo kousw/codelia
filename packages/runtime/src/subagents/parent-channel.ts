@@ -303,10 +303,7 @@ export const createParentChannel = ({
 					timeoutSeconds,
 					owner,
 					origin: "child_agent",
-					childSandboxCeiling:
-						launch.permission.sandbox_mode === "readonly"
-							? "readonly"
-							: "workspace-write",
+					childSandboxCeiling: launch.permission.sandbox_mode,
 					runId: parentRunId,
 					signal,
 					deny: launch.permission.parent_permissions?.deny,

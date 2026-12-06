@@ -205,7 +205,7 @@ footer.doc-foot {
 
 <section id="structure">
   <h2>Execution architecture</h2>
-  <p>Confined local shell commands are admitted in the Codelia runtime and dispatched through OS backends — Seatbelt on macOS (or MXC opt-in), the packaged MXC Bubblewrap helper on Linux (or rootless gVisor fallback), and MXC ProcessContainer under qualification on Windows. Choosing explicit <code>full-access</code> or an approved one-shot escalation still routes through runtime admission, then runs the shell unconfined as the login user.</p>
+  <p>Confined local shell commands are admitted in the Codelia runtime and dispatched through OS backends — Seatbelt on macOS (or MXC opt-in), the packaged MXC Bubblewrap helper on Linux (or rootless gVisor fallback), and MXC ProcessContainer under qualification on Windows. Choosing explicit <code>full-access</code> disables OS isolation and supersedes confirmation (except explicit <code>deny</code> rules and hard gates), while one-shot escalations from confined modes keep review and human confirmation.</p>
   <figure>
     <div class="diagram">
     <svg viewBox="0 0 980 390" role="img" aria-label="TUI or Agent calls Codelia runtime, which verifies caller, authority, and route (optionally consulting an external Auto approve reviewer model). Confined requests pass through a common Rust helper into MXC SDK or native Seatbelt/gVisor and run inside OS boundaries on macOS, Linux, and Windows.">
@@ -421,7 +421,7 @@ footer.doc-foot {
   <p>Commands whose full program passes mandatory rules and stays within the current sandbox resolve locally. Requests requiring extra write roots or unsandboxed escalation route to Auto Review (when eligible) or prompt the user once. Under explicit confirmation, simple bound commands can also propose reusable rules.</p>
   <figure id="interactive-allowance">
     <div class="diagram">
-    <svg viewBox="0 0 980 296" role="img" aria-label="Explicit confirmation gives three choices: Decline (stop), Run once (launch with current authority), or Set up future allowance (reviewer model proposes rule, runtime validates against invocation, human confirms scope before saving and launching).">
+    <svg viewBox="0 0 980 296" role="img" aria-label="Explicit confirmation gives three choices: Decline (stop), Run once (launch with current authority), or Always allow… (reviewer model proposes rule, runtime validates against invocation, human confirms scope before saving and launching).">
       <defs>
         <marker id="ca3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
         <marker id="ca3c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-acc" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -440,7 +440,7 @@ footer.doc-foot {
 
       <rect class="bx" x="276" y="19" width="194" height="50" rx="8"/><text class="t" x="373" y="49" text-anchor="middle">Decline</text>
       <rect class="bx" x="276" y="93" width="194" height="50" rx="8"/><text class="t" x="373" y="123" text-anchor="middle">Run once</text>
-      <rect class="bx" x="276" y="173" width="194" height="50" rx="8"/><text class="t" x="373" y="203" text-anchor="middle">Set up future allowance</text>
+      <rect class="bx" x="276" y="173" width="194" height="50" rx="8"/><text class="t" x="373" y="203" text-anchor="middle">Always allow…</text>
 
       <rect class="bx-ext" x="520" y="19" width="194" height="50" rx="8"/><text class="s" x="617" y="49" text-anchor="middle">Do not launch; return</text>
       <rect class="bx" x="520" y="93" width="194" height="50" rx="8"/><text class="s" x="617" y="123" text-anchor="middle">Launch with shown authority</text>
@@ -489,7 +489,7 @@ footer.doc-foot {
     </div>
     <p>Assignments are experimental and side-by-side false-positive benchmarks remain pending. Follow mode does not infer a reviewer for arbitrary named Responses endpoints. Config or auth changes invalidate pending review decisions.</p>
   </details>
-  <p class="point"><b>Authority matters:</b> The exact same prompt executes automatically inside an Auto-approved <code>workspace-write</code> sandbox, whereas in <code>full-access</code> an arbitrary project script prompts the human for confirmation.</p>
+  <p class="point"><b>Authority matters:</b> Inside an Auto-approved <code>workspace-write</code> sandbox, ordinary commands launch confined without calling a model; in <code>full-access</code>, non-denied commands and tools run immediately without confirmation (Auto approve settings have no effect); one-shot escalation from a confined sandbox routes through review or human confirmation.</p>
   <p class="refs"><a href="../../packages/runtime/src/permissions/reviewer-models.ts">reviewer-models.ts</a> <a href="../../packages/runtime/src/permissions/review-evidence.ts">review-evidence.ts</a></p>
 </section>
 

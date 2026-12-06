@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readFile,
+	realpath,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -14,6 +21,7 @@ import type { ShellApprovalInput } from "../src/permissions/shell-approval";
 import {
 	MacSeatbeltBackend,
 	type ProtectedShellBackend,
+	type ShellChild,
 	type ShellProtection,
 } from "../src/permissions/shell-backend";
 import { RuntimeState } from "../src/runtime-state";
@@ -317,10 +325,18 @@ test.skipIf(typeof process.geteuid !== "function")(
 			await reject(
 				{
 					...parent,
-					source: 'printf "%s" "$TERM"',
+					source: "timeout 30 env FOO=1 cargo test",
 					deny: [{ tool: "shell", command: "cargo test" }],
 				},
-				"deny_rule_unverifiable",
+				"legacy_deny_rule",
+			);
+			await reject(
+				{
+					...parent,
+					source: "bash -c 'cargo test'",
+					deny: [{ tool: "shell", command: "cargo test" }],
+				},
+				"legacy_deny_rule",
 			);
 			await reject({ ...parent, cwd: external }, "outside_authority_ceiling");
 			await reject({ ...parent, owner: "other-session" }, "owner_mismatch");
@@ -357,8 +373,14 @@ test.skipIf(typeof process.geteuid !== "function")(
 				route: { profile: "investigation" },
 			});
 			mode("full-access");
-			await reject(parent, "user_denied");
-			expect(prompts.at(-1)?.route.profile).toBe("full-access");
+			const fullAccessPromptsBefore = prompts.length;
+			await authorize(parent, async (admit) => {
+				const child = admit();
+				child.stdout.resume();
+				child.stderr.resume();
+				expect((await once(child, "close"))[0]).toBe(0);
+			});
+			expect(prompts).toHaveLength(fullAccessPromptsBefore);
 			mode("workspace-write");
 			await expect(
 				authorize(parent, async (admit) => {
@@ -372,8 +394,8 @@ test.skipIf(typeof process.geteuid !== "function")(
 				kind: "human",
 				reason: "no_launch_rule",
 			});
-			expect(prompts).toHaveLength(4);
-			expect(launches).toHaveLength(0);
+			expect(prompts).toHaveLength(3);
+			expect(launches).toHaveLength(1);
 			expect(requests()).toBe(0);
 		}),
 );
@@ -846,7 +868,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 			expect(bAsk.error).toBeUndefined();
 			expect(pickPrompts[0]?.message).toContain("Sandbox: full-access");
 			expect(pickPrompts[0]?.message).toContain(
-				"Auto approve applies only to confined sandboxes",
+				"Auto approve settings have no effect",
 			);
 			expect(bAsk.result).toMatchObject({
 				confined_launch_enabled: false,
@@ -965,7 +987,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 );
 
 test.skipIf(typeof process.geteuid !== "function")(
-	"local TUI full-access requires human confirmation with zero reviewer calls in both Ask and Auto modes, and worktree inherits workspace Auto",
+	"local TUI full-access supersedes approval for shell and tools while enforcing deny rules, and worktree inherits workspace Auto",
 	async () => {
 		const root = await realpath(
 			await mkdtemp(path.join(tmpdir(), "codelia-full-access-ux-")),
@@ -1008,6 +1030,8 @@ test.skipIf(typeof process.geteuid !== "function")(
 				.select({ mode: "follow" });
 
 			const prompts: Confirmation[] = [];
+			const audits: Array<{ actor: string; reason: string; subject: string }> =
+				[];
 			const state = new RuntimeState();
 			const fakeAgent = {} as unknown as import("@codelia/core").Agent;
 			state.agent = fakeAgent;
@@ -1019,6 +1043,13 @@ test.skipIf(typeof process.geteuid !== "function")(
 				environment: { preset: "tui-local" },
 				adapters: {
 					shellPath: "/usr/bin:/bin",
+					approvalAudit: (entry) => {
+						audits.push({
+							actor: entry.actor,
+							reason: entry.reason,
+							subject: entry.subject,
+						});
+					},
 					approvalService: {
 						confirm: async (request) => {
 							prompts.push(request);
@@ -1034,35 +1065,206 @@ test.skipIf(typeof process.geteuid !== "function")(
 			state.beginRun("run-fa", null, "Check uname");
 
 			const authorize = authorizeRuntimeShell(state);
-			// Ask mode (wsTarget explicitly off, wsOther enabled global reviewer): 1 human dialog, 0 reviewer calls.
+			// Ask mode in local TUI full-access: runs immediately with 0 prompts and 0 reviewer calls.
 			runtimeLocalAutoReview(state).configuration(wsTarget).disable();
-			await expect(
-				authorize(
-					{ source: "uname", cwd: wsTarget, origin: "parent_agent" },
-					() => {
-						throw new Error("should not launch");
-					},
-				),
-			).rejects.toThrow("user_denied");
-			expect(prompts).toHaveLength(1);
-			expect(prompts[0].route.kind).toBe("human");
+			const askResult = await authorize(
+				{ source: "uname -s", cwd: wsTarget, origin: "parent_agent" },
+				async (admit) => {
+					const child = admit();
+					const stdout = text(child.stdout);
+					child.stderr.resume();
+					expect((await once(child, "close"))[0]).toBe(0);
+					return (await stdout).trim();
+				},
+			);
+			expect(askResult.length).toBeGreaterThan(0);
+			expect(prompts).toHaveLength(0);
 			expect(fetchCalls).toBe(0);
+			expect(audits.at(-1)).toMatchObject({
+				actor: "sandbox",
+				reason: "full_access_auto_allow",
+			});
 
-			// Auto mode in full-access: still 1 human dialog, 0 reviewer calls.
+			// Auto mode in local TUI full-access: also runs immediately with 0 prompts and 0 reviewer calls.
 			runtimeLocalAutoReview(state)
 				.configuration(wsTarget)
 				.select({ mode: "follow" });
-			prompts.length = 0;
-			await expect(
-				authorize(
-					{ source: "uname", cwd: wsTarget, origin: "parent_agent" },
-					() => {
-						throw new Error("should not launch");
+			const autoResult = await authorize(
+				{ source: "uname -m", cwd: wsTarget, origin: "parent_agent" },
+				async (admit) => {
+					const child = admit();
+					const stdout = text(child.stdout);
+					child.stderr.resume();
+					expect((await once(child, "close"))[0]).toBe(0);
+					return (await stdout).trim();
+				},
+			);
+			expect(autoResult.length).toBeGreaterThan(0);
+			expect(prompts).toHaveLength(0);
+			expect(fetchCalls).toBe(0);
+
+			// Unrelated shell deny rules (e.g. `git push`) do NOT block normal, wrapped, or indirect commands
+			// like `echo`, `find`, `env`, or `bash -c 'echo inline'`.
+			for (const [cmd, expectedOut] of [
+				["echo ok", "ok"],
+				["find . -name '*.txt'", ""],
+				["env FOO=1 echo wrapped", "wrapped"],
+				["bash -c 'echo inline'", "inline"],
+			] as const) {
+				const out = await authorize(
+					{
+						source: cmd,
+						cwd: wsTarget,
+						origin: "parent_agent",
+						deny: [{ tool: "shell", command: "git push" }],
 					},
+					async (admit) => {
+						const child = admit();
+						const stdout = text(child.stdout);
+						child.stderr.resume();
+						expect((await once(child, "close"))[0]).toBe(0);
+						return (await stdout).trim();
+					},
+				);
+				expect(out).toBe(expectedOut);
+			}
+			expect(prompts).toHaveLength(0);
+			expect(fetchCalls).toBe(0);
+
+			// Explicit shell deny rules block direct, wrapper-prefixed, and inline `bash -c` invocations.
+			for (const deniedCmd of [
+				"git push origin main",
+				"timeout 30 env FOO=1 git push origin main",
+				"bash -c 'git push origin main'",
+			]) {
+				await expect(
+					authorize(
+						{
+							source: deniedCmd,
+							cwd: wsTarget,
+							origin: "parent_agent",
+							deny: [{ tool: "shell", command: "git push" }],
+						},
+						() => {
+							throw new Error("denied command should not launch");
+						},
+					),
+				).rejects.toThrow("legacy_deny_rule");
+			}
+			expect(prompts).toHaveLength(0);
+			expect(fetchCalls).toBe(0);
+
+			// Built-in tools (write with SandboxContext, webfetch, paidExternal decision) and MCP tools
+			// run without confirmation in full-access, while SandboxContext workspace bounds and explicit deny rules hold.
+			const { createRuntimeToolApproval } = await import(
+				"../src/permissions/tool-approval"
+			);
+			const { SandboxContext, createSandboxKey } = await import(
+				"../src/sandbox/context"
+			);
+			const { createWriteTool } = await import("../src/tools/write");
+			const { createHash } = await import("node:crypto");
+			const { defineTool } = await import("@codelia/core");
+			const { z } = await import("zod");
+			const targetFile = path.join(wsTarget, "note.txt");
+			await writeFile(targetFile, "before");
+			const sandbox = await SandboxContext.create(wsTarget, {
+				sandboxMode: "full-access",
+				protectResources: true,
+			});
+			const sandboxKey = createSandboxKey(sandbox);
+			const writeTool = createWriteTool(sandboxKey);
+			const webfetchTool = defineTool({
+				name: "webfetch",
+				description: "fixture webfetch",
+				input: z.object({ url: z.string() }),
+				execute: async () => "fetched",
+			});
+			const mcpTool = defineTool({
+				name: "mcp__fixture__op",
+				description: "fixture mcp",
+				input: z.object({ value: z.string() }),
+				execute: async () => "mcp-ok",
+			});
+			const deniedMcpTool = defineTool({
+				name: "mcp__fixture__blocked",
+				description: "fixture denied mcp",
+				input: z.object({ value: z.string() }),
+				execute: async () => "should-not-run",
+			});
+			let decisionAuthorized: unknown;
+			const decisionTool = defineTool({
+				name: "decision",
+				description: "fixture paid external decision",
+				input: z.object({ provider: z.string(), prompt: z.string() }),
+				execute: async (input, ctx) => {
+					const raw = JSON.stringify(input);
+					decisionAuthorized = await toolApproval(
+						"parent_agent",
+						{
+							id: "call-decision",
+							type: "function",
+							function: { name: "decision", arguments: raw },
+						},
+						raw,
+						ctx,
+					);
+					return "decided";
+				},
+			});
+			const toolApproval = createRuntimeToolApproval({
+				state,
+				sandboxKey,
+				builtinNames: new Set(["write", "webfetch", "decision"]),
+				deny: [{ tool: "mcp__fixture__blocked" }],
+			});
+			const wrappedWrite = toolApproval.wrap(writeTool, "builtin");
+			const wrappedWebfetch = toolApproval.wrap(webfetchTool, "builtin");
+			const wrappedMcp = toolApproval.wrap(mcpTool, "mcp");
+			const wrappedBlocked = toolApproval.wrap(deniedMcpTool, "mcp");
+			const wrappedDecision = toolApproval.wrap(decisionTool, "builtin", true);
+			expect(
+				await wrappedWrite.executeRaw(
+					JSON.stringify({
+						file_path: "note.txt",
+						content: "after",
+						expected_hash: createHash("sha256").update("before").digest("hex"),
+					}),
+					context,
 				),
-			).rejects.toThrow("user_denied");
-			expect(prompts).toHaveLength(1);
-			expect(prompts[0].route.kind).toBe("human");
+			).toMatchObject({ type: "json" });
+			expect(await readFile(targetFile, "utf8")).toBe("after");
+			const outsideFile = path.join(wsOther, "outside-full-access.txt");
+			expect(
+				await wrappedWrite.executeRaw(
+					JSON.stringify({
+						file_path: outsideFile,
+						content: "outside-ok",
+					}),
+					context,
+				),
+			).toMatchObject({ type: "json" });
+			expect(await readFile(outsideFile, "utf8")).toBe("outside-ok");
+			expect(
+				await wrappedWebfetch.executeRaw(
+					JSON.stringify({ url: "https://example.invalid" }),
+					context,
+				),
+			).toMatchObject({ type: "text", text: "fetched" });
+			expect(
+				await wrappedMcp.executeRaw(JSON.stringify({ value: "ok" }), context),
+			).toMatchObject({ type: "text", text: "mcp-ok" });
+			expect(
+				await wrappedDecision.executeRaw(
+					JSON.stringify({ provider: "openai", prompt: "choose" }),
+					context,
+				),
+			).toMatchObject({ type: "text", text: "decided" });
+			expect(decisionAuthorized).toEqual({ decision: "allow" });
+			await expect(
+				wrappedBlocked.executeRaw(JSON.stringify({ value: "no" }), context),
+			).rejects.toThrow("legacy_deny_rule");
+			expect(prompts).toHaveLength(0);
 			expect(fetchCalls).toBe(0);
 			state.finishRun("run-fa");
 
@@ -1149,6 +1351,302 @@ test.skipIf(typeof process.geteuid !== "function")(
 				if (value === undefined) delete process.env[key];
 				else process.env[key] = value;
 			}
+			await rm(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"full-access inherits to child_agent (clamping readonly children) while keeping one-command escalation confirmed",
+	async () => {
+		const root = await mkdtemp(path.join(tmpdir(), "codelia-fa-bounds-"));
+		try {
+			const wsDir = path.join(root, "ws");
+			await mkdir(wsDir, { recursive: true });
+			const workspace = await realpath(wsDir);
+			const launches: ShellProtection[] = [];
+			const noopBackend: ProtectedShellBackend = {
+				supportsReadOnlyPaths: true,
+				supports: () => true,
+				launch: (_, protection) => {
+					launches.push(protection);
+					return {} as ShellChild;
+				},
+			};
+
+			// 1. child_agent inherits full-access from parent with 0 prompts, while readonly ceiling stays investigation.
+			{
+				const prompts: Confirmation[] = [];
+				const state = new RuntimeState();
+				state.setRuntimeEnvironment({
+					environment: { preset: "tui-local" },
+					adapters: {
+						shellPath: "/usr/bin:/bin",
+						shellProtectionBackend: noopBackend,
+						approvalService: {
+							confirm: async (request) => {
+								prompts.push(request);
+								return {
+									requestId: request.requestId,
+									choice: "deny_continue",
+								};
+							},
+						},
+					},
+				});
+				state.runtimeSandboxRoot = workspace;
+				state.runtimeWorkingDir = workspace;
+				state.sandboxMode = { value: "full-access", source: "project" };
+				state.sessionId = "parent-session";
+				const childWorkspace = workspaceBinding(
+					"child-1",
+					workspace,
+					"live_workspace",
+				);
+				await authorizeRuntimeShell(state)(
+					{
+						source: "bun test",
+						cwd: workspace,
+						origin: "child_agent",
+						owner: state.sessionId,
+						childWorkspace,
+					},
+					(admit) => admit(),
+				);
+				expect(prompts).toHaveLength(0);
+				expect(launches.at(-1)?.profile).toBe("full-access");
+
+				await authorizeRuntimeShell(state)(
+					{
+						source: "git status",
+						cwd: workspace,
+						origin: "child_agent",
+						owner: state.sessionId,
+						childWorkspace,
+						childSandboxCeiling: "readonly",
+					},
+					(admit) => admit(),
+				);
+				expect(prompts).toHaveLength(0);
+				expect(launches.at(-1)?.profile).toBe("investigation");
+
+				// A child spawned with a workspace-write ceiling never widens to full-access.
+				await authorizeRuntimeShell(state)(
+					{
+						source: "bun test",
+						cwd: workspace,
+						origin: "child_agent",
+						owner: state.sessionId,
+						childWorkspace,
+						childSandboxCeiling: "workspace-write",
+					},
+					(admit) => admit(),
+				);
+				expect(prompts).toHaveLength(0);
+				expect(launches.at(-1)?.profile).toBe("development");
+			}
+
+			// 2. One-command escalation from workspace-write still requires confirmation
+			// even if fullAccessAutoAllow is set on the authorizer.
+			{
+				const { ApprovalDispatcher } = await import(
+					"../src/permissions/dispatch"
+				);
+				const { createShellAuthorizer } = await import(
+					"../src/permissions/shell-approval"
+				);
+				const prompts: Confirmation[] = [];
+				const dispatcher = new ApprovalDispatcher({
+					confirmation: {
+						confirm: async (request) => {
+							prompts.push(request);
+							return {
+								requestId: request.requestId,
+								choice: "deny_continue",
+							};
+						},
+					},
+				});
+				const authorizeEscalation = createShellAuthorizer({
+					root: workspace,
+					backend: noopBackend,
+					escalationBackend: noopBackend,
+					dispatcher,
+					sandboxMode: "workspace-write",
+					fullAccessAutoAllow: true,
+					shellPath: "/usr/bin:/bin",
+				});
+				await expect(
+					authorizeEscalation(
+						{
+							source: "uname -s",
+							cwd: workspace,
+							origin: "parent_agent",
+							escalation: "unsandboxed",
+						},
+						(admit) => admit(),
+					),
+				).rejects.toThrow("user_denied");
+				expect(prompts).toHaveLength(1);
+				expect(prompts[0]?.route.profile).toBe("full-access");
+			}
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"full-access deny matching handles wrapper flags, inline shell options, and skips command -v lookup",
+	async () => {
+		const root = await mkdtemp(path.join(tmpdir(), "codelia-fa-deny-"));
+		try {
+			const wsDir = path.join(root, "ws");
+			await mkdir(wsDir, { recursive: true });
+			const workspace = await realpath(wsDir);
+			const noopBackend: ProtectedShellBackend = {
+				supportsReadOnlyPaths: true,
+				supports: () => true,
+				launch: () => ({}) as ShellChild,
+			};
+			const { ApprovalDispatcher } = await import(
+				"../src/permissions/dispatch"
+			);
+			const { createShellAuthorizer } = await import(
+				"../src/permissions/shell-approval"
+			);
+			const makeAuthorizer = (denyCommand: string) =>
+				createShellAuthorizer({
+					root: workspace,
+					backend: noopBackend,
+					dispatcher: new ApprovalDispatcher({}),
+					sandboxMode: "full-access",
+					fullAccessAutoAllow: true,
+					shellPath: "/usr/bin:/bin",
+					policy: () => ({
+						allow: [],
+						deny: [{ tool: "shell", command: denyCommand }],
+					}),
+				});
+
+			// `command -v git` is lookup-only and must not trigger a deny rule for `git`.
+			const denyGit = makeAuthorizer("git");
+			await expect(
+				denyGit(
+					{
+						source: "command -v git",
+						cwd: workspace,
+						origin: "parent_agent",
+					},
+					(admit) => admit(),
+				),
+			).resolves.toBeDefined();
+			await expect(
+				denyGit(
+					{
+						source: "command -V git",
+						cwd: workspace,
+						origin: "parent_agent",
+					},
+					(admit) => admit(),
+				),
+			).resolves.toBeDefined();
+
+			// Wrapper options and inline shell flags still match `deny: "git push"`.
+			const denyGitPush = makeAuthorizer("git push");
+			for (const source of [
+				'env -S "git push origin main"',
+				'env --split-string="FOO=1 git push origin main"',
+				"bash -c -- 'git push origin main'",
+				"bash -O extglob -c 'git push origin main'",
+				"bash --rcfile /dev/null -c 'git push origin main'",
+				"exec -a fake git push origin main",
+				"sudo -D /tmp git push origin main",
+				"/usr/bin/time -f %e git push origin main",
+			]) {
+				await expect(
+					denyGitPush(
+						{ source, cwd: workspace, origin: "parent_agent" },
+						(admit) => admit(),
+					),
+				).rejects.toThrow("legacy_deny_rule");
+			}
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"full-access apply_patch dry_run/apply works outside workspace and SandboxContext enforces exclusive create and mode",
+	async () => {
+		const root = await mkdtemp(path.join(tmpdir(), "codelia-fa-patch-"));
+		try {
+			const wsDir = path.join(root, "ws");
+			const extDir = path.join(root, "outside");
+			await mkdir(wsDir, { recursive: true });
+			await mkdir(extDir, { recursive: true });
+			const workspace = await realpath(wsDir);
+			const outside = await realpath(extDir);
+
+			// 1. apply_patch with dry_run: true and dry_run: false succeeds outside workspace in full-access.
+			const { createApplyPatchTool } = await import("../src/tools/apply-patch");
+			const sandbox = await SandboxContext.create(workspace, {
+				sandboxMode: "full-access",
+				protectResources: true,
+			});
+			const outsideTarget = path.join(outside, "hello.txt");
+			const patch = [
+				"*** Begin Patch",
+				`*** Add File: ${outsideTarget}`,
+				"+hello outside",
+				"*** End Patch",
+			].join("\n");
+			const patchTool = createApplyPatchTool(createSandboxKey(sandbox), null);
+			const preview = await patchTool.executeRaw(
+				JSON.stringify({ patch, dry_run: true }),
+				context,
+			);
+			expect(preview).toMatchObject({ value: { file_count: 1 } });
+			await expect(readFile(outsideTarget, "utf8")).rejects.toThrow();
+
+			const applied = await patchTool.executeRaw(
+				JSON.stringify({ patch, dry_run: false }),
+				context,
+			);
+			expect(applied).toMatchObject({ value: { file_count: 1 } });
+			expect(await readFile(outsideTarget, "utf8")).toBe("hello outside\n");
+
+			// 2. SandboxContext full-access createSelectedFile rejects pre-existing targets and moveSelectedFile preserves mode.
+			const { stat } = await import("node:fs/promises");
+			const racePath = path.join(outside, "race.txt");
+			const selectedMissing = sandbox.selectFile(racePath, "write");
+			const boundCreate = sandbox.bindFiles([selectedMissing]);
+			await writeFile(racePath, "already-there", "utf8");
+			await expect(
+				boundCreate.createSelectedFile(racePath, Buffer.from("new"), 0o644),
+			).rejects.toThrow(
+				/EEXIST|File selection changed after approval|Destination exists/u,
+			);
+
+			const srcPath = path.join(outside, "script.sh");
+			const dstPath = path.join(outside, "moved-script.sh");
+			await writeFile(srcPath, "#!/bin/sh\necho hi\n", { mode: 0o755 });
+			const boundMove = sandbox.bindFiles([
+				sandbox.selectFile(srcPath, "write", true),
+				sandbox.selectFile(dstPath, "write", true),
+			]);
+			await boundMove.moveSelectedFile(
+				srcPath,
+				dstPath,
+				"#!/bin/sh\necho moved\n",
+				0o755,
+			);
+			const movedStat = await stat(dstPath);
+			expect(movedStat.mode & 0o777).toBe(0o755);
+			expect(await readFile(dstPath, "utf8")).toBe("#!/bin/sh\necho moved\n");
+			await expect(readFile(srcPath, "utf8")).rejects.toThrow();
+		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
 	},

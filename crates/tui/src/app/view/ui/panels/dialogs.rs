@@ -644,7 +644,7 @@ mod tests {
     fn shell_approval_wraps_command_above_all_choices_and_keeps_reason_in_details() {
         let mut panel = approval_dialog(
             "Command: python3 -c 'a deliberately long command to test wrapping'\n  first continuation\n  \n  last continuation\n\nReason: Auto approve requests a decision.\n\nWorking directory: project",
-            &["Run once", "Set up future allowance…", "Skip"],
+            &["Run once", "Always allow…", "Skip"],
         );
         panel.selected = 1;
         let compact = draw_approval(&panel, None, 36, 7);
@@ -653,7 +653,7 @@ mod tests {
         assert!(compact.contains('…'));
         assert!(compact.contains("(D"));
         assert!(compact.contains("Run once"));
-        assert!(compact.contains("> Set up future allowance…"));
+        assert!(compact.contains("> Always allow…"));
         assert!(compact.contains("Skip"));
         assert!(!compact.contains("Reason:"));
         assert!(!compact.contains("Working directory:"));

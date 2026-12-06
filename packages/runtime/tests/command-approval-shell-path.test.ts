@@ -224,9 +224,6 @@ test.skipIf(process.platform === "win32")(
 			mkdirSync(tools);
 			const fixture = executableFixture(tools, "uname", "fixture");
 			const system = "/usr/bin:/bin";
-			const uname = realpathSync("/usr/bin/uname");
-			const directUnameIsSystem =
-				uname === "/usr/bin/uname" || uname === "/bin/uname";
 			const events: string[] = [];
 			const dispatcher = new ApprovalDispatcher({
 				confirmation: {
@@ -303,10 +300,10 @@ test.skipIf(process.platform === "win32")(
 				"review:investigation",
 				"manual:full-access",
 				"review:full-access",
-				directUnameIsSystem ? "review:full-access" : "manual:full-access",
-				"manual:full-access",
-				"manual:full-access",
-				"manual:full-access",
+				"review:full-access",
+				"review:full-access",
+				"review:full-access",
+				"review:full-access",
 			]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
@@ -365,12 +362,12 @@ test.skipIf(process.platform === "win32")(
 			expect(routes).toEqual([
 				"review:investigation",
 				directTrueIsSystem ? "review:investigation" : "review:development",
-				"user:full-access",
-				"user:full-access",
+				"review:full-access",
+				"review:full-access",
 				"rule:investigation",
 				directTrueIsSystem ? "rule:investigation" : "review:development",
 				"review:full-access",
-				directTrueIsSystem ? "review:full-access" : "user:full-access",
+				"review:full-access",
 			]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
