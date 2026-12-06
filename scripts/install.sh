@@ -17,6 +17,8 @@ Usage: install.sh [options]
   --base-url URL|DIR             GitHub Releases URL or directory of assets
   --target TARGET                Override OS and CPU detection
   --force                        Replace an existing non-standalone command
+  --modify-path                  Add the command directory to your shell profile
+  --no-modify-path               Skip shell profile updates and prompts
   --help                         Show this help
 
 Environment: CODELIA_INSTALL_VERSION, CODELIA_INSTALL_DIR, CODELIA_BIN_DIR,
@@ -30,10 +32,13 @@ bin_dir=${CODELIA_BIN_DIR:-}
 base_url=${CODELIA_RELEASE_BASE_URL:-https://github.com/kousw/codelia/releases}
 target=
 force=false
+modify_path=prompt
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help) usage; exit 0 ;;
         --force) force=true; shift ;;
+        --modify-path) modify_path=yes; shift ;;
+        --no-modify-path) modify_path=no; shift ;;
         --version|--install-dir|--bin-dir|--base-url|--target)
             [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 requires a value"
             case "$2" in --*) die "$1 requires a value" ;; esac
@@ -328,7 +333,109 @@ replace_link "$version_link_dir/$version" "$version_path"
 replace_link "$bin_link_dir/codelia" "$command_path"
 
 printf 'Installed Codelia v%s (%s) at %s\n' "$version" "$target" "$command_path"
-case ":${PATH:-}:" in
-    *":$bin_dir:"*) ;;
-    *) printf 'Add %s to PATH to run codelia by name.\n' "$bin_dir" ;;
-esac
+
+shell_quote() {
+    printf '%s' "$1" | sed "s/'/'\\\\''/g"
+}
+
+configure_path() {
+    case ":${PATH:-}:" in
+        *":$bin_dir:"*) return 0 ;;
+    esac
+
+    case "$bin_dir" in
+        *'
+'*)
+            printf 'Add %s to PATH to run codelia by name.\n' "$bin_dir"
+            return 0 ;;
+    esac
+
+    if [ -z "${HOME:-}" ]; then
+        printf 'Add %s to PATH to run codelia by name.\n' "$bin_dir"
+        return 0
+    fi
+
+    shell_path=${SHELL:-}
+    shell_name=${shell_path##*/}
+    profile_kind=posix
+    case "$shell_name" in
+        zsh)
+            profile_file=${ZDOTDIR:-$HOME}/.zshrc ;;
+        bash)
+            if [ "$host_os" = Darwin ] && { [ -f "$HOME/.bash_profile" ] || [ ! -f "$HOME/.bashrc" ]; }; then
+                profile_file=$HOME/.bash_profile
+            else
+                profile_file=$HOME/.bashrc
+            fi ;;
+        fish)
+            profile_kind=fish
+            profile_file=${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish ;;
+        *)
+            profile_file=$HOME/.profile ;;
+    esac
+
+    if [ "$bin_dir" = "$HOME/.local/bin" ]; then
+        if [ "$profile_kind" = fish ]; then
+            path_line='fish_add_path "$HOME/.local/bin"'
+        else
+            path_line='export PATH="$HOME/.local/bin:$PATH"'
+        fi
+    else
+        quoted_bin_dir=$(shell_quote "$bin_dir")
+        if [ "$profile_kind" = fish ]; then
+            path_line="fish_add_path '$quoted_bin_dir'"
+        else
+            path_line="export PATH='$quoted_bin_dir':\"\$PATH\""
+        fi
+    fi
+
+    if [ -f "$profile_file" ] && grep -Fqx "$path_line" "$profile_file" 2>/dev/null; then
+        printf 'PATH entry already exists in %s.\n' "$profile_file"
+        printf 'Restart your shell or run: source %s\n' "$profile_file"
+        return 0
+    fi
+
+    profile_writable=true
+    if [ -d "$profile_file" ] || { [ -L "$profile_file" ] && [ ! -e "$profile_file" ]; } || { [ -e "$profile_file" ] && [ ! -w "$profile_file" ]; }; then
+        profile_writable=false
+    fi
+
+    should_add=false
+    case "$modify_path" in
+        yes)
+            should_add=$profile_writable ;;
+        no)
+            should_add=false ;;
+        prompt)
+            if [ "$profile_writable" = true ] && [ -t 0 ] && [ -t 1 ]; then
+                printf 'Add %s to PATH in %s? [y/N] ' "$bin_dir" "$profile_file"
+                answer=
+                if IFS= read -r answer; then
+                    case "$answer" in
+                        y|Y|yes|YES|Yes) should_add=true ;;
+                    esac
+                fi
+            fi ;;
+    esac
+
+    if [ "$should_add" = true ]; then
+        if mkdir -p "$(dirname "$profile_file")" 2>/dev/null; then
+            if [ -s "$profile_file" ]; then
+                if [ "$(tail -c 1 "$profile_file" | wc -l)" -eq 0 ]; then
+                    printf '\n' >> "$profile_file"
+                fi
+                printf '\n' >> "$profile_file"
+            fi
+            if printf '# Added by codelia installer\n%s\n' "$path_line" >> "$profile_file" 2>/dev/null; then
+                printf 'Added %s to PATH in %s.\n' "$bin_dir" "$profile_file"
+                printf 'Restart your shell or run: source %s\n' "$profile_file"
+                return 0
+            fi
+        fi
+    fi
+
+    printf 'Add %s to PATH to run codelia by name.\n' "$bin_dir"
+    printf '  %s\n' "$path_line"
+}
+
+configure_path
