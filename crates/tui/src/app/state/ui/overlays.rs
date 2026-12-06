@@ -26,6 +26,7 @@ pub enum LocalPanel {
     ReasoningPicker(ReasoningPickerState),
     UpdatePicker(UpdatePickerState),
     ShellRulePicker(ShellRulePickerState),
+    SandboxPicker(SandboxPickerState),
     WorktreeActionPicker(WorktreeActionPickerState),
 }
 
@@ -33,7 +34,10 @@ impl LocalPanel {
     /// Local pickers with explicit confirmation flows that client tools must not
     /// silently clobber or open choices over.
     pub fn blocks_client_tool_panel(&self) -> bool {
-        matches!(self, Self::UpdatePicker(_) | Self::ShellRulePicker(_))
+        matches!(
+            self,
+            Self::UpdatePicker(_) | Self::ShellRulePicker(_) | Self::SandboxPicker(_)
+        )
     }
 }
 
@@ -68,6 +72,15 @@ pub enum ShellRulePicker {
     Confirm {
         session_id: Option<String>,
     },
+}
+
+pub struct SandboxPickerState {
+    pub title: String,
+    pub message: Option<String>,
+    pub items: Vec<PickDialogItem>,
+    pub unavailable: Vec<bool>,
+    pub selected: usize,
+    pub current_mode: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

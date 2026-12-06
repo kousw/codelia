@@ -477,10 +477,11 @@ fn list_response(
     }
     if choose_removal {
         if app.overlays.runtime_dialogs.is_any_open()
-            || matches!(
-                app.overlays.local_panel,
-                Some(LocalPanel::UpdatePicker(_) | LocalPanel::ShellRulePicker(_))
-            )
+            || app
+                .overlays
+                .local_panel
+                .as_ref()
+                .is_some_and(LocalPanel::blocks_client_tool_panel)
         {
             app.push_line(
                 LogKind::Status,

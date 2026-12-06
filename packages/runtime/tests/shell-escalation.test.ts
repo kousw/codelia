@@ -202,7 +202,11 @@ describe("one-command unsandboxed escalation", () => {
 		expect(prompts).toHaveLength(1);
 		expect(prompts[0].route.kind).toBe("review");
 		expect(prompts[0].reviewFallback).toBe("review_denied");
-		expect(prompts[0].choices).toEqual(["allow_once", "deny_continue"]);
+		expect(prompts[0].choices).toEqual([
+			"allow_once",
+			"deny_continue",
+			"deny_stop",
+		]);
 		expect(launches).toEqual([]);
 	});
 
@@ -215,7 +219,11 @@ describe("one-command unsandboxed escalation", () => {
 		expect(reviews).toHaveLength(0);
 		expect(prompts).toHaveLength(1);
 		expect(prompts[0].route.kind).toBe("human");
-		expect(prompts[0].choices).toEqual(["allow_once", "deny_continue"]);
+		expect(prompts[0].choices).toEqual([
+			"allow_once",
+			"deny_continue",
+			"deny_stop",
+		]);
 		expect(prompts[0].route.additional).toEqual([
 			{ operation: "invoke", target: "shell.unsandboxed" },
 		]);

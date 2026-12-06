@@ -292,6 +292,14 @@ fn every_local_panel_blocks_paste() {
             kind: crate::app::state::ShellRulePicker::Choose { session_id: None },
             review_offset: None,
         }),
+        LocalPanel::SandboxPicker(crate::app::SandboxPickerState {
+            title: "Sandbox".into(),
+            message: None,
+            items: vec![],
+            unavailable: vec![],
+            selected: 0,
+            current_mode: "workspace-write".into(),
+        }),
     ];
     let mut app = AppState::default();
     assert_eq!(app.paste_target(false), PasteTarget::Composer);

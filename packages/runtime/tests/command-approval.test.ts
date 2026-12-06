@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { defineTool } from "@codelia/core";
+import { defineTool, ToolPermissionDenied } from "@codelia/core";
 import { z } from "zod";
 import {
 	type ApprovalAudit,
@@ -1431,6 +1431,7 @@ test.each(["headless", "after_send"] as const)(
 test.each([
 	"allow_once",
 	"deny_continue",
+	"deny_stop",
 	"save_session",
 	"save_project",
 ] as const)(
@@ -1488,13 +1489,24 @@ test.each([
 				events.push("launch");
 			},
 		});
-		if (chosen === "deny_continue")
-			await expect(run).rejects.toThrow("user_denied");
-		else await run;
+		if (chosen === "deny_continue" || chosen === "deny_stop") {
+			let caught: unknown;
+			try {
+				await run;
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(ToolPermissionDenied);
+			expect((caught as ToolPermissionDenied).decision).toMatchObject({
+				decision: "deny",
+				reason: "user_denied",
+				stop_turn: chosen === "deny_stop",
+			});
+		} else await run;
 		expect(prompts[0]).toMatchObject({
 			reviewFallback: "review_denied",
 			reviewReason: "This changes the test cache.",
-			choices: ["allow_once", "setup_allowance", "deny_continue"],
+			choices: ["allow_once", "setup_allowance", "deny_continue", "deny_stop"],
 		});
 		expect(prompts[0].saveDescription).toBeUndefined();
 		if (setup) {
@@ -1506,6 +1518,7 @@ test.each([
 					"save_session",
 					"save_project",
 					"deny_continue",
+					"deny_stop",
 				],
 			});
 			expect(prompts[1].requestId).not.toBe(prompts[0].requestId);
@@ -1586,9 +1599,58 @@ test.each([
 		if (scenario === "error" || scenario === "invalid") {
 			expect(prompts[1]).toMatchObject({
 				shellStage: "unavailable",
-				choices: ["allow_once", "deny_continue"],
+				choices: ["allow_once", "deny_continue", "deny_stop"],
 			});
 		}
+	},
+);
+
+test.each(["rule", "unavailable"] as const)(
+	"stage-two deny_stop (%s) stops the turn with zero saves and zero launches",
+	async (stage) => {
+		let launches = 0;
+		let commits = 0;
+		const prompts: Confirmation[] = [];
+		const dispatch = new ApprovalDispatcher({
+			confirmation: {
+				confirm: async (p) => {
+					prompts.push(p);
+					return {
+						requestId: p.requestId,
+						choice:
+							p.shellStage === "initial" ? "setup_allowance" : "deny_stop",
+					};
+				},
+			},
+		});
+		let caught: unknown;
+		try {
+			await dispatch.dispatch({
+				request: makeInvocation(`stage2-${stage}`),
+				evaluate: () => baseline,
+				stillCurrent: () => true,
+				preview: () => "example test",
+				interactiveShell: {
+					propose: async () =>
+						stage === "rule"
+							? { description: "runtime rule", commit: () => commits++ }
+							: undefined,
+				},
+				execute: () => ++launches,
+			});
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(ToolPermissionDenied);
+		expect((caught as ToolPermissionDenied).decision).toMatchObject({
+			decision: "deny",
+			reason: "user_denied",
+			stop_turn: true,
+		});
+		expect(prompts).toHaveLength(2);
+		expect(prompts[1].shellStage).toBe(stage);
+		expect(commits).toBe(0);
+		expect(launches).toBe(0);
 	},
 );
 
@@ -1663,7 +1725,11 @@ test.each([
 		);
 		if (scenario === "private" || scenario === "compound") {
 			expect(prompts).toHaveLength(1);
-			expect(prompts[0].choices).toEqual(["allow_once", "deny_continue"]);
+			expect(prompts[0].choices).toEqual([
+				"allow_once",
+				"deny_continue",
+				"deny_stop",
+			]);
 		} else expect(prompts).toHaveLength(0);
 	},
 );
@@ -1743,6 +1809,7 @@ test("structured local UI leads with the command for one run and the rule for fu
 		"Run once",
 		"Set up future allowance…",
 		"Skip",
+		"Deny and stop turn",
 	]);
 	expect(prompts[1].title).toBe("Save this command allowance?");
 	expect(prompts[1].message.split("\n")[0]).toBe(
@@ -1753,5 +1820,36 @@ test("structured local UI leads with the command for one run and the rule for fu
 		"Save for this session and run",
 		"Save for this workspace and run",
 		"Skip",
+		"Deny and stop turn",
+	]);
+});
+
+test("operator shell confirmation omits deny_stop while agent shell confirmation includes it", async () => {
+	const prompts: Confirmation[] = [];
+	const dispatcher = new ApprovalDispatcher({
+		confirmation: {
+			confirm: async (prompt) => {
+				prompts.push(prompt);
+				return { requestId: prompt.requestId, choice: "deny_continue" };
+			},
+		},
+	});
+	await expect(
+		dispatcher.dispatch({
+			request: { ...makeInvocation("operator-shell"), origin: "operator" },
+			preview: () => "example test",
+			evaluate: () => baseline,
+			stillCurrent: () => true,
+			interactiveShell: {
+				propose: async () => undefined,
+			},
+			execute: () => undefined,
+		}),
+	).rejects.toThrow("user_denied");
+	expect(prompts).toHaveLength(1);
+	expect(prompts[0].choices).toEqual([
+		"allow_once",
+		"setup_allowance",
+		"deny_continue",
 	]);
 });

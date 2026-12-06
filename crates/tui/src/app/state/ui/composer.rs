@@ -18,8 +18,13 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/auto-approve",
-        usage: "/auto-approve [status|off]",
-        summary: "Configure Auto approve, check its status or turn it off",
+        usage: "/auto-approve [workspace|global|status|ask|auto|off]",
+        summary: "Set workspace Ask/Auto mode or global default mode and review model",
+    },
+    SlashCommandSpec {
+        command: "/sandbox",
+        usage: "/sandbox [status|readonly|workspace-write|full-access]",
+        summary: "Inspect or switch the workspace sandbox mode",
     },
     SlashCommandSpec {
         command: "/reconnect",

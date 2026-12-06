@@ -732,6 +732,7 @@ pub(crate) fn handle_non_main_key(
         Some(LocalPanel::ReasoningPicker(_)) => panels::handle_reasoning_picker_key(app, key, tx),
         Some(LocalPanel::UpdatePicker(_)) => panels::handle_update_picker_key(app, key, effects),
         Some(LocalPanel::ShellRulePicker(_)) => panels::handle_shell_rule_picker_key(app, key, tx),
+        Some(LocalPanel::SandboxPicker(_)) => panels::handle_sandbox_picker_key(app, key, tx),
         Some(LocalPanel::WorktreeActionPicker(_)) => {
             Some(worktree::handle_action_key(app, key, modifiers, tx))
         }

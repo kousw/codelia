@@ -428,6 +428,50 @@ pub(crate) fn handle_shell_rule_picker_key(
     ))
 }
 
+pub(crate) fn handle_sandbox_picker_key(
+    app: &mut AppState,
+    key: KeyCode,
+    tx: &mut dyn RuntimeTx,
+) -> Option<bool> {
+    let Some(LocalPanel::SandboxPicker(picker)) = app.overlays.local_panel.as_mut() else {
+        return None;
+    };
+    if key == KeyCode::Enter {
+        if let Some(item) = picker.items.get(picker.selected) {
+            if picker
+                .unavailable
+                .get(picker.selected)
+                .copied()
+                .unwrap_or(false)
+            {
+                let label = item
+                    .label
+                    .strip_suffix(" (unavailable)")
+                    .unwrap_or(&item.label)
+                    .to_owned();
+                app.push_line(
+                    LogKind::Status,
+                    format!("{label} is unavailable on this platform."),
+                );
+                return Some(true);
+            }
+        }
+    }
+    if matches!(key, KeyCode::Enter | KeyCode::Esc) {
+        if let Some(LocalPanel::SandboxPicker(picker)) = app.overlays.local_panel.take() {
+            if key == KeyCode::Enter {
+                super::runtime_response::sandbox::select_sandbox_picker(app, tx, picker);
+            }
+        }
+        return Some(true);
+    }
+    Some(navigate_pick_list(
+        &mut picker.selected,
+        picker.items.len(),
+        key,
+    ))
+}
+
 pub(crate) fn navigate_pick_list(selected: &mut usize, len: usize, key: KeyCode) -> bool {
     match key {
         KeyCode::Up => *selected = selected.saturating_sub(1),

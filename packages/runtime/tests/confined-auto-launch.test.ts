@@ -443,11 +443,15 @@ test.skipIf(typeof process.geteuid !== "function")(
 							messages.push(msg);
 							if (msg.method === "ui.pick.request") {
 								pickPrompts.push(msg.params);
+								const ids =
+									msg.params.title === "Auto approve (this workspace)"
+										? ["auto"]
+										: [];
 								queueMicrotask(() => {
 									handlers.processMessage({
 										jsonrpc: "2.0",
 										id: msg.id,
-										result: { ids: ["enable"] },
+										result: { ids },
 									});
 								});
 							}
@@ -466,6 +470,19 @@ test.skipIf(typeof process.geteuid !== "function")(
 						throw new Error("timeout: " + method);
 					};
 					try {
+						// Non-interactive auto shortcut rejects home directory without picker confirmation.
+						const shortcutErr = await call("auto_review.configure", { action: "auto" });
+						if (!shortcutErr.error?.message?.includes("interactive confirmation"))
+							throw new Error("expected interactive confirmation error for home: " + JSON.stringify(shortcutErr));
+
+						// Global default Auto must NEVER auto-enable home directory (~).
+						runtimeLocalAutoReview(state).configuration(home).setGlobalDefault("auto");
+						if (runtimeLocalAutoReview(new RuntimeState()).status(home).confined_launch_enabled !== false)
+							throw new Error("home directory must not inherit global default Auto");
+						if (runtimeLocalAutoReview(new RuntimeState()).status(nestedRepo).confined_launch_enabled !== true)
+							throw new Error("nested repo should inherit global default Auto");
+						runtimeLocalAutoReview(state).configuration(home).setGlobalDefault("ask");
+
 						const enabled = await call("auto_review.configure", {});
 						if (enabled.error) throw new Error("enable failed: " + JSON.stringify(enabled.error));
 						if (enabled.result?.confined_launch_enabled !== true)
@@ -587,4 +604,552 @@ test.skipIf(typeof process.geteuid !== "function")(
 		}
 	},
 	10_000,
+);
+
+test.skipIf(typeof process.geteuid !== "function")(
+	"workspace and global auto-approve scopes separate mode overrides, global default, and review model",
+	async () => {
+		const root = await realpath(
+			await mkdtemp(path.join(tmpdir(), "codelia-approval-ux-")),
+		);
+		const layout = process.env.CODELIA_LAYOUT;
+		const configHome = process.env.XDG_CONFIG_HOME;
+		const cacheHome = process.env.XDG_CACHE_HOME;
+		const stateHome = process.env.XDG_STATE_HOME;
+		const openAiKey = process.env.OPENAI_API_KEY;
+		const origWrite = process.stdout.write.bind(process.stdout);
+		const origFetch = globalThis.fetch;
+		try {
+			process.env.CODELIA_LAYOUT = "xdg";
+			process.env.XDG_CONFIG_HOME = path.join(root, "config");
+			process.env.XDG_CACHE_HOME = path.join(root, "cache");
+			process.env.XDG_STATE_HOME = path.join(root, "state");
+			process.env.OPENAI_API_KEY = "fixture-openai-key";
+			const wsA = path.join(root, "ws-a");
+			const wsB = path.join(root, "ws-b");
+			await mkdir(wsA, { recursive: true });
+			await mkdir(wsB, { recursive: true });
+
+			let fetchCalls = 0;
+			let allowSuggestionFetch = false;
+			globalThis.fetch = Object.assign(
+				async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+					fetchCalls += 1;
+					if (!allowSuggestionFetch) {
+						throw new Error("Unexpected review model call");
+					}
+					const body = JSON.parse(String(init?.body ?? "{}"));
+					const packet = JSON.parse(String(body.input ?? "{}"));
+					return Response.json({
+						status: "completed",
+						output: [
+							{
+								type: "message",
+								role: "assistant",
+								content: [
+									{
+										type: "output_text",
+										text: JSON.stringify({
+											request_id: packet.request_id,
+											kind: "exact",
+											argv_prefix: [],
+										}),
+									},
+								],
+							},
+						],
+					});
+				},
+				{ preconnect: origFetch.preconnect },
+			);
+
+			const state = new RuntimeState();
+			state.setRuntimeEnvironment({ environment: { preset: "tui-local" } });
+			const fakeAgent = {} as unknown as import("@codelia/core").Agent;
+			state.agent = fakeAgent;
+			state.recordAgentChatRoute(fakeAgent, {
+				kind: "builtin",
+				provider: "openai",
+			});
+			state.runtimeWorkingDir = wsA;
+			state.runtimeSandboxRoot = wsA;
+			state.sandboxMode = { value: "workspace-write", source: "project" };
+			state.setUiCapabilities({ supports_pick: true });
+
+			const { createRuntimeHandlers } = await import("../src/rpc/handlers");
+			const handlers = createRuntimeHandlers({
+				state,
+				log: () => {},
+				getAgent: async () => {
+					throw new Error("unexpected");
+				},
+			});
+
+			const responses = new Map<
+				string,
+				{ result?: unknown; error?: unknown }
+			>();
+			const pickPrompts: Array<{
+				title?: string;
+				message?: string;
+				items?: Array<{ id: string; label: string }>;
+			}> = [];
+			let queuedPicks: string[][] = [];
+			process.stdout.write = ((chunk: string | Uint8Array) => {
+				for (const line of String(chunk).trim().split("\n")) {
+					if (!line) continue;
+					const msg = JSON.parse(line);
+					if (msg.method === "ui.pick.request") {
+						pickPrompts.push(msg.params);
+						const ids = queuedPicks.shift() ?? [];
+						queueMicrotask(() =>
+							handlers.processMessage({
+								jsonrpc: "2.0",
+								id: msg.id,
+								result: { ids },
+							}),
+						);
+					} else if (!msg.method && msg.id) {
+						responses.set(msg.id, msg);
+					}
+				}
+				return true;
+			}) as typeof process.stdout.write;
+
+			let seq = 0;
+			const call = async (method: string, params: unknown) => {
+				const id = `ux-${++seq}`;
+				handlers.processMessage({ jsonrpc: "2.0", id, method, params });
+				const deadline = Date.now() + 3000;
+				while (!responses.has(id)) {
+					if (Date.now() >= deadline) throw new Error(`timeout: ${method}`);
+					await Bun.sleep(5);
+				}
+				return responses.get(id)!;
+			};
+
+			// 1. Fresh workspace picker shows Ask/Auto (no reset yet) and seeds Follow chat provider on Auto.
+			queuedPicks = [["auto"]];
+			const aAuto = await call("auto_review.configure", {});
+			expect(aAuto.error).toBeUndefined();
+			expect(pickPrompts[0]?.title).toBe("Auto approve (this workspace)");
+			expect(pickPrompts[0]?.items?.map((item) => item.id)).toEqual([
+				"ask",
+				"auto",
+			]);
+			expect(pickPrompts[0]?.message).toContain(
+				"Review model: Follow chat provider",
+			);
+			expect(aAuto.result).toMatchObject({
+				confined_launch_enabled: true,
+				confined_launch_source: "workspace",
+				default_launch_mode: "ask",
+				mode: "follow",
+				state: "active",
+			});
+			expect(runtimeLocalAutoReview(state).isEnabled(wsA)).toBe(true);
+			expect(runtimeLocalAutoReview(state).isEnabled(wsB)).toBe(false);
+
+			// 2. Global review model = Off disables review calls and rule suggestions without disabling wsA confined launch.
+			const { shellPolicyVersion } = await import(
+				"../src/permissions/policy-index"
+			);
+			const buildSuggestionRequest = (workspace: string) => ({
+				id: `req-suggest-${workspace}`,
+				owner: state.sessionId ?? "operator",
+				origin: "parent_agent" as const,
+				subject: "shell" as const,
+				registration: "builtin.shell/1" as const,
+				authorityVersion: shellPolicyVersion(state, workspace),
+				intentVersion: state.approvalContext(),
+				connectionGeneration: String(state.approvalConnectionGeneration),
+				runId: "run-suggest",
+				input: JSON.stringify({
+					invocation: {
+						kind: "source",
+						dialect: "bash",
+						executable: "/bin/bash",
+						options: ["-c"],
+						source: "cargo test",
+					},
+					protection: {
+						profile: "development",
+						root: workspace,
+						cwd: workspace,
+						stdin: "closed",
+						writeRoots: [workspace],
+						protectedPaths: [],
+					},
+					analysis: {
+						opaque: false,
+						compound: false,
+						operations: [{ argv: ["cargo", "test"] }],
+					},
+				}),
+			});
+			state.sessionId = state.nextSessionId();
+			state.beginRun("run-suggest", null, "Suggest rule", fakeAgent);
+			allowSuggestionFetch = true;
+			expect(
+				await runtimeLocalAutoReview(state).proposeLaunchRule(
+					buildSuggestionRequest(wsA),
+					["cargo", "test"],
+					new AbortController().signal,
+				),
+			).toEqual({ kind: "exact" });
+			expect(fetchCalls).toBe(1);
+			state.finishRun("run-suggest");
+
+			queuedPicks = [["review_model"], ["off"]];
+			const globalOff = await call("auto_review.configure", {
+				action: "global",
+			});
+			expect(globalOff.error).toBeUndefined();
+			expect(globalOff.result).toMatchObject({
+				confined_launch_enabled: true,
+				confined_launch_source: "workspace",
+				state: "off",
+			});
+			expect(runtimeLocalAutoReview(state).isEnabled(wsA)).toBe(false);
+			state.beginRun("run-suggest", null, "Suggest rule", fakeAgent);
+			allowSuggestionFetch = false;
+			expect(
+				await runtimeLocalAutoReview(state).proposeLaunchRule(
+					buildSuggestionRequest(wsA),
+					["cargo", "test"],
+					new AbortController().signal,
+				),
+			).toBeUndefined();
+			expect(fetchCalls).toBe(1);
+			state.finishRun("run-suggest");
+
+			// 3. Global default mode = Auto applies to wsB without clobbering Review model = Off.
+			queuedPicks = [["default_mode"], ["auto"]];
+			const globalAuto = await call("auto_review.configure", {
+				action: "global",
+			});
+			expect(globalAuto.error).toBeUndefined();
+			expect(runtimeLocalAutoReview(state).status(wsB)).toMatchObject({
+				confined_launch_enabled: true,
+				confined_launch_source: "global_default",
+				default_launch_mode: "auto",
+				state: "off",
+			});
+
+			// 4. Workspace B overrides to Ask; global review model & wsA stay unchanged.
+			state.runtimeWorkingDir = wsB;
+			state.runtimeSandboxRoot = wsB;
+			state.sandboxMode = { value: "full-access", source: "project" };
+			pickPrompts.length = 0;
+			queuedPicks = [["ask"]];
+			const bAsk = await call("auto_review.configure", {});
+			expect(bAsk.error).toBeUndefined();
+			expect(pickPrompts[0]?.message).toContain("Sandbox: full-access");
+			expect(pickPrompts[0]?.message).toContain(
+				"Auto approve applies only to confined sandboxes",
+			);
+			expect(bAsk.result).toMatchObject({
+				confined_launch_enabled: false,
+				confined_launch_source: "workspace",
+				default_launch_mode: "auto",
+			});
+			expect(
+				runtimeLocalAutoReview(state).confinedLaunchRevision(wsA),
+			).toBeDefined();
+
+			// 5. Workspace B picker now offers reset ("Use global default (Auto)") and restores global default.
+			state.sandboxMode = { value: "workspace-write", source: "project" };
+			pickPrompts.length = 0;
+			queuedPicks = [["reset"]];
+			const bReset = await call("auto_review.configure", {});
+			expect(bReset.error).toBeUndefined();
+			expect(pickPrompts[0]?.items?.map((item) => item.id)).toEqual([
+				"ask",
+				"auto",
+				"reset",
+			]);
+			expect(pickPrompts[0]?.items?.[2]?.label).toBe(
+				"Use global default (Auto)",
+			);
+			expect(bReset.result).toMatchObject({
+				confined_launch_enabled: true,
+				confined_launch_source: "global_default",
+				default_launch_mode: "auto",
+			});
+
+			// 5b. Cross-process reset: another runtime resets wsA (observed enabled by `state`)
+			//     while global default is Ask -> `state` follows global_default Ask without fail-closed error.
+			runtimeLocalAutoReview(state).configuration(wsA).setGlobalDefault("ask");
+			const otherRuntime = new RuntimeState();
+			runtimeLocalAutoReview(otherRuntime).configuration(wsA).resetToDefault();
+			expect(runtimeLocalAutoReview(state).confinedLaunchUnavailable(wsA)).toBe(
+				false,
+			);
+			expect(runtimeLocalAutoReview(state).status(wsA)).toMatchObject({
+				confined_launch_enabled: false,
+				confined_launch_source: "global_default",
+				default_launch_mode: "ask",
+			});
+			expect(
+				runtimeLocalAutoReview(state).status(wsA).confined_launch_issue,
+			).toBeUndefined();
+			// Restore global default = auto for step 6.
+			runtimeLocalAutoReview(state).configuration(wsB).setGlobalDefault("auto");
+			expect(
+				runtimeLocalAutoReview(state).confinedLaunchRevision(wsB),
+			).toBeDefined();
+
+			// 5c. Corrupted workspace override file does NOT block /auto-approve global.
+			const { confinedAutoLaunchDirectoryName, confinedWorkspaceConfigName } =
+				await import("../src/permissions/workspace-config-paths");
+			const wsALaunchPath = path.join(
+				resolveStoragePaths().configDir,
+				confinedAutoLaunchDirectoryName,
+				confinedWorkspaceConfigName(wsA),
+			);
+			await writeFile(wsALaunchPath, "{corrupt-ws", { mode: 0o600 });
+			state.runtimeWorkingDir = wsA;
+			state.runtimeSandboxRoot = wsA;
+			queuedPicks = [["review_model"], ["off"]];
+			expect(
+				(await call("auto_review.configure", { action: "global" })).error,
+			).toBeUndefined();
+			await rm(wsALaunchPath, { force: true });
+			state.runtimeWorkingDir = wsB;
+			state.runtimeSandboxRoot = wsB;
+
+			// 6. Corrupted global default.json fails closed for observed global-default workspace.
+			const defaultLaunchPath = path.join(
+				resolveStoragePaths().configDir,
+				confinedAutoLaunchDirectoryName,
+				"default.json",
+			);
+			await writeFile(defaultLaunchPath, "{broken", { mode: 0o600 });
+			expect(
+				runtimeLocalAutoReview(state).confinedLaunchRevision(wsB),
+			).toBeUndefined();
+			expect(runtimeLocalAutoReview(state).confinedLaunchUnavailable(wsB)).toBe(
+				true,
+			);
+			expect(runtimeLocalAutoReview(state).status(wsB)).toMatchObject({
+				confined_launch_enabled: false,
+				confined_launch_issue: "confined_launch_config_unavailable",
+			});
+
+			// 7. Corrupted global auto-review.json shows Review model: Unavailable in picker.
+			const globalReviewPath = path.join(
+				resolveStoragePaths().configDir,
+				"auto-review.json",
+			);
+			await writeFile(globalReviewPath, "{not-json", { mode: 0o600 });
+			pickPrompts.length = 0;
+			queuedPicks = [[]];
+			await call("auto_review.configure", {});
+			expect(pickPrompts[0]?.message).toContain("Review model: Unavailable");
+		} finally {
+			process.stdout.write = origWrite;
+			globalThis.fetch = origFetch;
+			for (const [key, value] of Object.entries({
+				CODELIA_LAYOUT: layout,
+				XDG_CONFIG_HOME: configHome,
+				XDG_CACHE_HOME: cacheHome,
+				XDG_STATE_HOME: stateHome,
+				OPENAI_API_KEY: openAiKey,
+			})) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await rm(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test.skipIf(typeof process.geteuid !== "function")(
+	"local TUI full-access requires human confirmation with zero reviewer calls in both Ask and Auto modes, and worktree inherits workspace Auto",
+	async () => {
+		const root = await realpath(
+			await mkdtemp(path.join(tmpdir(), "codelia-full-access-ux-")),
+		);
+		const layout = process.env.CODELIA_LAYOUT;
+		const configHome = process.env.XDG_CONFIG_HOME;
+		const dataHome = process.env.XDG_DATA_HOME;
+		const cacheHome = process.env.XDG_CACHE_HOME;
+		const stateHome = process.env.XDG_STATE_HOME;
+		const openAiKey = process.env.OPENAI_API_KEY;
+		const origFetch = globalThis.fetch;
+		try {
+			process.env.CODELIA_LAYOUT = "xdg";
+			process.env.XDG_CONFIG_HOME = path.join(root, "config");
+			process.env.XDG_DATA_HOME = path.join(root, "data");
+			process.env.XDG_CACHE_HOME = path.join(root, "cache");
+			process.env.XDG_STATE_HOME = path.join(root, "state");
+			process.env.OPENAI_API_KEY = "fixture-openai-key";
+			const wsOther = path.join(root, "other");
+			const wsTarget = path.join(root, "target");
+			await mkdir(wsOther, { recursive: true });
+			await mkdir(wsTarget, { recursive: true });
+
+			let fetchCalls = 0;
+			globalThis.fetch = Object.assign(
+				async () => {
+					fetchCalls += 1;
+					throw new Error("Unexpected reviewer call in full-access");
+				},
+				{ preconnect: origFetch.preconnect },
+			);
+
+			// Enable global reviewer via another workspace first.
+			const otherState = new RuntimeState();
+			otherState.setRuntimeEnvironment({
+				environment: { preset: "tui-local" },
+			});
+			runtimeLocalAutoReview(otherState)
+				.configuration(wsOther)
+				.select({ mode: "follow" });
+
+			const prompts: Confirmation[] = [];
+			const state = new RuntimeState();
+			const fakeAgent = {} as unknown as import("@codelia/core").Agent;
+			state.agent = fakeAgent;
+			state.recordAgentChatRoute(fakeAgent, {
+				kind: "builtin",
+				provider: "openai",
+			});
+			state.setRuntimeEnvironment({
+				environment: { preset: "tui-local" },
+				adapters: {
+					shellPath: "/usr/bin:/bin",
+					approvalService: {
+						confirm: async (request) => {
+							prompts.push(request);
+							return { requestId: request.requestId, choice: "deny_continue" };
+						},
+					},
+				},
+			});
+			state.runtimeSandboxRoot = wsTarget;
+			state.runtimeWorkingDir = wsTarget;
+			state.sandboxMode = { value: "full-access", source: "project" };
+			state.sessionId = state.nextSessionId();
+			state.beginRun("run-fa", null, "Check uname");
+
+			const authorize = authorizeRuntimeShell(state);
+			// Ask mode (wsTarget explicitly off, wsOther enabled global reviewer): 1 human dialog, 0 reviewer calls.
+			runtimeLocalAutoReview(state).configuration(wsTarget).disable();
+			await expect(
+				authorize(
+					{ source: "uname", cwd: wsTarget, origin: "parent_agent" },
+					() => {
+						throw new Error("should not launch");
+					},
+				),
+			).rejects.toThrow("user_denied");
+			expect(prompts).toHaveLength(1);
+			expect(prompts[0].route.kind).toBe("human");
+			expect(fetchCalls).toBe(0);
+
+			// Auto mode in full-access: still 1 human dialog, 0 reviewer calls.
+			runtimeLocalAutoReview(state)
+				.configuration(wsTarget)
+				.select({ mode: "follow" });
+			prompts.length = 0;
+			await expect(
+				authorize(
+					{ source: "uname", cwd: wsTarget, origin: "parent_agent" },
+					() => {
+						throw new Error("should not launch");
+					},
+				),
+			).rejects.toThrow("user_denied");
+			expect(prompts).toHaveLength(1);
+			expect(prompts[0].route.kind).toBe("human");
+			expect(fetchCalls).toBe(0);
+			state.finishRun("run-fa");
+
+			// Worktree inheritance: Codelia-managed worktree inherits parent workspace Auto
+			// even when global review model is Off; outside worktrees do not; explicit Ask overrides.
+			const { execFileSync } = await import("node:child_process");
+			const { WorktreeService } = await import("../src/worktree/service");
+			const repo = path.join(root, "repo");
+			const outsideWt = path.join(root, "repo-outside");
+			await mkdir(repo, { recursive: true });
+			execFileSync("git", ["init", "-q", repo]);
+			execFileSync("git", [
+				"-C",
+				repo,
+				"config",
+				"user.email",
+				"test@example.com",
+			]);
+			execFileSync("git", ["-C", repo, "config", "user.name", "Test"]);
+			await writeFile(path.join(repo, "README.md"), "hello\n");
+			execFileSync("git", ["-C", repo, "add", "README.md"]);
+			execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
+			const managed = await new WorktreeService().create({ workingDir: repo });
+			const wt = managed.worktreePath;
+			execFileSync("git", [
+				"-C",
+				repo,
+				"worktree",
+				"add",
+				"-q",
+				"--detach",
+				outsideWt,
+			]);
+
+			const wtState = new RuntimeState();
+			wtState.setRuntimeEnvironment({ environment: { preset: "tui-local" } });
+			const local = runtimeLocalAutoReview(wtState);
+			local.configuration(repo).setReviewModel({ mode: "off" });
+			local.configuration(repo).enable();
+			expect(local.confinedLaunchRevision(wt)).toBeDefined();
+			expect(local.confinedLaunchRevision(outsideWt)).toBeUndefined();
+			expect(local.isEnabled(wt)).toBe(false);
+			expect(local.status(wt)).toMatchObject({
+				confined_launch_enabled: true,
+				confined_launch_inherited: true,
+				confined_launch_source: "inherited",
+				state: "off",
+			});
+			// Explicit Ask in child worktree overrides parent Auto, and picker fallback reports parent worktree (Auto).
+			local.configuration(wt).disable();
+			expect(local.confinedLaunchRevision(wt)).toBeUndefined();
+			expect(local.status(wt)).toMatchObject({
+				confined_launch_enabled: false,
+				confined_launch_source: "workspace",
+			});
+			const wtConfig = local.configuration(wt);
+			expect(wtConfig.fallbackMode).toBe("auto");
+			expect(wtConfig.fallbackSource).toBe("inherited");
+			// Stale expectedFallbackMode ("ask" when parent is actually "auto") rejects reset.
+			expect(() => wtConfig.resetToDefault("ask")).toThrow(
+				"review_config_changed",
+			);
+			// Explicit Ask on primary checkout is inherited by linked worktree even when global default is Auto.
+			local.configuration(repo).setGlobalDefault("auto");
+			local.configuration(repo).disable();
+			local.configuration(wt).resetToDefault("ask");
+			expect(local.confinedLaunchRevision(wt)).toBeUndefined();
+			expect(local.status(wt)).toMatchObject({
+				confined_launch_enabled: false,
+				confined_launch_inherited: true,
+				confined_launch_source: "inherited",
+				default_launch_mode: "auto",
+			});
+		} finally {
+			globalThis.fetch = origFetch;
+			for (const [key, value] of Object.entries({
+				CODELIA_LAYOUT: layout,
+				XDG_CONFIG_HOME: configHome,
+				XDG_DATA_HOME: dataHome,
+				XDG_CACHE_HOME: cacheHome,
+				XDG_STATE_HOME: stateHome,
+				OPENAI_API_KEY: openAiKey,
+			})) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await rm(root, { recursive: true, force: true });
+		}
+	},
 );

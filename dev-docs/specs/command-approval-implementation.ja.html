@@ -382,7 +382,7 @@ details::details-content{display:block;content-visibility:visible}
 </section>
 <section id="review">
 <h2>Auto approve のモデルと待ち時間</h2>
-<p>ローカル TUI の <code>/auto-approve</code> で Enable in this workspace を選ぶと、その作業場所で隔離内の自動起動が有効になる。Follow と Custom は、この作業場所を有効にすると同時にモデルの経路を選ぶ。Follow は実行中のチャットの組み込み provider に追従し、Custom は登録済みの組み合わせを固定する。既存の認証を使い、追加のキーやセッションごとの送信確認は不要。</p>
+<p>ローカル TUI の <code>/auto-approve</code>（または <code>/auto-approve workspace</code>）ではこの作業場所の <strong>Ask</strong> / <strong>Auto</strong> / <strong>Use global default</strong> を切り替えられる。<code>/auto-approve global</code> ではワークスペース横断の <strong>Default mode</strong>（既定 <code>Ask</code> または <code>Auto</code>、ホームディレクトリ <code>~</code> は対象外）と <strong>Review model</strong>（<strong>Follow chat provider (default)</strong> / <strong>Off (no review model)</strong> / 登録済みモデル固定）を設定できる。既存の認証を使い、追加のキーやセッションごとの送信確認は不要。</p>
 <div class="grid">
 <article class="card">
 <h3>SDK がモデル審査を委任した場合</h3><p>通常の run ではユーザーの依頼、<code>/goal</code> の自動継続では保存された目標を使う。適用済みの Steer、コマンドと引数、cwd、書き込みと通信の実効範囲を合わせて判断する。添付本体、無関係な履歴や環境変数の値は除外する。</p></article>

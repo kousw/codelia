@@ -676,11 +676,15 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 					if (message.method === "ui.pick.request") {
 						const prompt = message.params as (typeof prompts)[number];
 						let ids: string[];
-						if (prompt.title === "Select an Auto approve mode") {
-							ids = cancelPicker ? [] : ["pin"];
-						} else if (prompt.title === "Select an Auto approve model") {
+						if (prompt.title === "Auto approve (global settings)") {
+							ids = cancelPicker ? [] : ["review_model"];
+						} else if (
+							prompt.title === "Select global Auto approve review model"
+						) {
 							expect(prompt.items).toEqual(
 								expect.arrayContaining([
+									expect.objectContaining({ id: "follow" }),
+									expect.objectContaining({ id: "off" }),
 									expect.objectContaining({ id: "openai/gpt-6-luna" }),
 									expect.objectContaining({
 										id: googleId,
@@ -696,7 +700,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 									}),
 								]),
 							);
-							expect(prompt.items).toHaveLength(8);
+							expect(prompt.items).toHaveLength(10);
 							if (changeConfigDuringSetup) {
 								writeFileSync(
 									configFile,
@@ -817,18 +821,24 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 			});
 			if (google) {
 				cancelPicker = true;
-				expect((await call("auto_review.configure", {})).result).toMatchObject({
+				expect(
+					(await call("auto_review.configure", { action: "global" })).result,
+				).toMatchObject({
 					provider: "openai",
 				});
 				cancelPicker = false;
 				expect(JSON.parse(readFileSync(configFile, "utf8"))).toEqual(settings);
 				changeConfigDuringSetup = true;
-				expect((await call("auto_review.configure", {})).error).toBeDefined();
+				expect(
+					(await call("auto_review.configure", { action: "global" })).error,
+				).toBeDefined();
 				changeConfigDuringSetup = false;
 				expect(JSON.parse(readFileSync(configFile, "utf8"))).toMatchObject({
 					model: "gpt-6-luna",
 				});
-				const picked = await call("auto_review.configure", {});
+				const picked = await call("auto_review.configure", {
+					action: "global",
+				});
 				expect(picked.error).toBeUndefined();
 				expect(picked.result).toMatchObject({
 					state: "unavailable",
@@ -836,6 +846,9 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 					provider: "google",
 					model: "gemini-4-hydrogen",
 				});
+				expect(
+					(await call("auto_review.configure", { action: "auto" })).error,
+				).toBeUndefined();
 				expect(statSync(configFile).mode & 0o777).toBe(0o600);
 				expect(JSON.parse(readFileSync(configFile, "utf8"))).toEqual({
 					...settings,
@@ -926,7 +939,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 			);
 			expect(
 				privatePrompt?.items.map(({ id }) => id.split("/").at(-1)),
-			).toEqual(["allow_once", "deny_continue"]);
+			).toEqual(["allow_once", "deny_continue", "deny_stop"]);
 			expect(
 				prompts.find((p) =>
 					p.message.includes("Auto approve declined this command."),
@@ -1015,7 +1028,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 			);
 			expect(
 				inconclusivePrompt?.items.map(({ id }) => id.split("/").at(-1)),
-			).toEqual(["allow_once", "deny_continue"]);
+			).toEqual(["allow_once", "deny_continue", "deny_stop"]);
 			expect(
 				results.get(`fixture-${toolCalls.length + 2}`)?.is_error,
 				results.get(`fixture-${toolCalls.length + 2}`)?.result,

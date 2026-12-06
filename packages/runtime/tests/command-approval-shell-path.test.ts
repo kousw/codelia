@@ -253,26 +253,37 @@ test.skipIf(process.platform === "win32")(
 				sandboxMode: "workspace-write" | "full-access",
 				shellPath: string,
 				command: { source: string } | { argv: string[] },
+				localTuiAutoReview = false,
 			) =>
 				createShellAuthorizer({
 					root,
 					sandboxMode,
 					shellPath,
-					autoReviewEnabled: () => true,
+					...(localTuiAutoReview ? { autoReviewEnabled: () => true } : {}),
 					authority: fixtureShellAuthority,
 					backend: fixtureShellBackend,
 					dispatcher,
 				})({ cwd: root, origin: "parent_agent", ...command }, (admit) =>
 					capture(admit()),
 				);
-			expect(await run("workspace-write", "", { source: "true" })).toBe("");
-			expect(await run("workspace-write", system, { source: "uname" })).toBe(
-				`${process.platform === "darwin" ? "Darwin" : "Linux"}\n`,
+			expect(await run("workspace-write", "", { source: "true" }, true)).toBe(
+				"",
 			);
+			expect(
+				await run("workspace-write", system, { source: "uname" }, true),
+			).toBe(`${process.platform === "darwin" ? "Darwin" : "Linux"}\n`);
 			expect(events).toEqual([]);
 			expect(
-				await run("workspace-write", `tools:${system}`, { source: "uname" }),
+				await run(
+					"workspace-write",
+					`tools:${system}`,
+					{ source: "uname" },
+					true,
+				),
 			).toBe("fixture");
+			expect(
+				await run("full-access", system, { source: "uname" }, true),
+			).toMatch(/\n$/u);
 			expect(await run("full-access", system, { source: "uname" })).toMatch(
 				/\n$/u,
 			);
@@ -290,6 +301,7 @@ test.skipIf(process.platform === "win32")(
 			).toBe("fixture");
 			expect(events).toEqual([
 				"review:investigation",
+				"manual:full-access",
 				"review:full-access",
 				directUnameIsSystem ? "review:full-access" : "manual:full-access",
 				"manual:full-access",
@@ -337,7 +349,6 @@ test.skipIf(process.platform === "win32")(
 						root,
 						sandboxMode,
 						shellPath: "/usr/bin:/bin",
-						autoReviewEnabled: () => true,
 						authority: fixtureShellAuthority,
 						backend: shellBackend,
 						dispatcher,

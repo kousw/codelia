@@ -86,6 +86,12 @@ pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
     if let Some(notice) = app.selection_notice.as_ref() {
         segments.push(notice.clone());
     }
+    if app.remote.is_none() {
+        if let Some(mode @ ("readonly" | "full-access")) = app.runtime_info.sandbox_mode.as_deref()
+        {
+            segments.push(format!("sandbox: {mode}"));
+        }
+    }
     if app.auto_review_confined_launch_inherited {
         segments.push("Auto approve (inherited)".to_owned());
     }
@@ -355,6 +361,21 @@ mod tests {
         assert!(status.contains("repository worktrees · A: all sessions"));
         app.auto_review_confined_launch_inherited = false;
         assert!(!build_status_line(&app).to_string().contains("(inherited)"));
+    }
+
+    #[test]
+    fn non_default_local_sandbox_mode_is_visible_in_status_line() {
+        let mut app = AppState::default();
+        app.runtime_info.sandbox_mode = Some("workspace-write".into());
+        assert!(!build_status_line(&app).to_string().contains("sandbox:"));
+        app.runtime_info.sandbox_mode = Some("full-access".into());
+        assert!(build_status_line(&app)
+            .to_string()
+            .contains("sandbox: full-access"));
+        app.runtime_info.sandbox_mode = Some("readonly".into());
+        assert!(build_status_line(&app)
+            .to_string()
+            .contains("sandbox: readonly"));
     }
 
     #[test]

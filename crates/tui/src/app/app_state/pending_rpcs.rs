@@ -4,12 +4,20 @@ use crate::app::state::{ModelListMode, ModelSetScope, SkillsScopeFilter};
 use crate::protocol::SessionListScope;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SandboxCommandRpc {
+    Pick,
+    Status,
+}
+
 #[derive(Debug)]
 pub(crate) enum PendingRpc {
     Initialize {
         resume_scope: Option<SessionListScope>,
     },
     SandboxGet,
+    SandboxCommand(SandboxCommandRpc),
+    SandboxSet,
     AutoReview,
     ShellRules(ShellRuleRpc),
     ImageModelGet,
@@ -74,6 +82,8 @@ impl PendingRpc {
         match self {
             Self::Initialize { .. } => Some(PendingRpcSlot::Initialize),
             Self::SandboxGet => Some(PendingRpcSlot::SandboxGet),
+            Self::SandboxCommand(_) => Some(PendingRpcSlot::SandboxCommand),
+            Self::SandboxSet => Some(PendingRpcSlot::SandboxSet),
             Self::AutoReview => Some(PendingRpcSlot::AutoReview),
             Self::ShellRules(_) => Some(PendingRpcSlot::ShellRules),
             Self::ImageModelGet => Some(PendingRpcSlot::ImageModelGet),
@@ -118,6 +128,8 @@ impl PendingRpc {
 pub(crate) enum PendingRpcSlot {
     Initialize,
     SandboxGet,
+    SandboxCommand,
+    SandboxSet,
     AutoReview,
     ShellRules,
     ImageModelGet,
@@ -164,6 +176,8 @@ impl PendingRpcSlot {
             | Self::WorktreeCheckout
             | Self::TelemetryGet => false,
             Self::AutoReview
+            | Self::SandboxCommand
+            | Self::SandboxSet
             | Self::ShellRules
             | Self::ImageModelGet
             | Self::ImageModelConfigure

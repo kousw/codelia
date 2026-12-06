@@ -21,8 +21,8 @@ pub use model::{
     ProviderPickerState, ReasoningPickerState,
 };
 pub use overlays::{
-    LocalPanel, OverlayState, PasteTarget, QueueSteerPicker, ShellRulePicker, ShellRulePickerState,
-    UpdatePickerState,
+    LocalPanel, OverlayState, PasteTarget, QueueSteerPicker, SandboxPickerState, ShellRulePicker,
+    ShellRulePickerState, UpdatePickerState,
 };
 pub use panels::{
     worktree_branch_label, ContextPanelState, SessionListPanelState, ThemeListPanelState,
