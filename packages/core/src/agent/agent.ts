@@ -31,6 +31,7 @@ import {
 	TokenUsageService,
 	type UsageSummary,
 } from "../services/usage/service";
+import type { ToolSchedulingPolicy } from "../tools/scheduling";
 import type { Tool } from "../tools/tool";
 import type {
 	AgentEvent,
@@ -67,7 +68,7 @@ import { estimateImageContext, validateImagePayload } from "./image-context";
 import { materializeImageReferences } from "./image-input";
 import { calculateContextLeftPercent } from "./model-context";
 import { collectModelOutput } from "./model-output";
-import { executeToolCall } from "./tool-execution";
+import { executeToolCallBatch } from "./tool-batch";
 
 const DEFAULT_MAX_ITERATIONS = 200;
 
@@ -151,6 +152,9 @@ export type AgentOptions = {
 
 	// tool permission hook
 	canExecuteTool?: ToolPermissionHook;
+
+	// tool concurrency scheduling policy (defaults to serial when omitted)
+	toolScheduling?: ToolSchedulingPolicy;
 };
 
 const nowIso = (): string => new Date().toISOString();
@@ -196,6 +200,7 @@ export class Agent {
 	private readonly services: AgentServices;
 	private readonly modelRegistry: ModelRegistry;
 	private readonly canExecuteTool?: ToolPermissionHook;
+	private readonly toolScheduling?: ToolSchedulingPolicy;
 	private readonly monotonicNowMs: () => number;
 	private readonly llmRetryPolicy: LlmRetryPolicy;
 	private readonly llmRetryDependencies: LlmRetryDependencies;
@@ -260,6 +265,7 @@ export class Agent {
 			enabled: options.enableUsageTracking ?? true,
 		});
 		this.canExecuteTool = options.canExecuteTool;
+		this.toolScheduling = options.toolScheduling;
 	}
 
 	getUsageSummary(): UsageSummary {
@@ -970,173 +976,30 @@ export class Agent {
 				continue;
 			}
 
-			for (const toolCall of toolCalls) {
-				stepNumber++;
-
-				// Event args are display data and the protocol carries an object;
-				// unparsable or non-object arguments (null, arrays, scalars) keep
-				// the raw text instead. Execution reads the raw string itself.
-				let jsonArgs: Record<string, unknown> = {
-					_raw: toolCall.function.arguments,
-				};
-				try {
-					const parsed: unknown = JSON.parse(toolCall.function.arguments);
-					if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-						jsonArgs = parsed as Record<string, unknown>;
-				} catch (e: unknown) {
-					if (!(e instanceof SyntaxError)) throw e;
-				}
-
-				const stepStartEvent: StepStartEvent = {
-					type: "step_start",
-					step_id: toolCall.id,
-					title: toolCall.function.name,
-					step_number: stepNumber,
-				};
-				yield stepStartEvent;
-
-				const toolCallEvent: ToolCallEvent = {
-					type: "tool_call",
-					tool: toolCall.function.name,
-					args: jsonArgs,
-					raw_args: toolCall.function.arguments,
-					tool_call_id: toolCall.id,
-				};
-				yield toolCallEvent;
-
-				const monotonicStartedAt = this.monotonicNowMs();
-				try {
-					throwIfAborted(signal);
-					const execution = await executeToolCall({
-						toolCall,
-						tools: runTools,
-						...(signal ? { signal } : {}),
-						...(this.canExecuteTool
-							? { canExecuteTool: this.canExecuteTool }
-							: {}),
-					});
-					await this.recordOriginals(session, [execution.message]);
-					const rawOutput =
-						execution.message.display_content ??
-						stringifyContent(execution.message.content, {
-							mode: "display",
-						});
-					const processedMessage = await this.processToolMessage(
-						execution.message,
-					);
-					if (session) {
-						session.append({
-							type: "tool.output",
-							run_id: session.run_id,
-							ts: nowIso(),
-							tool: toolCall.function.name,
-							tool_call_id: toolCall.id,
-							result_raw: rawOutput,
-							is_error: processedMessage.is_error,
-							output_ref: processedMessage.output_ref,
-						});
-					}
-					this.history.enqueueToolResult(processedMessage);
-
-					const toolResultEvent: ToolResultEvent = {
-						type: "tool_result",
-						tool: toolCall.function.name,
-						result:
-							processedMessage.display_content ??
-							stringifyContent(processedMessage.content, {
-								mode: "display",
-							}),
-						tool_call_id: toolCall.id,
-						is_error: processedMessage.is_error,
-					};
-					yield toolResultEvent;
-
-					const durationMs = elapsedMilliseconds(
-						monotonicStartedAt,
-						this.monotonicNowMs,
-					);
-
-					const stepCompleteEvent: StepCompleteEvent = {
-						type: "step_complete",
-						step_id: toolCall.id,
-						status: execution.message.is_error ? "error" : "completed",
-						duration_ms: durationMs,
-						...(execution.execDurationMs !== undefined
-							? { exec_duration_ms: execution.execDurationMs }
-							: {}),
-						...(execution.approvalWaitMs !== undefined
-							? { approval_wait_ms: execution.approvalWaitMs }
-							: {}),
-					};
-					yield stepCompleteEvent;
-
-					if (execution.done) {
-						const finalResponseEvent: FinalResponseEvent = {
-							type: "final",
-							content:
-								execution.finalMessage ?? assistantTexts.join("\n").trim(),
-						};
-						yield finalResponseEvent;
-						return;
-					}
-				} catch (error) {
-					if (error instanceof ConversationPersistenceError) throw error;
-					if (isAbortError(error)) {
-						throw error;
-					}
-					const content = `Error: ${error instanceof Error ? error.message : String(error)}`;
-					const errorToolMessage: ToolMessage = {
-						role: "tool",
-						tool_call_id: toolCall.id,
-						tool_name: toolCall.function.name,
-						content: content,
-						is_error: true,
-					};
-					await this.recordOriginals(session, [errorToolMessage]);
-					const processedMessage =
-						await this.processToolMessage(errorToolMessage);
-					const rawOutput = stringifyContent(errorToolMessage.content, {
-						mode: "display",
-					});
-					if (session) {
-						session.append({
-							type: "tool.output",
-							run_id: session.run_id,
-							ts: nowIso(),
-							tool: toolCall.function.name,
-							tool_call_id: toolCall.id,
-							result_raw: rawOutput,
-							is_error: true,
-							output_ref: processedMessage.output_ref,
-						});
-					}
-					this.history.enqueueToolResult(processedMessage);
-
-					// emit tool result event
-					const toolResultEvent: ToolResultEvent = {
-						type: "tool_result",
-						tool: toolCall.function.name,
-						result: stringifyContent(processedMessage.content, {
-							mode: "display",
-						}),
-						tool_call_id: toolCall.id,
-						is_error: true,
-					};
-					yield toolResultEvent;
-
-					const durationMs = elapsedMilliseconds(
-						monotonicStartedAt,
-						this.monotonicNowMs,
-					);
-
-					const stepCompleteEvent: StepCompleteEvent = {
-						type: "step_complete",
-						step_id: toolCall.id,
-						status: "error",
-						duration_ms: durationMs,
-					};
-					yield stepCompleteEvent;
-				}
+			const finishedByTool = yield* executeToolCallBatch({
+				toolCalls,
+				tools: runTools,
+				assistantTexts,
+				startingStepNumber: stepNumber,
+				session,
+				signal,
+				canExecuteTool: this.canExecuteTool,
+				toolScheduling: this.toolScheduling,
+				monotonicNowMs: this.monotonicNowMs,
+				nowIso,
+				recordOriginals: (targetSession, messages) =>
+					this.recordOriginals(targetSession, messages),
+				processToolMessage: (toolMessage) =>
+					this.processToolMessage(toolMessage),
+				enqueueToolResult: (toolMessage) =>
+					this.history.enqueueToolResult(toolMessage),
+				isFatalPersistenceError: (error) =>
+					error instanceof ConversationPersistenceError,
+				isAbortError,
+				throwIfAborted,
+			});
+			if (finishedByTool) {
+				return;
 			}
 
 			yield* this.checkAndCompact(signal, compactionOptions);

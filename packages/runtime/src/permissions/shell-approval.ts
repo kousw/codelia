@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { PermissionRule } from "@codelia/config";
+import type { ToolCallConcurrency } from "@codelia/core";
 import type { SandboxMode } from "@codelia/shared-types";
 import { localAllowStillCurrent } from "../local-permission-allows";
 import { resolveSandboxHelper } from "../sandbox/helper-binary";
@@ -34,11 +35,11 @@ import {
 	type ApprovalFacts,
 	type ApprovalOrigin,
 	type Resource,
+	routeApproval,
 	UNSANDBOXED_SHELL_RESOURCE,
 } from "./route";
 import { matchesShellAllow } from "./shell-allow";
 import {
-	analyzeShell,
 	isSimpleAndChain,
 	type ShellInvocation,
 	singleCommandWords,
@@ -59,10 +60,14 @@ import {
 	workspacePathProtection,
 } from "./shell-backend";
 import {
-	classifyShellOperations,
 	extractInterpreterScriptTarget,
 	hasNonExecutingOperands,
 } from "./shell-command-policy";
+import {
+	inspectShellInvocation,
+	isShellCommandShapeConcurrencyEligible,
+	SHELL_SHARED_CONCURRENCY,
+} from "./shell-inspection";
 import {
 	areAllExecutableLinksOutsideRestrictedPaths,
 	bindBashCommand,
@@ -76,13 +81,12 @@ import {
 	type ShellEnvPolicy,
 } from "./user-shell/env-filter";
 import {
+	computeLaunchEnvironmentId,
 	extractReadableEnvDirectories,
 	registerLaunchEnvironment,
 } from "./user-shell/launch-env-store";
 import {
 	evaluateManifestDenyTaint,
-	expandSnapshotAliases,
-	inspectEscalatedSnapshotFunctions,
 	isInvocationBindableWithManifest,
 } from "./user-shell/manifest-policy";
 import {
@@ -141,10 +145,18 @@ export type ShellApprovalInput = {
 	| { argv: readonly string[]; source?: never }
 );
 
-export type ShellAuthorizer = <T>(
+export type ShellConcurrencyInput = ShellApprovalInput & {
+	detachedWait?: boolean;
+};
+
+export type ShellAuthorizer = (<T>(
 	input: ShellApprovalInput,
 	execute: (admission: ShellAdmission) => T | Promise<T>,
-) => Promise<T>;
+) => Promise<T>) & {
+	classifyConcurrency?: (
+		input: ShellConcurrencyInput,
+	) => ToolCallConcurrency | Promise<ToolCallConcurrency>;
+};
 
 const safePreview = (invocation: ShellInvocation): string =>
 	invocation.kind === "source"
@@ -203,84 +215,86 @@ const fixedBashBuiltins = new Set([
 	"set",
 ]);
 
-export const createShellAuthorizer =
-	({
-		root,
-		backend: confinedBackend = selectProtectedShellBackend({
-			allowStandard: true,
-		}),
-		escalationBackend,
-		dispatcher = new ApprovalDispatcher(),
-		policy = () => ({}),
-		context = () => "",
-		requireAnalysis,
-		extraProtectedPaths = [],
-		extraReadOnlyPaths = [],
-		extraReviewPrivatePaths = [],
-		authority = defaultShellAuthority,
-		hostWorkspaceWrite,
-		sandboxMode = "workspace-write",
-		shellPath,
-		shellEnvPolicy,
-		shellEpoch,
-		launchRules,
-		proposeLaunchRule,
-		resolveSource,
-		autoReviewEnabled,
-		confinedLaunchRevision,
-		confinedLaunchUnavailable,
-		allowSharedGitObjects = false,
-		allowGitWrites = false,
-		allowsAdditionalWrite,
-	}: {
-		root: string;
-		backend?: ProtectedShellBackend;
-		/** Login-user launcher for one-command escalation; absent means unavailable. */
-		escalationBackend?: ProtectedShellBackend;
-		dispatcher?: ApprovalDispatcher;
-		policy?: () => {
-			allow?: readonly PermissionRule[];
-			deny?: readonly PermissionRule[];
-			version?: string;
-		};
-		context?: () => string;
-		requireAnalysis?: boolean;
-		extraProtectedPaths?: readonly string[];
-		extraReadOnlyPaths?: readonly string[];
-		extraReviewPrivatePaths?: readonly string[];
-		authority?: ShellAuthority;
-		/**
-		 * Host write ceiling independent of readonly sandbox mode, so readonly
-		 * escalation still honors an explicit host workspaceWrite: "forbid".
-		 */
-		hostWorkspaceWrite?: ShellAuthority["workspaceWrite"];
-		sandboxMode?: SandboxMode;
-		shellPath?: string;
-		shellEnvPolicy?: ShellEnvPolicy;
-		shellEpoch?: EnvironmentEpoch;
-		launchRules?: LaunchRuleStore;
-		proposeLaunchRule?: (
-			request: ApprovalRequest,
-			words: readonly string[],
-			signal: AbortSignal,
-		) => Promise<LaunchRuleSuggestion | undefined>;
-		resolveSource?: (source: string) => ShellInvocation;
-		autoReviewEnabled?: () => boolean;
-		confinedLaunchRevision?: () => string | undefined;
-		confinedLaunchUnavailable?: () => boolean;
-		allowSharedGitObjects?: boolean;
-		/**
-		 * Explicit opt-in to open workspace-root Git metadata writes on backends
-		 * declaring `supportsAbsentPathDenial`. Defaults to false so SDK hosts
-		 * keep `.git` read-only unless they opt in.
-		 */
-		allowGitWrites?: boolean;
-		allowsAdditionalWrite?: (
-			protection: ShellProtection,
-			additional: readonly string[],
-		) => boolean;
-	}): ShellAuthorizer =>
-	async (input, execute) => {
+export const createShellAuthorizer = ({
+	root,
+	backend: confinedBackend = selectProtectedShellBackend({
+		allowStandard: true,
+	}),
+	escalationBackend,
+	dispatcher = new ApprovalDispatcher(),
+	policy = () => ({}),
+	context = () => "",
+	requireAnalysis,
+	extraProtectedPaths = [],
+	extraReadOnlyPaths = [],
+	extraReviewPrivatePaths = [],
+	authority = defaultShellAuthority,
+	hostWorkspaceWrite,
+	sandboxMode = "workspace-write",
+	shellPath,
+	shellEnvPolicy,
+	shellEpoch,
+	launchRules,
+	proposeLaunchRule,
+	resolveSource,
+	autoReviewEnabled,
+	confinedLaunchRevision,
+	confinedLaunchUnavailable,
+	allowSharedGitObjects = false,
+	allowGitWrites = false,
+	allowsAdditionalWrite,
+}: {
+	root: string;
+	backend?: ProtectedShellBackend;
+	/** Login-user launcher for one-command escalation; absent means unavailable. */
+	escalationBackend?: ProtectedShellBackend;
+	dispatcher?: ApprovalDispatcher;
+	policy?: () => {
+		allow?: readonly PermissionRule[];
+		deny?: readonly PermissionRule[];
+		version?: string;
+	};
+	context?: () => string;
+	requireAnalysis?: boolean;
+	extraProtectedPaths?: readonly string[];
+	extraReadOnlyPaths?: readonly string[];
+	extraReviewPrivatePaths?: readonly string[];
+	authority?: ShellAuthority;
+	/**
+	 * Host write ceiling independent of readonly sandbox mode, so readonly
+	 * escalation still honors an explicit host workspaceWrite: "forbid".
+	 */
+	hostWorkspaceWrite?: ShellAuthority["workspaceWrite"];
+	sandboxMode?: SandboxMode;
+	shellPath?: string;
+	shellEnvPolicy?: ShellEnvPolicy;
+	shellEpoch?: EnvironmentEpoch;
+	launchRules?: LaunchRuleStore;
+	proposeLaunchRule?: (
+		request: ApprovalRequest,
+		words: readonly string[],
+		signal: AbortSignal,
+	) => Promise<LaunchRuleSuggestion | undefined>;
+	resolveSource?: (source: string) => ShellInvocation;
+	autoReviewEnabled?: () => boolean;
+	confinedLaunchRevision?: () => string | undefined;
+	confinedLaunchUnavailable?: () => boolean;
+	allowSharedGitObjects?: boolean;
+	/**
+	 * Explicit opt-in to open workspace-root Git metadata writes on backends
+	 * declaring `supportsAbsentPathDenial`. Defaults to false so SDK hosts
+	 * keep `.git` read-only unless they opt in.
+	 */
+	allowGitWrites?: boolean;
+	allowsAdditionalWrite?: (
+		protection: ShellProtection,
+		additional: readonly string[],
+	) => boolean;
+}): ShellAuthorizer => {
+	const prepareShellAdmission = (
+		input: ShellApprovalInput,
+		mode: "execute" | "preflight",
+	) => {
 		// A session already in full-access needs no escalation.
 		const escalated =
 			input.escalation === "unsandboxed" && sandboxMode !== "full-access";
@@ -354,59 +368,22 @@ export const createShellAuthorizer =
 			(input.origin !== "mcp_service" || stdin !== "pipe")
 		)
 			throw new Error("Invalid MCP service environment request");
-		const analyzed = analyzeShell(invocation);
-		const epochMatchesInvocation =
-			invocation.kind === "source" &&
-			shellEpoch !== undefined &&
-			invocation.executable === shellEpoch.shell.executable &&
-			invocation.dialect === shellEpoch.shell.dialect;
-		const activeManifest = epochMatchesInvocation
-			? shellEpoch.manifest
-			: undefined;
-		const aliasExpansion = activeManifest
-			? expandSnapshotAliases(analyzed.operations, activeManifest)
-			: {
-					operations: analyzed.operations,
-					complexOrCyclicAlias: false,
-					expandedAliases: [],
-				};
-		const expandedOperations = aliasExpansion.operations;
-		const trustedBun = (() => {
-			if (
-				!expandedOperations.some(({ argv }) => path.basename(argv[0]) === "bun")
-			)
-				return undefined;
-			try {
-				return resolveShellExecutable("bun", binPaths, cwd);
-			} catch {
-				return undefined;
-			}
-		})();
-		const normalizedOperations = expandedOperations.map((operation) => {
-			const [command, ...args] = operation.argv;
-			return trustedBun && command === trustedBun
-				? { ...operation, argv: ["bun", ...args] }
-				: operation;
-		});
-		const escalatedSnapshotFunctions = inspectEscalatedSnapshotFunctions(
-			normalizedOperations,
+		const {
+			analyzed,
+			epochMatchesInvocation,
 			activeManifest,
-		);
-		const analysis = {
-			...analyzed,
-			opaque: analyzed.opaque || aliasExpansion.complexOrCyclicAlias,
-			operations: normalizedOperations,
-		};
-		const effectiveAnalysisForEffects =
-			escalatedSnapshotFunctions.transitiveOperations.length > 0
-				? {
-						...analysis,
-						operations: [
-							...analysis.operations,
-							...escalatedSnapshotFunctions.transitiveOperations,
-						],
-					}
-				: analysis;
+			aliasExpansion,
+			trustedBun,
+			escalatedSnapshotFunctions,
+			analysis,
+			effectiveAnalysisForEffects,
+			effects,
+		} = inspectShellInvocation({
+			invocation,
+			binPaths,
+			cwd,
+			shellEpoch,
+		});
 		const invocationIdentity = (() => {
 			try {
 				return fileIdentity(invocation.executable);
@@ -414,7 +391,6 @@ export const createShellAuthorizer =
 				return undefined;
 			}
 		})();
-		const effects = classifyShellOperations(effectiveAnalysisForEffects);
 		const destructive = effects.humanOnly === "destructive";
 		const externalMutation = effects.humanOnly === "external_mutation";
 		const service = input.origin === "mcp_service";
@@ -429,6 +405,27 @@ export const createShellAuthorizer =
 						!operatorProbe
 					? "development"
 					: "investigation";
+		// In preflight mode, short-circuit immediately on command shape and
+		// confinement profile BEFORE building protection/candidates, checking
+		// backend capabilities, or consulting `exactCommandWords` / auto-review.
+		if (
+			mode === "preflight" &&
+			!isShellCommandShapeConcurrencyEligible({
+				effects,
+				analysis,
+				aliasExpansion,
+				escalatedSnapshotFunctions,
+				detachedWait: false,
+				stdin,
+				escalated,
+				additionalWriteRootsCount: extraWrite.length,
+				profile,
+				sandboxMode,
+				cwd,
+			})
+		) {
+			return undefined;
+		}
 		const writeRoots = Object.freeze(
 			profile === "development" ? [workspace, ...extraWrite] : [],
 		);
@@ -464,10 +461,16 @@ export const createShellAuthorizer =
 			profile === "full-access"
 				? []
 				: extractReadableEnvDirectories(resolvedLaunchEnv.env);
-		const launchEnvId = registerLaunchEnvironment({
-			env: resolvedLaunchEnv.env,
-			extraReadableDirs,
-		});
+		const launchEnvId =
+			mode === "preflight"
+				? computeLaunchEnvironmentId({
+						env: resolvedLaunchEnv.env,
+						extraReadableDirs,
+					})
+				: registerLaunchEnvironment({
+						env: resolvedLaunchEnv.env,
+						extraReadableDirs,
+					});
 		const protection: ShellProtection = Object.freeze({
 			profile,
 			root: workspace,
@@ -477,13 +480,13 @@ export const createShellAuthorizer =
 			binPaths,
 			envDigest: resolvedLaunchEnv.digest,
 			launchEnvId,
-			...(epochMatchesInvocation && shellEpoch.restoreDigest
+			...(epochMatchesInvocation && shellEpoch?.restoreDigest
 				? {
 						snapshotDigest: shellEpoch.restoreDigest,
 						snapshotEpochId: shellEpoch.epochId,
 					}
 				: {}),
-			...(epochMatchesInvocation && shellEpoch.shell.systemConfigIdentity
+			...(epochMatchesInvocation && shellEpoch?.shell.systemConfigIdentity
 				? { shellConfigIdentity: shellEpoch.shell.systemConfigIdentity }
 				: {}),
 			writeRoots,
@@ -504,6 +507,10 @@ export const createShellAuthorizer =
 				helper.identity === serviceLaunch.helper.identity
 			);
 		};
+		const protectionCheckOptions =
+			mode === "preflight"
+				? { preflight: true as const, extraReadableDirs }
+				: undefined;
 		const manifestBindable =
 			!activeManifest ||
 			(isInvocationBindableWithManifest(analyzed.operations, activeManifest) &&
@@ -686,7 +693,9 @@ export const createShellAuthorizer =
 				? builtinWords
 				: undefined;
 		const words = canBindLaunch
-			? exactCommandWords(invocation, analyzed)
+			? exactCommandWords(invocation, analyzed, {
+					cacheOnly: mode === "preflight",
+				})
 			: undefined;
 		const bindLaunchExecutable = () => {
 			if (!words) return undefined;
@@ -754,7 +763,12 @@ export const createShellAuthorizer =
 				return candidate &&
 					backend.supportsExactLaunchBinding?.(candidate, protection) ===
 						true &&
-					supportsProtectedShell(backend, protection, candidate.invocation)
+					supportsProtectedShell(
+						backend,
+						protection,
+						candidate.invocation,
+						protectionCheckOptions,
+					)
 					? candidate
 					: undefined;
 			} catch {
@@ -1130,12 +1144,18 @@ export const createShellAuthorizer =
 				enforceable:
 					additionalWriteAllowed &&
 					invocationIdentity !== undefined &&
-					supportsProtectedShell(backend, protection, invocation) &&
+					supportsProtectedShell(
+						backend,
+						protection,
+						invocation,
+						protectionCheckOptions,
+					) &&
 					(!serviceLaunch ||
 						supportsProtectedShell(
 							backend,
 							protection,
 							serviceLaunch.invocation,
+							protectionCheckOptions,
 						)),
 				profile,
 				requested: resources,
@@ -1207,7 +1227,7 @@ export const createShellAuthorizer =
 						(invocation.kind === "source" &&
 							isVerifiedCleanSourceInvocation(invocation))) &&
 					(!epochMatchesInvocation ||
-						!shellEpoch.shell.systemConfigIdentity ||
+						!shellEpoch?.shell.systemConfigIdentity ||
 						currentSystemConfigIdentity(shellEpoch.shell.dialect) ===
 							shellEpoch.shell.systemConfigIdentity) &&
 					(!candidate ||
@@ -1236,6 +1256,109 @@ export const createShellAuthorizer =
 				return false;
 			}
 		};
+		return {
+			escalated,
+			backend,
+			cwd,
+			workspace,
+			cwdIdentity,
+			rootIdentity,
+			stdin,
+			extraWrite,
+			invocation,
+			serviceLaunch,
+			serviceLauncherCurrent,
+			aliasExpansion,
+			escalatedSnapshotFunctions,
+			analysis,
+			effectiveAnalysisForEffects,
+			invocationIdentity,
+			effects,
+			profile,
+			protection,
+			knownCommands,
+			owner,
+			resources,
+			candidate,
+			interactive,
+			reviewedDirectory,
+			opaqueReason,
+			legacyTest,
+			reviewCoverageDiagnostic,
+			initialPolicy,
+			initialContext,
+			evaluate,
+			stillCurrent,
+			getReliedOnRule: () => reliedOnRule,
+		};
+	};
+
+	const classifyConcurrency = (
+		input: ShellConcurrencyInput,
+	): ToolCallConcurrency => {
+		if (
+			input.signal?.aborted ||
+			input.detachedWait === true ||
+			(input.stdin ?? "closed") !== "closed" ||
+			input.escalation !== undefined ||
+			(input.additionalWriteRoots?.length ?? 0) > 0 ||
+			input.mcpServiceEnvironment !== undefined
+		) {
+			return "exclusive";
+		}
+		try {
+			const prepared = prepareShellAdmission(input, "preflight");
+			if (!prepared) return "exclusive";
+			const route = routeApproval(prepared.evaluate());
+			if (input.signal?.aborted || !prepared.stillCurrent()) {
+				return "exclusive";
+			}
+			return route.kind === "immediate"
+				? SHELL_SHARED_CONCURRENCY
+				: "exclusive";
+		} catch {
+			// Preflight errors fail closed to exclusive serial execution.
+			return "exclusive";
+		}
+	};
+
+	const authorize = async <T>(
+		input: ShellApprovalInput,
+		execute: (admission: ShellAdmission) => T | Promise<T>,
+	): Promise<T> => {
+		const prepared = prepareShellAdmission(input, "execute");
+		if (!prepared) throw new Error("sandbox_unavailable");
+		const {
+			escalated,
+			backend,
+			cwd,
+			workspace,
+			cwdIdentity,
+			rootIdentity,
+			stdin,
+			invocation,
+			serviceLaunch,
+			serviceLauncherCurrent,
+			analysis,
+			effectiveAnalysisForEffects,
+			invocationIdentity,
+			effects,
+			profile,
+			protection,
+			owner,
+			resources,
+			candidate,
+			interactive,
+			reviewedDirectory,
+			opaqueReason,
+			legacyTest,
+			reviewCoverageDiagnostic,
+			initialPolicy,
+			initialContext,
+			evaluate,
+			stillCurrent,
+			getReliedOnRule,
+		} = prepared;
 		const confirmationOptions = (() => {
 			if (escalated) return { interactiveShell: {} };
 			if (!candidate || !launchRules)
@@ -1247,7 +1370,7 @@ export const createShellAuthorizer =
 				commit: (scope: "session" | "project") =>
 					launchRules.save(proposal.rule, scope, owner),
 			});
-			if (!interactive) return { save: save(candidate) };
+			if (!interactive || !proposeLaunchRule) return { save: save(candidate) };
 			return {
 				interactiveShell: {
 					propose: async (request: ApprovalRequest, signal: AbortSignal) => {
@@ -1352,6 +1475,7 @@ export const createShellAuthorizer =
 				: {}),
 			execute: (consume, saveScope) =>
 				execute((taskId) => {
+					const reliedOnRule = getReliedOnRule();
 					const boundLaunch = candidate && (saveScope || reliedOnRule);
 					if (
 						boundLaunch &&
@@ -1395,3 +1519,5 @@ export const createShellAuthorizer =
 				}),
 		});
 	};
+	return Object.assign(authorize, { classifyConcurrency });
+};

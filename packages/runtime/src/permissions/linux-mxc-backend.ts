@@ -577,10 +577,12 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 		scratch: string,
 		skipScratchStat: boolean,
 		helperFile?: string,
+		extraReadableDirs?: readonly string[],
 	): MxcFilesystemSpec {
 		const spec = buildLinuxMxcFilesystemPolicy(policy, scratch, {
 			skipScratchStat,
 			helperFile,
+			...(extraReadableDirs !== undefined ? { extraReadableDirs } : {}),
 		});
 		if (
 			findProtectedAliases(policy.protectedAliasPaths ?? policy.protectedPaths)
@@ -647,6 +649,30 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 				helperFile,
 			});
 			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	supportsCached(
+		policy: ShellProtection,
+		options?: { extraReadableDirs?: readonly string[] },
+	): boolean {
+		if (process.platform !== "linux" || process.getuid?.() === 0) return false;
+		try {
+			this.validatePolicy(
+				policy,
+				"/tmp/codelia-mxc-probe",
+				true,
+				undefined,
+				options?.extraReadableDirs,
+			);
+			const helper = resolveMxcLauncher(policy);
+			const bwrap = resolveLinuxBwrap();
+			const sh = resolveLinuxSystemSh();
+			if (!helper || !bwrap || !sh) return false;
+			const probeKey = `${helper.identity}|${bwrap.identity}|${sh.identity}`;
+			return this.verifiedProbeKey === probeKey;
 		} catch {
 			return false;
 		}

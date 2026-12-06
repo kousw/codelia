@@ -18,7 +18,7 @@ Deferred work inventory organized by topic. New items do not use numeric `B-NNN`
 
 - **Opt-in heavy CPU/heap profiler snapshots and issue-report export**: Lightweight live Telemetry + TUI Perf (`Alt+P`/`/perf`), `/stats` (`/diag`), and `telemetry.get` runtime memory/phase telemetry are implemented. Remaining: opt-in deep CPU/heap snapshot triggers and export bundles for investigating sustained spikes/leaks.
 
-- **Parallel tool execution**: Single-turn multi-tool calls in `Agent.runStream` currently execute strictly serially, adding latency to independent read/search batches; clarify safe concurrency boundaries, result ordering, approval serialization, and abort semantics. [Agent loop](./agent-loop.md)
+- **Parallel tool execution follow-ups**: Single-turn parallel execution for read-only built-in tools, `edit`/`apply_patch` `dry_run` previews, and confined `shell` `localRead` commands (bounded concurrency with approval preflight and in-order event release) is implemented in `@codelia/core` and `@codelia/runtime`. Remaining: opt-in interleaved live TUI tool cards while parallel calls are in flight, distinct wall-clock tool-batch telemetry (`tool_wall_ms`), and subagent parallel tool execution. [Agent loop](./agent-loop.md) · [Tools](./tools.md)
 
 - **Shell PTY & large-output handling**: Shell execution is currently pipe-only (blocking TTY-dependent interactive commands/REPLs) and terminates verbose processes with `SIGTERM` once captured output exceeds 10 MiB instead of spilling or rolling output safely. [Shell background execution](./shell-background-execution.md)
 

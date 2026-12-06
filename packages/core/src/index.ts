@@ -70,6 +70,14 @@ export { ToolOutputCacheService } from "./services/tool-output-cache";
 export type { DependencyKey, ToolContext } from "./tools/context";
 export { defineTool, prepareToolInvocation } from "./tools/define";
 export { TaskComplete } from "./tools/done";
+export {
+	DEFAULT_MAX_PARALLEL_TOOLS,
+	HARD_MAX_PARALLEL_TOOLS,
+	type SharedToolCallConcurrency,
+	type ToolCallConcurrency,
+	type ToolSchedulingContext,
+	type ToolSchedulingPolicy,
+} from "./tools/scheduling";
 export type { Tool, ToolExecution } from "./tools/tool";
 export type {
 	AgentEvent,
@@ -91,6 +99,7 @@ export type { AttachmentRefPart, ContentPart } from "./types/llm/content";
 export type { ChatInvokeUsage } from "./types/llm/invoke";
 export type { BaseMessage, ToolOutputRef } from "./types/llm/messages";
 export type {
+	ToolCall,
 	ToolChoice,
 	ToolDefinition,
 	ToolResult,

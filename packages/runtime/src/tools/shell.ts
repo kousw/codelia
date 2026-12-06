@@ -21,6 +21,7 @@ import {
 	MAX_TIMEOUT_SECONDS,
 	summarizeCommand,
 } from "./bash-utils";
+import { registerParsedToolConcurrency } from "./concurrency";
 import {
 	getToolSessionContext,
 	type ToolSessionContext,
@@ -806,7 +807,7 @@ export const createShellTool = (
 	options: ShellToolDeps = {},
 ): Tool => {
 	const shared = getSharedDeps(options);
-	return defineTool({
+	const tool = defineTool({
 		name: "shell",
 		description:
 			"Run a shell command under the selected sandbox mode as a managed child process. It waits with stdin closed by default; use detached_wait for a task key and stdin_mode=pipe only when follow-up shell_stdin_write calls are needed.",
@@ -912,6 +913,60 @@ export const createShellTool = (
 			);
 		},
 	});
+	return registerParsedToolConcurrency<z.infer<typeof shellRunSchema>>(
+		tool,
+		async (input, ctx) => {
+			const classify = options.authorizeShell?.classifyConcurrency;
+			if (!classify || ctx.signal?.aborted) return "exclusive";
+			const command = input.command;
+			if (!command.trim()) return "exclusive";
+			const detachedWait = input.detached_wait ?? false;
+			const stdinMode = input.stdin_mode ?? "closed";
+			if (
+				detachedWait ||
+				stdinMode !== "closed" ||
+				input.escalation !== undefined ||
+				(input.additional_write_roots?.length ?? 0) > 0
+			) {
+				return "exclusive";
+			}
+			try {
+				const sandbox = await sandboxKey.create();
+				if (ctx.signal?.aborted) return "exclusive";
+				const sessionContext = options.sessionContextKey
+					? await options.sessionContextKey.create()
+					: null;
+				if (ctx.signal?.aborted) return "exclusive";
+				const cwd = input.cwd
+					? await realpath(sandbox.resolvePath(input.cwd, "read"))
+					: sandbox.workingDir;
+				if (ctx.signal?.aborted) return "exclusive";
+				const timeoutSeconds = resolveShellTimeoutSeconds(
+					input.timeout,
+					detachedWait,
+				);
+				return await classify({
+					source: command,
+					cwd,
+					stdin: stdinMode,
+					detachedWait,
+					additionalWriteRoots: input.additional_write_roots,
+					escalation: input.escalation,
+					justification: input.justification,
+					timeoutSeconds,
+					// ToolSchedulingPolicy only runs on parent-agent turns (operator calls
+					// bypass Agent tool batching and child subagents omit toolScheduling).
+					origin: "parent_agent",
+					signal: ctx.signal,
+					owner: sessionContext?.sessionId ?? undefined,
+					reviewHistory: input.approval_context,
+				});
+			} catch {
+				// Classification or path-resolution failures fail closed to exclusive.
+				return "exclusive";
+			}
+		},
+	);
 };
 
 export const createShellStdinWriteTool = (

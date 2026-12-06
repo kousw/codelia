@@ -43,6 +43,9 @@ export type AgentOptions = {
 
   // tool permission hook
   canExecuteTool?: ToolPermissionHook;
+
+  // single-turn parallel tool execution scheduling (default: serial / omitted)
+  toolScheduling?: ToolSchedulingPolicy;
 };
 ```
 
@@ -112,15 +115,13 @@ history.commitModelResponse(response) // Add response.messages as is
       continue
     }
 
-    for (toolCall of toolCalls) {
-      emitStepStart/toolCall
-      const execution = await executeToolCall(toolCall)
-      enqueueToolResult(execution.message)
-      emitToolResult/stepComplete
-      if (execution.done) {
-        emitFinal(execution.finalMessage ?? assistantTexts.join("\n").trim())
-        return
-      }
+    // Execute toolCalls in maximal contiguous segments:
+    // - "shared" runs execute concurrently under bounded concurrency caps,
+    //   releasing StepStart/ToolCall/ToolResult/StepComplete strictly in original call order.
+    // - "exclusive" calls act as serial barriers; classification of the next segment
+    //   is deferred until the preceding segment completes.
+    if (yield* executeToolCallBatch(toolCalls, toolScheduling)) {
+      return // FinalResponseEvent emitted inside executeToolCallBatch
     }
 
     yield* checkAndCompact()
@@ -156,7 +157,7 @@ Implemented:
 Implemented:
 1. `ReasoningEvent` (if there is a reasoning message)
 2. `TextEvent` (other than terminal no-tool)
-3. For each tool call:
+3. For each tool call (strictly in original assistant `tool_calls` order, non-interleaved even when `"shared"` calls execute concurrently):
    - `StepStartEvent`
    - `ToolCallEvent`
    - `ToolResultEvent`
@@ -204,6 +205,31 @@ Implemented:
 
 Planned:
 - Support for `DoneSignal` return value method
+
+### 4.5 Single-turn parallel tool execution (`toolScheduling`)
+
+Implemented (`packages/core/src/tools/scheduling.ts`, `packages/core/src/agent/tool-batch.ts`, `packages/core/src/agent/concurrency-gate.ts`, `packages/core/src/agent/tool-commit.ts`):
+
+- When `AgentOptions.toolScheduling` is omitted, all tool calls in a turn execute strictly serially (equivalent to `"exclusive"`).
+- When `toolScheduling` is supplied, `executeToolCallBatch` plans one maximal contiguous segment at a time from the remaining `tool_calls`:
+  - Each call is classified via `toolScheduling.classify(call, tool, ctx)` where `ctx` provides `{ signal, precedingToolCallIds }`. Unknown tools, classifier errors, and invalid concurrency shapes fail closed to `"exclusive"`.
+  - A boundary `"exclusive"` call that terminated a `"shared"` segment is carried over without re-classification so transient classifier errors cannot upgrade it.
+  - Classification of subsequent segments is deferred until the current segment finishes (so stateful/mutating barriers take effect before downstream classification).
+- Concurrency caps:
+  - Overall cap defaults to `DEFAULT_MAX_PARALLEL_TOOLS` (`4`) and is clamped to `[1, HARD_MAX_PARALLEL_TOOLS]` (`8`).
+  - Shared calls may specify `{ mode: "shared", group, maxParallel }` (both `group` and positive integer `maxParallel` are required; specifying only one or an invalid value fails closed to `"exclusive"`). Conflicting per-group caps within a segment resolve conservatively via `Math.min`, clamped to the overall cap.
+- Ordering and history contract:
+  - Shared calls in a segment run concurrently, but each call's `StepStartEvent` -> `ToolCallEvent` -> `ToolResultEvent` -> `StepCompleteEvent` and `history.enqueueToolResult(...)` are committed strictly in original `tool_calls` order (non-interleaved).
+  - `StepCompleteEvent.duration_ms` records each tool's actual execution duration (from work start to completion, excluding gate wait and in-order release wait).
+- Termination, cancellation, and cleanup:
+  - `done` / `deny_stop` (`execution.done === true`): once observed, cancels queued unstarted calls after the stopping index, aborts already-started later siblings, commits all earlier calls in order followed by the stopping call, drains started siblings before emitting `FinalResponseEvent` (unless parent abort supersedes it), and never commits calls after the stopping index.
+  - Parent `AbortSignal` abort: takes precedence over `FinalResponseEvent` emission; cancels unstarted queued calls, aborts active siblings, commits started results in order, drains all active siblings, and rethrows `AbortError`.
+  - Early consumer termination (`generator.return()` / `break`): aborts and drains all active siblings in `finally`.
+
+Planned:
+- Opt-in interleaved live tool streaming events for clients that support concurrent in-flight tool cards.
+- Distinct wall-clock vs sum-of-durations tool batch telemetry (`tool_wall_ms`).
+- Subagent parallel tool execution.
 
 ---
 

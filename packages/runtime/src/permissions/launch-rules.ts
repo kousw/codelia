@@ -150,6 +150,7 @@ function isExternalShellWord(
 	shell: string,
 	dialect: "bash" | "zsh" | "posix" | "unsupported",
 	word: string,
+	options?: { cacheOnly?: boolean },
 ): boolean {
 	if (dialect === "unsupported") return false;
 	if (path.isAbsolute(word)) return true;
@@ -161,6 +162,7 @@ function isExternalShellWord(
 	const cacheKey = `${dialect}:${identity}`;
 	let names = shellBuiltinNamesCache.get(cacheKey);
 	if (!names) {
+		if (options?.cacheOnly) return false;
 		const probeArgs =
 			dialect === "zsh"
 				? [
@@ -187,11 +189,17 @@ function isExternalShellWord(
 export function exactCommandWords(
 	invocation: ShellInvocation,
 	analysis: ShellAnalysis,
+	options?: { cacheOnly?: boolean },
 ): readonly string[] | undefined {
 	const words = singleCommandWords(invocation, analysis);
 	return words &&
 		(invocation.kind === "argv" ||
-			isExternalShellWord(invocation.executable, invocation.dialect, words[0]))
+			isExternalShellWord(
+				invocation.executable,
+				invocation.dialect,
+				words[0],
+				options,
+			))
 		? words
 		: undefined;
 }

@@ -1,10 +1,17 @@
-import type { DependencyKey, Tool, ToolOutputCacheStore } from "@codelia/core";
+import type {
+	DependencyKey,
+	Tool,
+	ToolCallConcurrency,
+	ToolOutputCacheStore,
+} from "@codelia/core";
+import { ToolOutputCacheStoreImpl } from "@codelia/storage";
 import type { AgentsResolver } from "../agents";
 import type { SandboxContext } from "../sandbox/context";
 import type { SkillsResolver } from "../skills";
 import type { TaskManager } from "../tasks";
 import { createAgentsResolveTool } from "./agents-resolve";
 import { createApplyPatchTool } from "./apply-patch";
+import { registerParsedToolConcurrency } from "./concurrency";
 import { createDoneTool } from "./done";
 import { createEditTool } from "./edit";
 import { createReadTool } from "./read";
@@ -38,6 +45,34 @@ import {
 import { createViewImageTool } from "./view-image";
 import { createWebfetchTool } from "./webfetch";
 import { createWriteTool } from "./write";
+
+const normalizeOutputCacheRefId = (refId: string): string =>
+	refId.replace(/[^a-zA-Z0-9_-]/g, "_");
+
+const classifyOutputCacheRead = (
+	store: ToolOutputCacheStore,
+	refId: string,
+	precedingToolCallIds: ReadonlySet<string> | undefined,
+): ToolCallConcurrency => {
+	if (!precedingToolCallIds || precedingToolCallIds.size === 0) {
+		return "shared";
+	}
+	if (!(store instanceof ToolOutputCacheStoreImpl)) {
+		// Custom cache stores may map tool_call_id -> ref_id arbitrarily; wait for
+		// preceding calls in the same batch to commit before reading.
+		return "exclusive";
+	}
+	if (precedingToolCallIds.has(refId)) {
+		return "exclusive";
+	}
+	const normalizedRef = normalizeOutputCacheRefId(refId);
+	for (const precedingId of precedingToolCallIds) {
+		if (normalizeOutputCacheRefId(precedingId) === normalizedRef) {
+			return "exclusive";
+		}
+	}
+	return "shared";
+};
 
 export const createTools = (
 	sandboxKey: DependencyKey<SandboxContext>,
@@ -95,25 +130,70 @@ export const createTools = (
 		taskManager: options.taskManager,
 		outputCacheStore: options.toolOutputCacheStore,
 	}),
-	createReadTool(sandboxKey),
-	createReadLineTool(sandboxKey),
+	registerParsedToolConcurrency(createReadTool(sandboxKey), () => "shared"),
+	registerParsedToolConcurrency(createReadLineTool(sandboxKey), () => "shared"),
 	createWriteTool(sandboxKey, options.toolOutputCacheStore),
-	createEditTool(sandboxKey, options.toolOutputCacheStore),
-	createApplyPatchTool(sandboxKey, options.toolOutputCacheStore),
-	createViewImageTool(sandboxKey),
+	registerParsedToolConcurrency<{ dry_run?: boolean }>(
+		createEditTool(sandboxKey, options.toolOutputCacheStore),
+		(input) => (input.dry_run === true ? "shared" : "exclusive"),
+	),
+	registerParsedToolConcurrency<{ dry_run?: boolean }>(
+		createApplyPatchTool(sandboxKey, options.toolOutputCacheStore),
+		(input) => (input.dry_run === true ? "shared" : "exclusive"),
+	),
+	registerParsedToolConcurrency<{ file_path?: string; url?: string }>(
+		createViewImageTool(sandboxKey),
+		(input) =>
+			typeof input.file_path === "string" && input.url === undefined
+				? "shared"
+				: "exclusive",
+	),
 	createAgentsResolveTool(sandboxKey, agentsResolverKey),
-	createSkillSearchTool(skillsResolverKey),
+	registerParsedToolConcurrency(
+		createSkillSearchTool(skillsResolverKey),
+		() => "shared",
+	),
 	createSkillLoadTool(skillsResolverKey, options.allowsSkill),
 	createWebfetchTool(),
 	...(options.search ? [createSearchTool(options.search)] : []),
 	...(options.toolOutputCacheStore
-		? [
-				createToolOutputCacheTool(options.toolOutputCacheStore),
-				createToolOutputCacheLineTool(options.toolOutputCacheStore),
-				createToolOutputCacheGrepTool(options.toolOutputCacheStore),
-			]
+		? (() => {
+				const cacheStore = options.toolOutputCacheStore;
+				return [
+					registerParsedToolConcurrency<{ ref_id: string }>(
+						createToolOutputCacheTool(cacheStore),
+						(input, ctx) =>
+							classifyOutputCacheRead(
+								cacheStore,
+								input.ref_id,
+								ctx.precedingToolCallIds,
+							),
+					),
+					registerParsedToolConcurrency<{ ref_id: string }>(
+						createToolOutputCacheLineTool(cacheStore),
+						(input, ctx) =>
+							classifyOutputCacheRead(
+								cacheStore,
+								input.ref_id,
+								ctx.precedingToolCallIds,
+							),
+					),
+					registerParsedToolConcurrency<{ ref_id: string }>(
+						createToolOutputCacheGrepTool(cacheStore),
+						(input, ctx) =>
+							classifyOutputCacheRead(
+								cacheStore,
+								input.ref_id,
+								ctx.precedingToolCallIds,
+							),
+					),
+				];
+			})()
 		: []),
-	createTodoReadTool(sandboxKey, options.todoSessionContextKey),
+	registerParsedToolConcurrency(
+		createTodoReadTool(sandboxKey, options.todoSessionContextKey),
+		() => "shared",
+	),
 	createTodoNewTool(sandboxKey, options.todoSessionContextKey),
 	createTodoAppendTool(sandboxKey, options.todoSessionContextKey),
 	createTodoPatchTool(sandboxKey, options.todoSessionContextKey),

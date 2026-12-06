@@ -1,9 +1,13 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import type { ToolCallConcurrency } from "@codelia/core";
 import type { SandboxMode } from "@codelia/shared-types";
 import { resolveShellConfig } from "../config";
 import { debugLog, log } from "../logger";
-import { ensureRuntimeShellSnapshot } from "../rpc/shell-snapshot";
+import {
+	ensureRuntimeShellSnapshot,
+	supportsShellSnapshot,
+} from "../rpc/shell-snapshot";
 import { requestUiPick } from "../rpc/ui-requests";
 import type { RuntimeState } from "../runtime-state";
 import { createDirectoryMutationBroker } from "../sandbox/file-mutations";
@@ -35,7 +39,9 @@ import { runtimeResourcePolicy } from "./runtime-resource-policy";
 import {
 	createShellAuthorizer,
 	defaultShellAuthority,
+	type ShellApprovalInput,
 	type ShellAuthorizer,
+	type ShellConcurrencyInput,
 } from "./shell-approval";
 import {
 	directoryIdentity,
@@ -434,12 +440,20 @@ export function runRuntimeWorktreeSetup(
 	});
 }
 
-export const authorizeRuntimeShell =
-	(
-		state: RuntimeState,
-		verifyWorktreeLease?: VerifyWorktreeLease,
-	): ShellAuthorizer =>
-	async (input, execute) => {
+export const authorizeRuntimeShell = (
+	state: RuntimeState,
+	verifyWorktreeLease?: VerifyWorktreeLease,
+): ShellAuthorizer => {
+	const prepare = async <TInput extends ShellApprovalInput>(
+		input: TInput,
+		mode: "execute" | "preflight",
+	): Promise<
+		| {
+				authorizer: ShellAuthorizer;
+				resolvedInput: TInput;
+		  }
+		| undefined
+	> => {
 		const requestedRoot = state.runtimeSandboxRoot ?? state.runtimeWorkingDir;
 		if (!requestedRoot) throw new Error("sandbox_unavailable");
 		const environment = state.effectiveEnvironment;
@@ -487,17 +501,17 @@ export const authorizeRuntimeShell =
 			configuredMode,
 			child?.parentRoot ?? root,
 		);
-		const mode =
+		const resolvedMode =
 			input.origin === "child_agent" && input.childSandboxCeiling === "readonly"
 				? "readonly"
 				: effectiveMode.value;
 		const sandboxMode =
-			mode === "full-access" &&
+			resolvedMode === "full-access" &&
 			(input.origin === "child_agent" ||
 				input.origin === "startup" ||
 				input.origin === "mcp_service")
 				? "workspace-write"
-				: mode;
+				: resolvedMode;
 		const backend = runtimeShellBackend(environment, sandboxMode);
 		if (!backend) throw new Error("sandbox_unavailable");
 		if (sandboxMode !== "full-access" && input.escalation !== "unsandboxed")
@@ -520,15 +534,29 @@ export const authorizeRuntimeShell =
 				? resolveShellConfig(root)
 				: Promise.resolve(undefined),
 		]);
-		const shellResolver =
+		const runtimeShellSnapshotRequested =
 			environment.config.source === "runtime-default" &&
 			environment.workspace.process === "runtime" &&
-			!adapters.approvalShellSource
-				? await ensureRuntimeShellSnapshot(state, {
-						shellConfig,
-						extraProtectedPaths: resourcePolicy.protectedPaths,
-					})
+			!adapters.approvalShellSource;
+		const shellResolver =
+			mode === "execute"
+				? runtimeShellSnapshotRequested
+					? await ensureRuntimeShellSnapshot(state, {
+							shellConfig,
+							extraProtectedPaths: resourcePolicy.protectedPaths,
+						})
+					: state.shellSnapshotResolver
 				: state.shellSnapshotResolver;
+		if (
+			mode === "preflight" &&
+			runtimeShellSnapshotRequested &&
+			supportsShellSnapshot(state) &&
+			!shellResolver?.getEpoch()
+		) {
+			// Avoid spawning a snapshot probe during preflight and never classify
+			// without the manifest that `execute` will enforce.
+			return undefined;
+		}
 		const checkedPolicy = () => {
 			if (currentPolicyVersion() !== version)
 				throw new Error("approval_expired");
@@ -573,6 +601,7 @@ export const authorizeRuntimeShell =
 			workspaceWrite: configuredWorkspaceWrite(state, sandboxMode),
 		};
 		const workspaceGrant =
+			mode === "execute" &&
 			sandboxMode === "workspace-write" &&
 			input.origin !== "child_agent" &&
 			input.origin !== "startup" &&
@@ -588,7 +617,7 @@ export const authorizeRuntimeShell =
 			(!input.runId || input.runId === state.activeRunId)
 				? runtimeLocalAutoReview(state)
 				: undefined;
-		const authorize = createShellAuthorizer({
+		const authorizer = createShellAuthorizer({
 			root,
 			backend,
 			escalationBackend: supportsRuntimeShellEscalation(
@@ -658,6 +687,7 @@ export const authorizeRuntimeShell =
 			hostWorkspaceWrite: hostAuthority.workspaceWrite,
 			launchRules: store,
 			proposeLaunchRule:
+				mode === "execute" &&
 				environment.sourcePreset === "tui-local" &&
 				state.uiCapabilities?.supports_structured_approval &&
 				!adapters.approvalService &&
@@ -669,12 +699,14 @@ export const authorizeRuntimeShell =
 								signal,
 							)
 					: undefined,
-			dispatcher: runtimeApprovalDispatcher(state),
+			dispatcher:
+				mode === "execute" ? runtimeApprovalDispatcher(state) : undefined,
 			policy: checkedPolicy,
 			context: checkedContext,
 		});
-		return authorize(
-			{
+		return {
+			authorizer,
+			resolvedInput: {
 				...input,
 				cwd: boundCwd?.resolved ?? input.cwd,
 				receiptScope,
@@ -685,6 +717,44 @@ export const authorizeRuntimeShell =
 					? undefined
 					: (input.runId ?? state.activeRunId ?? undefined),
 			},
-			execute,
-		);
+		};
 	};
+
+	const authorize = async <T>(
+		input: ShellApprovalInput,
+		execute: (
+			admission: Parameters<Parameters<ShellAuthorizer>[1]>[0],
+		) => T | Promise<T>,
+	): Promise<T> => {
+		const prepared = await prepare(input, "execute");
+		if (!prepared) throw new Error("sandbox_unavailable");
+		return prepared.authorizer(prepared.resolvedInput, execute);
+	};
+
+	const classifyConcurrency = async (
+		input: ShellConcurrencyInput,
+	): Promise<ToolCallConcurrency> => {
+		if (
+			input.signal?.aborted ||
+			input.detachedWait === true ||
+			(input.stdin ?? "closed") !== "closed" ||
+			input.escalation !== undefined ||
+			(input.additionalWriteRoots?.length ?? 0) > 0 ||
+			input.mcpServiceEnvironment !== undefined
+		) {
+			return "exclusive";
+		}
+		try {
+			const prepared = await prepare(input, "preflight");
+			if (!prepared?.authorizer.classifyConcurrency) return "exclusive";
+			return await prepared.authorizer.classifyConcurrency(
+				prepared.resolvedInput,
+			);
+		} catch {
+			// Preflight errors fail closed to exclusive serial execution.
+			return "exclusive";
+		}
+	};
+
+	return Object.assign(authorize, { classifyConcurrency });
+};

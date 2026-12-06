@@ -429,6 +429,23 @@ export class LinuxRunscBackend implements ProtectedShellBackend {
 			if (state) release(state);
 		}
 	}
+	supportsCached(policy: ShellProtection): boolean {
+		if (process.platform !== "linux" || process.getuid?.() === 0) return false;
+		try {
+			const launcher = this.resolveTools();
+			const key = JSON.stringify(policy);
+			if (!this.probed.has(key)) return false;
+			prepare(
+				policy,
+				"/tmp/codelia-runsc-probe",
+				launcher.runsc,
+				launcher.unshare,
+			);
+			return true;
+		} catch {
+			return false;
+		}
+	}
 	supportsLaunchBinding(candidate: LaunchRuleCandidate): boolean {
 		return candidate.rule.template === "bun-typecheck/v1";
 	}
