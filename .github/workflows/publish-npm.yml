@@ -1,4 +1,5 @@
 name: Publish npm
+run-name: ${{ (github.event_name == 'push' || !inputs.dry_run) && format('Publish npm {0}', inputs.release_tag || github.ref_name) || format('npm dry run {0}', inputs.release_tag) }}
 
 on:
   push:
@@ -166,6 +167,7 @@ jobs:
           workspaces: |
             crates/tui
             crates/mxc-launcher
+            crates/helper
           shared-key: publish-${{ matrix.target }}
 
       - name: Install Linux arm64 cross toolchain
@@ -193,6 +195,26 @@ jobs:
           fi
           echo "GLIBC compatibility check passed: ${max_glibc:-none-detected} (allowed <= ${max_allowed})"
 
+      - name: Build helper binary
+        run: |
+          if [ "${{ matrix.target }}" = "linux-arm64" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          fi
+          cargo build --release --locked --manifest-path crates/helper/Cargo.toml --target "${{ matrix.rust_target }}"
+
+      - name: Check Linux helper GLIBC compatibility
+        if: ${{ matrix.platform == 'linux' }}
+        run: |
+          helper_name="codelia-helper"
+          binary_path="crates/helper/target/${{ matrix.rust_target }}/release/${helper_name}"
+          max_glibc="$(strings "${binary_path}" | grep -Eo 'GLIBC_[0-9]+\.[0-9]+' | sort -V | tail -n1)"
+          max_allowed="GLIBC_2.35"
+          if [ -n "${max_glibc}" ] && [ "$(printf '%s\n%s\n' "${max_glibc}" "${max_allowed}" | sort -V | tail -n1)" != "${max_allowed}" ]; then
+            echo "Helper binary requires ${max_glibc}, which is newer than allowed ${max_allowed}" >&2
+            exit 1
+          fi
+          echo "Helper GLIBC compatibility check passed: ${max_glibc:-none-detected} (allowed <= ${max_allowed})"
+
       - name: Build MXC launcher
         if: ${{ matrix.target == 'darwin-arm64' || matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' }}
         run: |
@@ -217,7 +239,11 @@ jobs:
 
       - name: Stage TUI package binary
         run: |
-          extra_args=()
+          helper_name="codelia-helper"
+          if [ "${{ matrix.platform }}" = "win32" ]; then
+            helper_name="codelia-helper.exe"
+          fi
+          extra_args=(--helper-source "crates/helper/target/${{ matrix.rust_target }}/release/${helper_name}")
           if [ "${{ matrix.target }}" = "darwin-arm64" ] || [ "${{ matrix.target }}" = "linux-x64" ] || [ "${{ matrix.target }}" = "linux-arm64" ]; then
             extra_args+=(--mxc-source "crates/mxc-launcher/target/${{ matrix.rust_target }}/release/codelia-mxc-launcher")
           fi
@@ -363,13 +389,16 @@ jobs:
           - os: ubuntu-latest
             package: '@codelia/cli'
             binary: '@codelia/tui-linux-x64/bin/codelia-tui'
+            helper: '@codelia/tui-linux-x64/bin/codelia-helper'
           - os: macos-latest
             package: '@codelia/runtime'
             binary: '@codelia/tui-darwin-arm64/bin/codelia-mxc-launcher'
+            helper: '@codelia/tui-darwin-arm64/bin/codelia-helper'
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       VERIFY_PACKAGE: ${{ matrix.package }}
       VERIFY_BINARY: ${{ matrix.binary }}
+      VERIFY_HELPER: ${{ matrix.helper }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -407,10 +436,11 @@ jobs:
                 --prefix "${install_dir}" --cache "${install_dir}/cache" \
                 --prefer-online --fetch-retries=0 --fetch-timeout=30000 --no-audit --no-fund \
                 "${VERIFY_PACKAGE}@${RELEASE_VERSION}"; then
-              if [ -x "${install_dir}/node_modules/${VERIFY_BINARY}" ]; then
+              if [ -x "${install_dir}/node_modules/${VERIFY_BINARY}" ] &&
+                 [ -x "${install_dir}/node_modules/${VERIFY_HELPER}" ]; then
                 break
               fi
-              echo "Required optional binary ${VERIFY_BINARY} is missing." >&2
+              echo "Missing required optional binaries: expected ${VERIFY_BINARY} and ${VERIFY_HELPER}." >&2
             fi
             rm -rf -- "${install_dir}"
             remaining=$((deadline - SECONDS))
@@ -418,6 +448,11 @@ jobs:
             if [ "${remaining}" -gt 0 ]; then sleep "$((remaining < 20 ? remaining : 20))"; fi
           done
 
+          helper_version="$("${install_dir}/node_modules/${VERIFY_HELPER}" --version)"
+          if [ "${helper_version}" != "codelia-helper ${RELEASE_VERSION}" ]; then
+            echo "Expected codelia-helper ${RELEASE_VERSION}, got ${helper_version}" >&2
+            exit 1
+          fi
           if [ "${VERIFY_PACKAGE}" = '@codelia/cli' ]; then
             if [ ! -x "${install_dir}/node_modules/@codelia/tui-linux-x64/bin/codelia-mxc-launcher" ]; then
               echo "Required Linux MXC launcher binary is missing." >&2

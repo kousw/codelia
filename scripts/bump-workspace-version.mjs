@@ -5,11 +5,8 @@ import path from "node:path";
 
 const ROOT_DIR = process.cwd();
 const PACKAGES_DIR = path.join(ROOT_DIR, "packages");
-const TUI_CARGO_MANIFEST_PATH = path.join(
-	ROOT_DIR,
-	"crates",
-	"tui",
-	"Cargo.toml",
+const CARGO_MANIFEST_PATHS = ["tui", "helper"].map((crate) =>
+	path.join(ROOT_DIR, "crates", crate, "Cargo.toml"),
 );
 const SECTIONS = [
 	"dependencies",
@@ -153,9 +150,11 @@ const main = () => {
 		writeFileSync(manifestPath, `${JSON.stringify(pkg, null, "\t")}\n`);
 	}
 
-	if (bumpCargoManifestVersion(TUI_CARGO_MANIFEST_PATH, nextVersion)) {
-		changedCount += 1;
-		changedFiles.push(path.relative(ROOT_DIR, TUI_CARGO_MANIFEST_PATH));
+	for (const manifestPath of CARGO_MANIFEST_PATHS) {
+		if (bumpCargoManifestVersion(manifestPath, nextVersion)) {
+			changedCount += 1;
+			changedFiles.push(path.relative(ROOT_DIR, manifestPath));
+		}
 	}
 
 	if (changedCount === 0) {

@@ -7,11 +7,12 @@ in a browser), see [`architecture.html`](./architecture.html).
 Image generation follows the existing dependency arrows: shared-types owns
 `ImageArtifactRef`/metadata; core owns reference ContentParts, request-only
 materialization and compaction references; storage validates/persists immutable
-originals and fixed model-view sidecars (lazy `sharp` encoder); runtime composes API auth/routes/tools, config and RPC; protocol
-owns the image settings/artifact transport contracts; TUI owns display. No new
-workspace dependency edge or cross-package deep import is required. `sharp` is an
-external storage dependency, loaded only when preparing an eligible new view. See
-[implemented image slice](specs/image-generation.md#11-implemented-public-api-slice).
+originals and fixed model-view sidecars. Storage verifies the platform's
+`codelia-helper` binary and uses it to prepare eligible views. Runtime reuses
+the resolver for sandboxed directory mutations and stdio MCP environment
+delivery. Runtime also composes API auth, routes, tools, config and RPC. Protocol
+owns the image settings and artifact transport contracts, and TUI owns display.
+See [implemented image slice](specs/image-generation.md#11-implemented-public-api-slice).
 
 ---
 
@@ -79,6 +80,11 @@ Agent loop (repeat)
     side effects; see [tui-tea-architecture.md](specs/tui-tea-architecture.md))
     and uses `crates/runtime-client` for transport and process ownership.
     Checkout verification and UI message handling stay in the TUI.
+- `crates/helper`
+  - Native `codelia-helper` executable used for sandboxed file mutations,
+    stdio MCP environment delivery, and model-facing JPEG conversion.
+- `crates/mxc-launcher`
+  - Native supervisor for the macOS and Linux MXC shell sandbox backends.
 
 ---
 
@@ -113,6 +119,7 @@ graph TD
   cli["@codelia/cli"]
   modelmeta["@codelia/model-metadata"]
   tui["crates/tui"]
+  helper["crates/helper"]
   runtime_client["crates/runtime-client"]
   rust_protocol["crates/protocol"]
   codegen["tools/protocol-codegen"]
@@ -136,9 +143,12 @@ graph TD
   cli --> configloader
   cli --> storage
   cli --> protocol
+  cli --> shared
   cli -.-> tui
   runtime --> modelmeta
   runtime --> storage
+  runtime -.-> helper
+  storage -.-> helper
   modelmeta --> core
   modelmeta --> storage
   tui --> runtime_client
@@ -151,3 +161,12 @@ graph TD
 
 `storage` and `model-metadata` depend on `core` for its storage and metadata
 service interfaces (`src/di/`, `src/types/`), which they implement.
+
+## 5. Distribution
+
+The npm CLI uses platform packages for the TUI and helper, plus the MXC
+launcher on supported platforms. Standalone archives bundle the CLI, runtime,
+and subagent child in one compiled executable, with the TUI, helper, and MXC
+launcher in the same version directory. The GitHub Release targets Linux x64
+(including baseline) and macOS arm64. See the
+[standalone layout and installer contract](specs/tui-distribution.md#34-standalone-archives-implemented).

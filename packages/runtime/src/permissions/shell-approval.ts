@@ -4,6 +4,7 @@ import path from "node:path";
 import type { PermissionRule } from "@codelia/config";
 import type { SandboxMode } from "@codelia/shared-types";
 import { localAllowStillCurrent } from "../local-permission-allows";
+import { resolveSandboxHelper } from "../sandbox/helper-binary";
 import type { ChildWorkspaceBinding } from "../subagents/contracts";
 import { terminateChild } from "../tasks/shell-executor";
 import {
@@ -353,13 +354,6 @@ export const createShellAuthorizer =
 			(input.origin !== "mcp_service" || stdin !== "pipe")
 		)
 			throw new Error("Invalid MCP service environment request");
-		const serviceLaunch =
-			serviceEnvironment && Object.keys(serviceEnvironment).length > 0
-				? prepareMcpServiceEnvironment(invocation, serviceEnvironment)
-				: undefined;
-		const serviceLauncherIdentity = serviceLaunch
-			? fileIdentity(serviceLaunch.invocation.executable)
-			: undefined;
 		const analyzed = analyzeShell(invocation);
 		const epochMatchesInvocation =
 			invocation.kind === "source" &&
@@ -494,6 +488,22 @@ export const createShellAuthorizer =
 				: {}),
 			writeRoots,
 		});
+		const serviceLaunch =
+			serviceEnvironment && Object.keys(serviceEnvironment).length > 0
+				? prepareMcpServiceEnvironment(
+						invocation,
+						serviceEnvironment,
+						protection,
+					)
+				: undefined;
+		const serviceLauncherCurrent = () => {
+			if (!serviceLaunch) return true;
+			const helper = resolveSandboxHelper(protection);
+			return (
+				helper?.file === serviceLaunch.helper.file &&
+				helper.identity === serviceLaunch.helper.identity
+			);
+		};
 		const manifestBindable =
 			!activeManifest ||
 			(isInvocationBindableWithManifest(analyzed.operations, activeManifest) &&
@@ -624,7 +634,7 @@ export const createShellAuthorizer =
 				: authority.stdinPipe;
 		const forbiddenExtraWriteAncestors = [
 			...protectedPaths,
-			...runtimeReadOnlyPaths(),
+			...(extraWrite.length ? runtimeReadOnlyPaths() : []),
 		];
 		const forbiddenExtraWriteTargets = [
 			...forbiddenExtraWriteAncestors,
@@ -1207,9 +1217,7 @@ export const createShellAuthorizer =
 							fileIdentity(candidate.rule.executable) ===
 								candidate.rule.executableIdentity)) &&
 					fileIdentity(invocation.executable) === invocationIdentity &&
-					(!serviceLaunch ||
-						fileIdentity(serviceLaunch.invocation.executable) ===
-							serviceLauncherIdentity) &&
+					serviceLauncherCurrent() &&
 					(!legacyTest ||
 						(bindBashCommand(
 							"bun",
@@ -1368,6 +1376,7 @@ export const createShellAuthorizer =
 						)
 					)
 						throw new Error("sandbox_unavailable");
+					if (!serviceLauncherCurrent()) throw new Error("approval_expired");
 					consume({ taskId });
 					const child = backend.launch(
 						serviceLaunch?.invocation ?? launch,

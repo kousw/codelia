@@ -9,8 +9,17 @@ import {
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
+import {
+	binaryFileIdentity,
+	matchesBinarySha256,
+	normalizeBinarySha256,
+	resolveInstallLayout,
+	resolveStandaloneInstallation,
+} from "@codelia/storage";
 import { isHomeDotTarget } from "./home-dot-paths";
 import type { ShellChild, ShellProtection } from "./shell-backend";
+
+declare const __CODELIA_MXC_SHA256__: string | undefined;
 
 const binaryName = "codelia-mxc-launcher";
 export const MXC_PROTOCOL_VERSION = 4;
@@ -177,7 +186,7 @@ const trustedLauncher = (
 		return {
 			candidate,
 			file,
-			identity: `${directoryId(info)}:${info.size}:${info.ctimeNs}`,
+			identity: binaryFileIdentity(info),
 		};
 	} catch {
 		return undefined;
@@ -200,6 +209,25 @@ export const resolveMxcLauncher = (
 				...(protection.gitWriteRoots ?? []),
 			].map((root) => directoryId(statSync(root, { bigint: true }))),
 		);
+		if (resolveInstallLayout() === "standalone") {
+			const expected = normalizeBinarySha256(
+				typeof __CODELIA_MXC_SHA256__ === "undefined"
+					? undefined
+					: __CODELIA_MXC_SHA256__,
+			);
+			if (!expected) return undefined;
+			const { versionRoot } = resolveStandaloneInstallation();
+			const verified = trustedLauncher(
+				path.join(versionRoot, "libexec", binaryName),
+				mutable,
+				BigInt(uid),
+				protection.homeDotDirectory,
+			);
+			return verified &&
+				matchesBinarySha256(verified.file, verified.identity, expected)
+				? verified
+				: undefined;
+		}
 		const actualModule = realpathSync(moduleDir);
 		const projectPackage =
 			path.basename(actualModule) === "permissions"

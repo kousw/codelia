@@ -19,6 +19,7 @@ import {
 	type FixedFileMutationPaths,
 	fixedFileMutation,
 } from "../sandbox/file-mutation-helper";
+import { resolveSandboxHelper } from "../sandbox/helper-binary";
 import { isWithin } from "../utils/paths";
 import { isManagedWorktreePath } from "../worktree/identity";
 import {
@@ -37,6 +38,7 @@ import {
 import type { ExactLaunchCandidate, LaunchRuleCandidate } from "./launch-rules";
 import { LinuxMxcBackend, linuxMxcManagedToolPaths } from "./linux-mxc-backend";
 import { LinuxRunscBackend } from "./linux-shell-backend";
+import { standaloneInstallPaths } from "./local-shell-installation";
 import {
 	launchMxc,
 	probeMxcLauncher,
@@ -138,6 +140,12 @@ export type ProtectedShellBackend = {
 	 * changes to builtin or external command resolution.
 	 */
 	supportsCommandBinding?: true;
+	/**
+	 * Set when the sandbox kernel virtualizes filesystem device/inode identities
+	 * (for example gVisor Sentry gofer mounts), so host-captured `(dev, ino)`
+	 * directory mutation checks cannot match inside the child.
+	 */
+	virtualizesHostFileIdentity?: true;
 	/**
 	 * Check the profile on the current host. The launcher must confine all
 	 * descendants, hide protected objects, restrict writes to the selected
@@ -263,7 +271,7 @@ const realOrLexical = (value: string): string => {
 export const resolvePolicyPath = (target: string): string => {
 	const absolute = path.resolve(target);
 	try {
-		return realpathSync(absolute);
+		return (realpathSync.native ?? realpathSync)(absolute);
 	} catch (error) {
 		const parent = path.dirname(absolute);
 		if (
@@ -291,14 +299,20 @@ export const canonicalPolicyPaths = (
 
 export const runtimeReadOnlyPaths = (
 	storage = resolveStoragePaths(),
-): readonly string[] => {
-	return canonicalPolicyPaths([
-		storage.root,
-		storage.configDir,
-		storage.cacheDir,
-		resolveConfigPath(),
+): readonly string[] =>
+	canonicalPolicyPaths([
+		...standaloneInstallPaths(),
+		...runtimeStorageReadOnlyPaths(storage),
 	]);
-};
+
+const runtimeStorageReadOnlyPaths = (
+	storage: StoragePaths,
+): readonly string[] => [
+	storage.root,
+	storage.configDir,
+	storage.cacheDir,
+	resolveConfigPath(),
+];
 
 export const runtimeProtectedCredentialPaths = (
 	storage = resolveStoragePaths(),
@@ -403,7 +417,11 @@ export const workspacePathProtection = (
 	]);
 	const projectConfig = workspaceConfigProtection(root);
 	const hostReadOnlyPaths = canonicalPolicyPaths(extraReadOnlyPaths);
-	const runtimeRoots = runtimeReadOnlyPaths(storage);
+	const installPaths = canonicalPolicyPaths(standaloneInstallPaths());
+	const runtimeRoots = [
+		...installPaths,
+		...canonicalPolicyPaths(runtimeStorageReadOnlyPaths(storage)),
+	];
 	const runtimeAuthority = runtimeAuthorityAliasPaths(storage);
 	const worktreesDir = resolvePolicyPath(storage.worktreesDir);
 	const canonicalRoot = resolvePolicyPath(root);
@@ -485,6 +503,7 @@ export const workspacePathProtection = (
 				...projectConfig.readOnlyAliasPaths,
 				...hostReadOnlyPaths,
 				...runtimeAuthority,
+				...installPaths,
 			]),
 		]),
 		...(objectDirectoriesWithSharedFiles.length
@@ -684,7 +703,10 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 	}
 
 	supportsFixedFileMutation(protection: ShellProtection): boolean {
-		return this.supportsPolicy(protection, { directories: [] });
+		return (
+			resolveSandboxHelper(protection) !== undefined &&
+			this.supportsPolicy(protection, { directories: [] })
+		);
 	}
 
 	private supportsPolicy(
@@ -808,7 +830,9 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 		protection: ShellProtection,
 		mutation: DirectoryMutation,
 	): ShellChild {
-		const { invocation, paths } = fixedFileMutation(mutation);
+		const helper = resolveSandboxHelper(protection);
+		if (!helper) throw new Error("sandbox_directory_mutation_unavailable");
+		const { invocation, paths } = fixedFileMutation(helper, mutation);
 		return this.launchWithPolicy(invocation, protection, paths);
 	}
 

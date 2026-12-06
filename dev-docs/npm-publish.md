@@ -15,7 +15,7 @@
   - 根拠: `.github/workflows/publish-npm.yml` (`on.push.tags`)
 - Implemented: release bump commit から release 用 CI を起動し、CI チェック + release smoke 後に release tag を自動作成
   - 根拠: `.github/workflows/release-tag.yml`
-- Implemented: release tag 作成後に CI から `Publish npm` workflow を自動起動
+- Implemented: release tag 作成後に CI から `Publish npm` と `Release standalone` を自動起動
   - 根拠: `.github/workflows/release-tag.yml` (`workflow_dispatch` 呼び出し)
 
 ## 公開対象パッケージ
@@ -83,9 +83,12 @@ bun run tui:stage
 特定ターゲット向けに stage（クロスビルド成果物を使う場合）:
 
 ```sh
-bun run tui:stage -- --platform <platform> --arch <arch> --source <binary-path>
+bun run tui:stage -- --platform <platform> --arch <arch> \
+  --source <tui-binary-path> --helper-source <helper-binary-path>
 ```
 
+`darwin-arm64`、`linux-x64`、`linux-arm64` では
+`--mxc-source <mxc-launcher-path>` も指定します。
 `prepack` 時に `scripts/verify-tui-binary.mjs` が `bin/` の実バイナリを検証します。
 
 ### Step 2: リリース smoke を実行
@@ -158,7 +161,7 @@ workflow: `.github/workflows/publish-npm.yml`
 1. `bun run release:patch`（または minor/major）を実行する（version bump commit を push）。
 2. `Release Pipeline` workflow（`.github/workflows/release-tag.yml`）が `main` の release bump commit を検知し、CI チェック（JS/TUI）と release smoke を実行する。
 3. すべて成功した場合のみ、同 workflow が release tag (`vX.Y.Z`) を作成して push する。
-4. 同 workflow が `Publish npm` workflow を `workflow_dispatch` で自動起動する（`release_tag=vX.Y.Z`）。
+4. 同 workflow が `Publish npm` と `Release standalone` を `workflow_dispatch` で自動起動する（`release_tag=vX.Y.Z`）。
 
 ### 事前設定
 
@@ -195,3 +198,35 @@ workflow: `.github/workflows/publish-npm.yml`
 検証と後続ジョブを再実行します。バージョンを上げたり、手動で dist-tag を付けたりする必要はありません。
 指定のタグがより新しい CLI を指している場合は、そのバージョンを維持します。
 `dry_run=true` では公開のドライランだけを実行します。
+
+## Standalone 公開（GitHub Releases）
+
+[`release-standalone.yml`](../.github/workflows/release-standalone.yml) は同じ
+version tag を使います。対象は `linux-x64`、`linux-x64-baseline`、
+`darwin-arm64` です。手動起動の既定値 `dry_run=true` では、
+`release_tag` または `release_ref`（ブランチ・完全なコミット SHA）を使って
+全対象のビルド、実機 smoke、署名と公証を試せます。`release_ref` のみを
+指定した場合は CLI の package.json からアーカイブのバージョンを取得します。
+署名用の secrets が登録済みの場合は、信頼できる ref で試運転してください。
+公開時は `vX.Y.Z` タグと各 package.json のバージョンが一致する必要があります。
+全対象のアーカイブ、集約した `SHA256SUMS`、`install.sh` を GitHub Release に追加します。
+
+macOS の Developer ID 署名と公証を有効にするには、次の repository secrets を
+すべて登録します。
+
+- `APPLE_CERTIFICATE_P12_BASE64` と `APPLE_CERTIFICATE_PASSWORD`
+- `APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`
+
+一式が揃うと、署名済みの companion binary のハッシュを CLI に埋め込み、
+CLI 署名後に同じバイナリを ZIP にまとめて Apple に提出します。ドライランでは
+全項目未設定の場合に署名と公証を省略できます。公開には一式が必要です。
+リポジトリ変数 `ALLOW_UNSIGNED_MACOS=true` を明示した場合に限り、
+シークレットが不足していても警告を記録して未署名で公開できます。
+
+Standalone の失敗時は、同じ Actions run の **Re-run failed jobs**
+（`gh run rerun <run-id> --failed`）だけを使って再実行します。
+成功済みビルドのアーカイブを再利用し、既存の draft があれば同じ Release で
+アップロードを再開します。
+
+ビルドとインストールの仕様は [TUI distribution](specs/tui-distribution.md#34-standalone-archives-implemented)
+を参照してください。

@@ -16,6 +16,7 @@ const parseArgs = () => {
 	let arch = process.arch;
 	let source;
 	let mxcSource;
+	let helperSource;
 
 	for (let i = 0; i < args.length; i += 1) {
 		const arg = args[i];
@@ -39,10 +40,15 @@ const parseArgs = () => {
 			i += 1;
 			continue;
 		}
+		if (arg === "--helper-source") {
+			helperSource = args[i + 1];
+			i += 1;
+			continue;
+		}
 		throw new Error(`Unknown argument: ${arg}`);
 	}
 
-	return { arch, platform, source, mxcSource };
+	return { arch, platform, source, mxcSource, helperSource };
 };
 
 const ensureReadableFile = async (filePath) => {
@@ -54,12 +60,36 @@ const ensureReadableFile = async (filePath) => {
 };
 
 const main = async () => {
-	const { arch, platform, source, mxcSource: explicitMxcSource } = parseArgs();
+	const {
+		arch,
+		platform,
+		source,
+		mxcSource: explicitMxcSource,
+		helperSource: explicitHelperSource,
+	} = parseArgs();
 	const key = `${platform}-${arch}`;
 	const target = tuiPlatforms.get(key);
 	if (!target) {
 		throw new Error(
 			`Unsupported target ${key}. Supported targets: ${[...tuiPlatforms.keys()].join(", ")}`,
+		);
+	}
+
+	const hostKey = `${process.platform}-${process.arch}`;
+	const isCrossTarget = key !== hostKey;
+	if (isCrossTarget && !source) {
+		throw new Error(
+			`Cross-target staging for ${key} on ${hostKey} requires --source.`,
+		);
+	}
+	if (isCrossTarget && !explicitHelperSource) {
+		throw new Error(
+			`Cross-target staging for ${key} on ${hostKey} requires --helper-source.`,
+		);
+	}
+	if (isCrossTarget && target.includesMxc && !explicitMxcSource) {
+		throw new Error(
+			`Cross-target staging for ${key} on ${hostKey} requires --mxc-source.`,
 		);
 	}
 
@@ -75,8 +105,20 @@ const main = async () => {
 			);
 	const destinationDir = path.resolve(rootDir, target.packageDir, "bin");
 	const destinationPath = path.resolve(destinationDir, target.binaryName);
+	const helperSource = explicitHelperSource
+		? path.resolve(explicitHelperSource)
+		: path.join(
+				rootDir,
+				"crates",
+				"helper",
+				"target",
+				"release",
+				target.helperBinaryName,
+			);
+	const helperPath = path.join(destinationDir, target.helperBinaryName);
 
 	await ensureReadableFile(sourceBinary);
+	await ensureReadableFile(helperSource);
 	const mxcDir = path.join(rootDir, "crates", "mxc-launcher");
 	const mxcSource = explicitMxcSource
 		? path.resolve(explicitMxcSource)
@@ -84,8 +126,10 @@ const main = async () => {
 	if (target.includesMxc) await ensureReadableFile(mxcSource);
 	await mkdir(destinationDir, { recursive: true });
 	await copyFile(sourceBinary, destinationPath);
+	await copyFile(helperSource, helperPath);
 	if (platform !== "win32") {
 		await chmod(destinationPath, 0o755);
+		await chmod(helperPath, 0o755);
 	}
 	if (target.includesMxc) {
 		const launcher = path.join(destinationDir, "codelia-mxc-launcher");
@@ -99,6 +143,9 @@ const main = async () => {
 
 	console.log(
 		`Staged ${sourceBinary} -> ${path.relative(rootDir, destinationPath)}`,
+	);
+	console.log(
+		`Staged ${helperSource} -> ${path.relative(rootDir, helperPath)}`,
 	);
 };
 

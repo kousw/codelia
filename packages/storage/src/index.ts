@@ -32,6 +32,11 @@ export {
 	providerAuthStoreAdapter,
 } from "./auth-schema";
 export {
+	binaryFileIdentity,
+	matchesBinarySha256,
+	normalizeBinarySha256,
+} from "./binary-integrity";
+export {
 	type AuthStorageFallbackReason,
 	type ConfiguredAuthStorageMode,
 	type CredentialConflictResolutionStrategy,
@@ -61,12 +66,23 @@ export {
 	type StoreMigrationStatus,
 	writeAuthStorageState,
 } from "./credential-migration";
+export {
+	type ResolveHelperBinaryOptions,
+	resolveTrustedHelperBinary,
+	type TrustedHelperBinary,
+} from "./helper-binary";
 export { ImageArtifactStore } from "./image-artifacts";
 export {
 	detectImageAttachmentType,
 	validateImageAttachment,
 } from "./image-attachment";
+export { ImageModelViewUnavailableError } from "./image-model-view";
 export { IMAGE_MAX_BYTES, validateImagePng } from "./image-png";
+export {
+	resolveInstallLayout,
+	resolveStandaloneInstallation,
+	selfInvocationEnv,
+} from "./install-layout";
 export {
 	CODELIA_AUTH_KEYCHAIN_SERVICE,
 	CODELIA_MCP_AUTH_KEYCHAIN_SERVICE,

@@ -430,11 +430,25 @@ await startRuntime({
 });
 ```
 
-The package root remains the auto-starting stdio runtime used by the TUI and
-CLI launchers. In-process hosts must use the side-effect-free
+The package root remains the auto-starting stdio runtime used by npm and
+workspace launchers. A standalone local TUI or prompt launch runs the
+canonical executable from the active version directory with `runtime stdio`.
+SSH resolves `codelia` on the remote host and uses the same stdio command.
+In-process hosts must use the side-effect-free
 `@codelia/runtime/sdk` subpath so importing the SDK does not start a stdio
 server. `startRuntime(options)` resolves after startup wiring is complete and
 rejects when environment validation or startup fails.
+
+The CLI's private `__internal subagent-child` entry uses the SDK's
+`runSubagentChild()` to process the private FD 3 bootstrap before normal CLI
+startup. Local CLI, TUI, and subagent spawners strip all `BUN_*` environment
+variables for Bun and standalone launches. npm launches through Node preserve
+those variables.
+
+The local TUI forwards `--internal-env-origin=terminal` or
+`--internal-env-origin=headless` to select the user-shell snapshot source.
+`codelia runtime stdio` accepts this private flag in separate-value form as
+well and rejects its use with the SSH startup envelope.
 
 `RuntimeOptions.workingDir` and `sandboxMode` bind the workspace and sandbox
 at startup. An explicitly selected directory must resolve to an existing

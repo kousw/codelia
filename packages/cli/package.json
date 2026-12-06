@@ -23,6 +23,7 @@
 		"@codelia/config-loader": "0.1.96",
 		"@codelia/protocol": "0.1.96",
 		"@codelia/runtime": "0.1.96",
+		"@codelia/shared-types": "0.1.96",
 		"@codelia/storage": "0.1.96",
 		"cac": "^6.7.14",
 		"zod": "^4.3.6"

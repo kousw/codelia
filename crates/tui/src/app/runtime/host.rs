@@ -56,6 +56,32 @@ impl RuntimeTx for OfflineTx {
 }
 
 fn local_runtime_command(mut command: Command) -> Command {
+    let mut args = command.get_args();
+    let standalone = args.next().is_some_and(|arg| arg == "runtime")
+        && args.next().is_some_and(|arg| arg == "stdio");
+    let bun = Path::new(command.get_program())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("bun") || name.eq_ignore_ascii_case("bun.exe")
+        });
+    if standalone || bun {
+        let bun_env_keys: Vec<_> = std::env::vars_os()
+            .map(|(key, _)| key)
+            .chain(command.get_envs().map(|(key, _)| key.to_os_string()))
+            .filter(|key| {
+                let key = key.to_string_lossy();
+                key.starts_with("BUN_")
+                    || (cfg!(windows)
+                        && key
+                            .get(..4)
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("BUN_")))
+            })
+            .collect();
+        for key in bun_env_keys {
+            command.env_remove(key);
+        }
+    }
     command.env(
         "CODELIA_NATIVE_TUI_PARENT_PID",
         std::process::id().to_string(),

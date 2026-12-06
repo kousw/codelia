@@ -77,7 +77,8 @@ export const startRuntime = async (
 	state.setRuntimeEnvironment(options);
 	const environment = state.effectiveEnvironment;
 	if (environment.sourcePreset === "tui-local") {
-		state.shellSnapshotEnvOrigin = parseRuntimeEnvOrigin();
+		state.shellSnapshotEnvOrigin =
+			options.shellSnapshotEnvOrigin ?? parseRuntimeEnvOrigin();
 	}
 	const sandboxModeStart = performance.now();
 	state.sandboxMode = await resolveRuntimeSandboxMode(environment);

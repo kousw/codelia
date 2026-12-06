@@ -1,5 +1,5 @@
-import { homedir } from "node:os";
 import { realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import {
 	parseSandboxMode,
 	type RuntimeOptions,
@@ -21,7 +21,11 @@ export const parseRuntimeStdioArgs = (args: readonly string[]) => {
 		}
 		const separator = arg.indexOf("=");
 		const flag = separator < 0 ? arg : arg.slice(0, separator);
-		if (flag !== "--cwd" && flag !== "--sandbox-mode") {
+		if (
+			flag !== "--cwd" &&
+			flag !== "--sandbox-mode" &&
+			flag !== "--internal-env-origin"
+		) {
 			throw new Error(USAGE);
 		}
 		const value = separator < 0 ? args[++index] : arg.slice(separator + 1);
@@ -31,20 +35,28 @@ export const parseRuntimeStdioArgs = (args: readonly string[]) => {
 		if (flag === "--cwd") {
 			if (options.workingDir !== undefined) throw new Error("Duplicate --cwd");
 			options.workingDir = value;
-		} else {
+		} else if (flag === "--sandbox-mode") {
 			if (options.sandboxMode !== undefined)
 				throw new Error("Duplicate --sandbox-mode");
 			const mode = parseSandboxMode(value);
 			if (!mode) throw new Error("Invalid --sandbox-mode");
 			options.sandboxMode = mode;
+		} else {
+			if (options.shellSnapshotEnvOrigin !== undefined)
+				throw new Error("Duplicate --internal-env-origin");
+			if (value !== "terminal" && value !== "headless")
+				throw new Error("Invalid --internal-env-origin");
+			options.shellSnapshotEnvOrigin = value;
 		}
 	}
 	if (
 		startupFromStdin &&
-		(options.workingDir !== undefined || options.sandboxMode !== undefined)
+		(options.workingDir !== undefined ||
+			options.sandboxMode !== undefined ||
+			options.shellSnapshotEnvOrigin !== undefined)
 	) {
 		throw new Error(
-			"--startup-from-stdin cannot be combined with --cwd or --sandbox-mode",
+			"--startup-from-stdin cannot be combined with --cwd, --sandbox-mode, or --internal-env-origin",
 		);
 	}
 	return { startupFromStdin, options };

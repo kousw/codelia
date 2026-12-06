@@ -262,12 +262,14 @@ size reduction or a proportional vision-token reduction.
 
 - At new `image_generate`/`image_inspect` admission, generated opaque PNG/JPEG images of at
   least 256 KiB are eligible for a same-resolution JPEG quality-90, 4:4:4 view.
-  Attachments, transparent/animated images, small originals and non-shrinking output
-  retain originals. There is no automatic screenshot/text classifier. Use
+  Attachments, transparent/animated images, unsupported color metadata, small
+  originals and non-shrinking output retain originals. There is no automatic screenshot/text classifier. Use
   `image_inspect original=true` for fine text or exact pixels in generated images.
-- Storage uses lazy-loaded `sharp` for bounded off-thread decoding/encoding
-  (20 MP, 15-second processing timeout), then stores immutable view bytes and
-  metadata in `<artifact>/jpeg-q90-444-v1/`. Original files and metadata never change.
+- Storage runs the trusted `codelia-helper image-model-view` binary with bounded
+  decoding and encoding (20 MP, 32 MiB output, 15-second deadline). The local
+  runtime excludes helpers inside the active workspace. Storage persists immutable
+  view bytes and metadata in `<artifact>/jpeg-q90-444-v1/`. Original files and
+  metadata never change.
   History stores `image_ref.model_view` with version, MIME, hash and byte size.
   Concurrent first admissions converge on the same persisted view. Version changes
   must preserve existing view files and references; no automatic view GC exists.
@@ -275,10 +277,13 @@ size reduction or a proportional vision-token reduction.
   ref without `model_view` always means original bytes, even after a view exists.
   Missing/corrupt views stop replay; do not rebuild or silently fall back. Editing,
   export and TUI RPC previews continue to read the original via `store.read`.
-- If generation and original save succeeded but initial view preparation fails,
+- If the trusted helper is unavailable or initial view preparation otherwise
+  fails after generation and original save,
   return the saved ID and an original reference with an explicit warning. Do not
   hide the saved result or invite a second paid generation. This does not alter
-  references already admitted to history.
+  references already admitted to history. If the helper is unavailable during
+  `image_inspect`, the inspection returns an original reference with a warning
+  and points to `original=true` for a direct request.
 - Do not migrate live history in place. To recover old oversized history, explicitly
   compact and inspect only needed saved IDs; these new inspections can use views.
   Input stability applies to append/replay with unchanged schemas and settings;

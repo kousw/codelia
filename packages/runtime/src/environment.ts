@@ -188,6 +188,8 @@ export type RuntimeOptions = {
 	sandboxMode?: SandboxMode;
 	/** Supplied by the CLI when it has already parsed the startup settings. */
 	sandboxModeSource?: "cli";
+	/** TUI launch context used to select the user-shell snapshot source. */
+	shellSnapshotEnvOrigin?: "terminal" | "headless";
 	environment?: RuntimeEnvironmentInput;
 	adapters?: RuntimeHostAdapters;
 };

@@ -1,30 +1,13 @@
-import { realpathSync } from "node:fs";
+import { resolveSandboxHelper } from "../sandbox/helper-binary";
 import type { ShellInvocation } from "./shell-analysis";
+import type { ShellProtection } from "./shell-backend";
 
 const maxEnvironmentBytes = 32 * 1024;
-
-// This process runs inside the same isolation as the service. A private
-// stdin frame keeps environment values out of argv and the launcher environment.
-const serviceBootstrap = `
-const { readSync } = require("node:fs");
-const { spawn } = require("node:child_process");
-const frame = Buffer.alloc(${maxEnvironmentBytes});
-let length = 0;
-for (; length < frame.length; length++) {
-  if (readSync(0, frame, length, 1, null) !== 1) process.exit(125);
-  if (frame[length] === 10) break;
-}
-if (length === frame.length) process.exit(125);
-const env = JSON.parse(frame.toString("utf8", 0, length));
-const [executable, ...args] = process.argv.slice(1);
-const child = spawn(executable, args, { env: { ...process.env, ...env }, stdio: "inherit" });
-child.once("error", () => process.exit(126));
-child.once("exit", (code) => process.exit(code === null ? 1 : code));
-`;
 
 export function prepareMcpServiceEnvironment(
 	invocation: ShellInvocation,
 	environment: Readonly<Record<string, string>>,
+	protection: ShellProtection,
 ) {
 	if (invocation.kind !== "argv")
 		throw new Error("MCP service environment requires direct execution");
@@ -41,15 +24,18 @@ export function prepareMcpServiceEnvironment(
 	const frame = `${JSON.stringify(environment)}\n`;
 	if (Buffer.byteLength(frame) > maxEnvironmentBytes)
 		throw new Error("MCP service environment is too large");
+	// Keep environment values in the private stdin frame.
+	const helper = resolveSandboxHelper(protection);
+	if (!helper) throw new Error("sandbox_mcp_service_environment_unavailable");
 	return {
+		helper,
 		frame,
 		names,
 		invocation: Object.freeze({
 			kind: "argv",
-			executable: realpathSync(process.execPath),
+			executable: helper.file,
 			args: Object.freeze([
-				"-e",
-				serviceBootstrap,
+				"mcp-env",
 				"--",
 				invocation.executable,
 				...invocation.args,

@@ -14,7 +14,6 @@ export {
 	stringifyContent,
 	stringifyContentParts,
 } from "./content/stringify";
-export type { ChatInvokeUsage } from "./types/llm/invoke";
 export type { AgentServices } from "./di/agent-services";
 export type {
 	ModelCapabilities,
@@ -59,7 +58,7 @@ export {
 export { ChatXai } from "./llm/xai/chat";
 export { ChatZai } from "./llm/zai/chat";
 export * from "./models";
-export { getDefaultSystemPromptPath } from "./prompts";
+export { getDefaultSystemPrompt, getDefaultSystemPromptPath } from "./prompts";
 export type {
 	ToolOutputCacheConfig,
 	ToolOutputCacheReadOptions,
@@ -89,6 +88,7 @@ export type {
 	ToolResultEvent,
 } from "./types/events";
 export type { AttachmentRefPart, ContentPart } from "./types/llm/content";
+export type { ChatInvokeUsage } from "./types/llm/invoke";
 export type { BaseMessage, ToolOutputRef } from "./types/llm/messages";
 export type {
 	ToolChoice,
@@ -100,19 +100,19 @@ export type {
 	ToolPermissionHook,
 } from "./types/permissions";
 export {
+	type ToolPermissionClarificationField,
 	ToolPermissionDenied,
 	toolPermissionClarificationFields,
-	type ToolPermissionClarificationField,
 } from "./types/permissions";
 export type {
 	AgentEventRecord,
 	AgentSession,
 	ApprovalReviewFailureRecord,
-	ConversationMessage,
 	ConversationApprovalContext,
 	ConversationApprovalProvenance,
 	ConversationApprovalScope,
 	ConversationInputOrigin,
+	ConversationMessage,
 	ConversationSearchResult,
 	LlmRequestRecord,
 	LlmResponseRecord,

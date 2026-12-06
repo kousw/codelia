@@ -1,8 +1,10 @@
 import fsSync from "node:fs";
 import path from "node:path";
+import { resolveInstallLayout } from "@codelia/storage";
 import { CLI_PACKAGE_NAME } from "./registry";
 
 export type InstallMethodKind =
+	| "standalone"
 	| "npm-global"
 	| "pnpm"
 	| "bun"
@@ -207,6 +209,13 @@ const EXTERNAL_MANAGER_MATCHERS: ReadonlyArray<{
 export const detectInstallMethod = (
 	options: DetectInstallMethodOptions,
 ): InstallMethod => {
+	if (resolveInstallLayout() === "standalone") {
+		return unsupportedInstall(
+			"standalone",
+			options.packageRoot,
+			"standalone archive installation",
+		);
+	}
 	const platform = options.platform ?? process.platform;
 	const env = options.env ?? process.env;
 	const resolveNpm = options.resolveNpm ?? resolveNpmBinary;
@@ -305,6 +314,7 @@ export const buildUpdateCommand = (
 		case "local":
 			return `npm install ${spec}`;
 		case "development":
+		case "standalone":
 		case "nix":
 		case "mise":
 		case "npx":

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
 	mkdir,
 	mkdtemp,
@@ -20,7 +20,10 @@ import {
 	type ChatInvokeInput,
 	type SessionRecord,
 } from "@codelia/core";
-import { ImageArtifactStore } from "@codelia/storage";
+import {
+	ImageArtifactStore,
+	ImageModelViewUnavailableError,
+} from "@codelia/storage";
 import { generateImage } from "../src/image-generation/adapter";
 import { ImageCatalog } from "../src/image-generation/catalog";
 import { exportImageBytes } from "../src/image-generation/export";
@@ -70,6 +73,42 @@ const response = () =>
 		data: [{ b64_json: png64 }],
 		usage: { input_tokens: 10, output_tokens: 20 },
 	});
+
+test("image inspection returns original pixels with guidance when the view helper is unavailable", async () => {
+	const s = await store();
+	const metadata = await s.save(Buffer.from(png64, "base64"), {
+		provider: "fixture",
+		requested_model: "fixture",
+		endpoint: "fixture",
+		parent_artifact_ids: [],
+	});
+	const original = await s.modelReference(metadata.artifact_id, true);
+	const modelReference = spyOn(s, "modelReference");
+	const [inspect] = createImageTools({
+		store: s,
+		route: null,
+		authorize: () => ({ decision: "allow" }),
+	});
+	const args = JSON.stringify({ artifact_id: metadata.artifact_id });
+	try {
+		modelReference.mockRejectedValueOnce(new ImageModelViewUnavailableError());
+		const result = await inspect.executeRaw(args, createToolContext());
+		expect(result).toMatchObject({
+			type: "parts",
+			parts: [
+				{ type: "text" },
+				{ type: "image_ref", image_ref: original },
+				{ type: "text", text: expect.stringContaining("original=true") },
+			],
+		});
+		modelReference.mockRejectedValueOnce(new Error("Corrupt image model view"));
+		await expect(inspect.executeRaw(args, createToolContext())).rejects.toThrow(
+			"Corrupt image model view",
+		);
+	} finally {
+		modelReference.mockRestore();
+	}
+});
 
 test("exclusive custom key precedence, off without auth lookup, and builtin OAuth never crosses into API billing", async () => {
 	expect(

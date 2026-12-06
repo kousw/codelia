@@ -3,6 +3,12 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import type { SelfInvocation } from "@codelia/shared-types";
+import {
+	resolveInstallLayout,
+	resolveStandaloneInstallation,
+	selfInvocationEnv,
+} from "@codelia/storage";
 import type { TaskExecutionResult } from "../tasks";
 import type { PreparedTaskExecution } from "../tasks/prepared";
 import { subagentBootstrapSchema } from "./bootstrap";
@@ -20,28 +26,69 @@ const moduleDir =
 	typeof __dirname === "string"
 		? __dirname
 		: path.dirname(fileURLToPath(import.meta.url));
-const defaultEntry = path.join(
-	moduleDir,
-	existsSync(path.join(moduleDir, "child-entry.ts"))
-		? "child-entry.ts"
-		: "subagents/child-entry.js",
-);
+const defaultEntry = () =>
+	path.join(
+		moduleDir,
+		existsSync(path.join(moduleDir, "child-entry.ts"))
+			? "child-entry.ts"
+			: "subagents/child-entry.js",
+	);
 
 export const createProcessSubagentFactory = (
-	options: { entry?: string; executable?: string; graceMs?: number } = {},
-): SubagentExecutorFactory => ({
-	isAvailable: () =>
-		["darwin", "linux"].includes(process.platform) &&
-		existsSync(options.entry ?? defaultEntry),
-	prepare: (raw, channel) => {
-		const input = subagentBootstrapSchema.parse(raw);
-		return prepareProcess(input, options, channel);
-	},
-});
+	options: {
+		entry?: string;
+		executable?: string;
+		graceMs?: number;
+		selfInvocation?: SelfInvocation;
+	} = {},
+): SubagentExecutorFactory => {
+	const selfInvocation = options.selfInvocation;
+	const executable = options.executable ?? process.execPath;
+	const entry =
+		resolveInstallLayout() === "standalone" || selfInvocation
+			? undefined
+			: (options.entry ?? defaultEntry());
+	const filterBunEnv =
+		entry === undefined ||
+		(executable === process.execPath && Boolean(process.versions.bun)) ||
+		/^bun(?:\.exe)?$/i.test(path.basename(executable));
+	const resolveInvocation = (): SelfInvocation =>
+		selfInvocation ??
+		(entry === undefined
+			? {
+					executable: resolveStandaloneInstallation().executable,
+					argsPrefix: ["__internal", "subagent-child"],
+				}
+			: {
+					executable,
+					argsPrefix: [entry],
+				});
+	return {
+		isAvailable: () => {
+			if (!["darwin", "linux"].includes(process.platform)) return false;
+			try {
+				return existsSync(entry ?? resolveInvocation().executable);
+			} catch {
+				// An unverified archive cannot launch the child entry point.
+				return false;
+			}
+		},
+		prepare: (raw, channel) =>
+			prepareProcess(
+				subagentBootstrapSchema.parse(raw),
+				resolveInvocation,
+				filterBunEnv,
+				options.graceMs ?? 1500,
+				channel,
+			),
+	};
+};
 
 const prepareProcess = (
 	input: SubagentLaunchInput,
-	options: { entry?: string; executable?: string; graceMs?: number },
+	resolveInvocation: () => SelfInvocation,
+	filterBunEnv: boolean,
+	graceMs: number,
 	channel?: SubagentChannel,
 ): PreparedTaskExecution => {
 	const requestAbort = new AbortController();
@@ -111,7 +158,7 @@ const prepareProcess = (
 		}
 		if (runId) send("cancel", "run.cancel", { run_id: runId });
 		kill("SIGTERM");
-		killer ??= setTimeout(() => kill("SIGKILL"), options.graceMs ?? 1500);
+		killer ??= setTimeout(() => kill("SIGKILL"), graceMs);
 	};
 	return {
 		wait,
@@ -129,21 +176,25 @@ const prepareProcess = (
 				);
 			}
 			try {
-				child = spawn(
-					options.executable ?? process.execPath,
-					[options.entry ?? defaultEntry],
-					{
-						cwd: input.workspace_root,
-						detached: process.platform !== "win32",
-						stdio: ["pipe", "pipe", "pipe", "pipe"],
-						// Debug/provider logging can write raw credentials/payloads outside the child contract.
-						env: {
-							...process.env,
-							CODELIA_DEBUG: "",
-							CODELIA_DEBUG_DIR: "",
-						},
-					},
-				);
+				const invocation = resolveInvocation();
+				// Bun exposes some user-set environment keys as non-enumerable properties.
+				const env = filterBunEnv
+					? selfInvocationEnv(process.env)
+					: Object.fromEntries(
+							Object.getOwnPropertyNames(process.env).map((name) => [
+								name,
+								process.env[name],
+							]),
+						);
+				// Debug/provider logging can expose credentials and corrupt the JSON-RPC stream.
+				env.CODELIA_DEBUG = "";
+				env.CODELIA_DEBUG_DIR = "";
+				child = spawn(invocation.executable, invocation.argsPrefix, {
+					cwd: input.workspace_root,
+					detached: process.platform !== "win32",
+					stdio: ["pipe", "pipe", "pipe", "pipe"],
+					env,
+				});
 				child.once("close", finish);
 				child.once("error", () => {
 					outcome ??= {
@@ -257,10 +308,7 @@ const prepareProcess = (
 							return;
 						}
 						// Successful result delivery is not proof of process exit.
-						killer ??= setTimeout(
-							() => kill("SIGKILL"),
-							options.graceMs ?? 1500,
-						);
+						killer ??= setTimeout(() => kill("SIGKILL"), graceMs);
 					} else if (message.error)
 						stop(runId ? "execution_error" : "startup_error");
 				};

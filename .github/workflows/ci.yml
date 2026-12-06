@@ -34,6 +34,10 @@ jobs:
         run: bun run check:versions
       - name: Generated protocol files
         run: bun run check:protocol
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/helper
       - name: Test
         run: bun run test:js
       - name: Terminal-Bench tests
@@ -44,11 +48,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             crates/tui
+            crates/helper
             crates/protocol
             crates/runtime-client
       - name: Test shared protocol on minimum supported Rust
@@ -57,6 +65,8 @@ jobs:
           cargo +1.93.1 test --locked --manifest-path crates/protocol/Cargo.toml
       - name: Test shared runtime client on minimum supported Rust
         run: cargo +1.93.1 test --locked --manifest-path crates/runtime-client/Cargo.toml
+      - name: Test helper crate
+        run: cargo test --locked --manifest-path crates/helper/Cargo.toml
       - name: Build
         run: cargo build --locked --manifest-path crates/tui/Cargo.toml
       - name: Test
@@ -93,6 +103,11 @@ jobs:
         with:
           workspaces: |
             crates/mxc-launcher
+            crates/helper
+            crates/tui
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - run: bun install --frozen-lockfile
       - name: Install Linux sandbox runtimes (Bubblewrap + pinned gVisor) in the disposable runner
         shell: bash
@@ -110,6 +125,12 @@ jobs:
           # On this ephemeral runner, permit the unprivileged user namespaces
           # required by rootless Bubblewrap and gVisor. The product never changes sysctls.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and test Linux helper (x64 + arm64 cross-compile)
+        run: |
+          cargo test --locked --manifest-path crates/helper/Cargo.toml
+          cargo build --release --locked --manifest-path crates/helper/Cargo.toml
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --release --locked --manifest-path crates/helper/Cargo.toml --target aarch64-unknown-linux-gnu
       - name: Build and test Linux MXC launcher (x64 + arm64 cross-compile)
         run: |
           cargo test --locked --manifest-path crates/mxc-launcher/Cargo.toml
@@ -118,18 +139,43 @@ jobs:
             CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
             AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
             cargo build --release --locked --manifest-path crates/mxc-launcher/Cargo.toml --target aarch64-unknown-linux-gnu
+      - name: Validate the compiled standalone distribution
+        run: |
+          cargo build --release --locked --manifest-path crates/tui/Cargo.toml
+          bun run test:standalone
+          bun run smoke:standalone --require-mxc
       - name: Linux MXC Bubblewrap native sandbox acceptance
         env:
           CODELIA_TEST_APPROVAL_LINUX_MXC_LIVE: "1"
         run: |
           crates/mxc-launcher/target/release/codelia-mxc-launcher --probe-v4 /usr/bin/bwrap
-          bun test --timeout 60000 packages/runtime/tests/linux-mxc-backend.test.ts
+          bun test --timeout 60000 packages/runtime/tests/linux-mxc-backend.test.ts packages/runtime/tests/helper-launch.test.ts
           bun test --timeout 60000 packages/runtime/tests/sandbox-git-writes.test.ts packages/runtime/tests/worktree-setup.test.ts
           bun test --timeout 30000 -t 'Linux home symlinks' packages/runtime/tests/home-dot-protection.test.ts
       - name: Linux gVisor fallback sandbox acceptance
         env:
           CODELIA_TEST_APPROVAL_LINUX_LIVE: "1"
         run: |
-          bun test packages/runtime/tests/command-approval-platform.test.ts
+          bun test --timeout 60000 packages/runtime/tests/command-approval-platform.test.ts packages/runtime/tests/helper-launch.test.ts
           bun test --timeout 60000 packages/runtime/tests/sandbox-git-writes.test.ts packages/runtime/tests/worktree-setup.test.ts
           bun test --timeout 30000 -t 'Linux home symlinks' packages/runtime/tests/home-dot-protection.test.ts
+
+  windows-helper:
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release): bump workspace to v') }}"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/helper
+      - name: Build and test Windows helper
+        run: |
+          cargo test --locked --manifest-path crates/helper/Cargo.toml
+          cargo build --release --locked --manifest-path crates/helper/Cargo.toml

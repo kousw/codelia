@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isHomeDotTarget } from "../permissions/home-dot-paths";
+import { LinuxMxcBackend } from "../permissions/linux-mxc-backend";
 import { resourceContainsPath } from "../permissions/resource-paths";
 import {
 	isWithin,
@@ -14,6 +15,7 @@ import {
 	type DirectoryMutation,
 	fixedFileMutation,
 } from "./file-mutation-helper";
+import { resolveSandboxHelper } from "./helper-binary";
 
 export type DirectoryMutationBroker = {
 	supports: () => boolean;
@@ -35,10 +37,17 @@ export const createDirectoryMutationBroker = ({
 			: undefined;
 	return {
 		supports: () => {
+			if (backend.virtualizesHostFileIdentity) return false;
 			const protection = resolveProtection();
-			return fixedBackend
-				? fixedBackend.supportsFixedFileMutation(protection)
-				: supportsProtectedShell(backend, protection);
+			if (fixedBackend)
+				return fixedBackend.supportsFixedFileMutation(protection);
+			const helper = resolveSandboxHelper(protection);
+			return Boolean(
+				helper &&
+					supportsProtectedShell(backend, protection) &&
+					(!(backend instanceof LinuxMxcBackend) ||
+						backend.supportsHelper(helper.file, protection)),
+			);
 		},
 		async run(mutation, signal) {
 			signal?.throwIfAborted();
@@ -86,7 +95,11 @@ export const createDirectoryMutationBroker = ({
 			if (fixedBackend) {
 				child = fixedBackend.launchFixedFileMutation(protection, mutation);
 			} else {
-				const { invocation } = fixedFileMutation(mutation);
+				if (backend.virtualizesHostFileIdentity)
+					throw new Error("sandbox_directory_mutation_unavailable");
+				const helper = resolveSandboxHelper(protection);
+				if (!helper) throw new Error("sandbox_directory_mutation_unavailable");
+				const { invocation } = fixedFileMutation(helper, mutation);
 				if (!supportsProtectedShell(backend, protection, invocation))
 					throw new Error("sandbox_directory_mutation_unavailable");
 				child = backend.launch(invocation, protection);

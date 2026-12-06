@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveSandboxHelper } from "../sandbox/helper-binary";
 import { hasHomeDotHardLinkAliases, isHomeDotTarget } from "./home-dot-paths";
 import type { ExactLaunchCandidate, LaunchRuleCandidate } from "./launch-rules";
 import { checkLinuxMountTopology } from "./linux-mountinfo";
@@ -311,6 +312,7 @@ export const buildLinuxMxcFilesystemPolicy = (
 		extraReadableDirs?: readonly string[];
 		skipScratchStat?: boolean;
 		homeDir?: string;
+		helperFile?: string;
 	} = {},
 ): MxcFilesystemSpec => {
 	if (
@@ -488,6 +490,24 @@ export const buildLinuxMxcFilesystemPolicy = (
 		readOnlyPaths.add(canonical);
 	}
 
+	// A file bind lets Bubblewrap create just the necessary parent directories
+	// when the helper is installed outside the ordinary readable roots.
+	const helper = options.helperFile;
+	if (helper) {
+		if (
+			[...virtualRoots, ...deniedPaths, ...readwritePaths].some((root) =>
+				within(root, helper),
+			)
+		)
+			throw new Error("sandbox_helper_unavailable");
+		if (
+			![...baselineReadOnlyRoots, ...readOnlyPaths].some((root) =>
+				within(root, helper),
+			)
+		)
+			readOnlyPaths.add(helper);
+	}
+
 	const envKey = policy.launchEnvId ?? policy.envDigest;
 	const bundleExtraDirs =
 		options.extraReadableDirs ??
@@ -556,9 +576,11 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 		policy: ShellProtection,
 		scratch: string,
 		skipScratchStat: boolean,
+		helperFile?: string,
 	): MxcFilesystemSpec {
 		const spec = buildLinuxMxcFilesystemPolicy(policy, scratch, {
 			skipScratchStat,
+			helperFile,
 		});
 		if (
 			findProtectedAliases(policy.protectedAliasPaths ?? policy.protectedPaths)
@@ -600,6 +622,36 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 		}
 	}
 
+	private helperFile(invocation: ShellInvocation, policy: ShellProtection) {
+		if (
+			invocation.kind === "argv" &&
+			path.basename(invocation.executable) === "codelia-helper" &&
+			resolveSandboxHelper(policy)?.file === invocation.executable
+		)
+			return invocation.executable;
+	}
+
+	supportsInvocation(
+		invocation: ShellInvocation,
+		policy: ShellProtection,
+	): boolean {
+		const helperFile = this.helperFile(invocation, policy);
+		return !helperFile || this.supportsHelper(helperFile, policy);
+	}
+
+	/** Check the mount for a helper already verified by resolveSandboxHelper. */
+	supportsHelper(helperFile: string, policy: ShellProtection): boolean {
+		try {
+			buildLinuxMxcFilesystemPolicy(policy, "/tmp/codelia-mxc-probe", {
+				skipScratchStat: true,
+				helperFile,
+			});
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	supportsLaunchBinding(candidate: LaunchRuleCandidate): boolean {
 		return candidate.rule.template === "bun-typecheck/v1";
 	}
@@ -613,7 +665,12 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 		const scratch = realpathSync(mkdtempSync("/tmp/codelia-mxc-"));
 		const cleanup = () => release(scratch);
 		try {
-			const filesystem = this.validatePolicy(policy, scratch, false);
+			const filesystem = this.validatePolicy(
+				policy,
+				scratch,
+				false,
+				this.helperFile(invocation, policy),
+			);
 			const helper = resolveMxcLauncher(policy);
 			const bwrap = resolveLinuxBwrap();
 			const sh = resolveLinuxSystemSh();

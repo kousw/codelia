@@ -81,6 +81,32 @@ describe.skipIf(process.platform === "win32")(
 			expect(DEFAULT_LINUX_MXC_READABLE_ROOTS).not.toContain("/var/lib");
 		});
 
+		test("mounts only the verified helper outside readable roots and preserves denied paths", () => {
+			const install = path.join(fixture, "install");
+			const helperFile = path.join(install, "codelia-helper");
+			mkdirSync(install);
+			writeFileSync(helperFile, "helper fixture", { mode: 0o700 });
+			const policy = {
+				profile: "development",
+				root: workspace,
+				cwd: workspace,
+				writeRoots: [workspace],
+				protectedPaths: [],
+				stdin: "closed",
+			} satisfies ShellProtection;
+			const options = { readableRoots: [], homeDir: workspace, helperFile };
+			const spec = buildLinuxMxcFilesystemPolicy(policy, scratch, options);
+			expect(spec.readonly_paths).toEqual([helperFile]);
+			expect(spec.readwrite_paths).not.toContain(helperFile);
+			expect(() =>
+				buildLinuxMxcFilesystemPolicy(
+					{ ...policy, protectedPaths: [install] },
+					scratch,
+					options,
+				),
+			).toThrow("sandbox_helper_unavailable");
+		});
+
 		test("maps development/investigation roots, read-only mounts, anchors, and denied paths", () => {
 			const secretFile = path.join(fixture, "secret.txt");
 			const projectDir = path.join(workspace, ".codelia");

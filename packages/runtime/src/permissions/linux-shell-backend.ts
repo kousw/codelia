@@ -355,6 +355,7 @@ export class LinuxRunscBackend implements ProtectedShellBackend {
 	readonly supportsReadOnlyPaths = true;
 	readonly supportsHomeDotProtection = true;
 	readonly supportsCommandBinding = true;
+	readonly virtualizesHostFileIdentity = true;
 	private tools?: {
 		setpriv: string;
 		unshare: string;

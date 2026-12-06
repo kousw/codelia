@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { resolveStoragePaths } from "@codelia/storage";
+import { resolveInstallLayout, resolveStoragePaths } from "@codelia/storage";
 import { resolveLoadedCliPackageRoot } from "../package-root";
 import { applyUpdate, type CommandRunner } from "../update/apply";
 import { runRegistryCheck } from "../update/check";
@@ -38,11 +38,17 @@ export const runUpdateCommand = async (
 ): Promise<number> => {
 	const out = deps.out ?? ((line: string) => console.log(line));
 	const err = deps.err ?? ((line: string) => console.error(line));
+	const standalone = resolveInstallLayout() === "standalone";
+	const currentVersion = deps.currentVersion ?? CLI_VERSION;
 	if (args[0] === "--tui-status" || args[0] === "--tui-set-mode") {
+		if (standalone) {
+			err("npm update controls are unavailable for standalone installations.");
+			return 1;
+		}
 		return runUpdateControl(
 			args,
 			{
-				currentVersion: deps.currentVersion ?? CLI_VERSION,
+				currentVersion,
 				packageRoot:
 					deps.packageRoot === undefined
 						? resolveLoadedCliPackageRoot()
@@ -64,9 +70,15 @@ export const runUpdateCommand = async (
 		err(USAGE);
 		return 1;
 	}
+	if (standalone) {
+		out(`Current: ${currentVersion} (standalone archive).`);
+		out(
+			"To update, install a newer standalone archive from the Codelia releases page or rerun the standalone installer.",
+		);
+		return 0;
+	}
 	const checkOnly = args[0] === "--check";
 	const env = deps.env ?? process.env;
-	const currentVersion = deps.currentVersion ?? CLI_VERSION;
 	const packageRoot =
 		deps.packageRoot === undefined
 			? resolveLoadedCliPackageRoot()
