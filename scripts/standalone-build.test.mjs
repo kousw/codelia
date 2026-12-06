@@ -847,14 +847,17 @@ test("installer updates shell profiles on --modify-path, skips read-only profile
 		TMPDIR: temp,
 	};
 
-	// --no-modify-path leaves profile untouched and prints the export line.
+	// --no-modify-path leaves profile untouched and prints a copy-paste shell update command.
 	const noModifyOut = execFileSync("sh", [...baseArgs, "--no-modify-path"], {
 		encoding: "utf8",
 		env: { ...baseEnv, SHELL: "/bin/zsh" },
 	});
 	const zshrc = path.join(home, ".zshrc");
 	assert.ok(!existsSync(zshrc));
-	assert.match(noModifyOut, /export PATH="\$HOME\/\.local\/bin:\$PATH"/);
+	assert.match(
+		noModifyOut,
+		/echo 'export PATH="\$HOME\/\.local\/bin:\$PATH"' >> ~\/\.zshrc && source ~\/\.zshrc/,
+	);
 
 	// --modify-path appends once and is idempotent on rerun.
 	const addOut = execFileSync("sh", [...baseArgs, "--modify-path"], {
@@ -892,7 +895,8 @@ test("installer updates shell profiles on --modify-path, skips read-only profile
 		encoding: "utf8",
 		env: { ...baseEnv, HOME: roHome, SHELL: "/bin/zsh" },
 	});
-	assert.match(roOut, /Add .* to PATH/);
+	assert.match(roOut, /is read-only/);
+	assert.doesNotMatch(roOut, />>/);
 	assert.equal(readFileSync(roTarget, "utf8"), "# managed by nix\n");
 
 	// Interactive TTY prompt updates only when confirmed.

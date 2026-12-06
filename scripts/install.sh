@@ -434,8 +434,31 @@ configure_path() {
         fi
     fi
 
-    printf 'Add %s to PATH to run codelia by name.\n' "$bin_dir"
-    printf '  %s\n' "$path_line"
+    if [ "$profile_writable" = false ]; then
+        printf 'Add %s to PATH in your shell configuration (%s is read-only):\n' "$bin_dir" "$profile_file"
+        printf '  %s\n' "$path_line"
+        return 0
+    fi
+
+    printf 'Add %s to PATH to run codelia by name:\n' "$bin_dir"
+    if [ "$profile_kind" = fish ]; then
+        printf '  %s\n' "$path_line"
+    else
+        quoted_line=$(shell_quote "$path_line")
+        case "$profile_file" in
+            "$HOME"/*)
+                rel_profile=${profile_file#"$HOME"/}
+                case "$rel_profile" in
+                    *[!A-Za-z0-9._/-]*)
+                        quoted_profile="'$(shell_quote "$profile_file")'" ;;
+                    *)
+                        quoted_profile="~/$rel_profile" ;;
+                esac ;;
+            *)
+                quoted_profile="'$(shell_quote "$profile_file")'" ;;
+        esac
+        printf "  echo '%s' >> %s && source %s\n" "$quoted_line" "$quoted_profile" "$quoted_profile"
+    fi
 }
 
 configure_path
