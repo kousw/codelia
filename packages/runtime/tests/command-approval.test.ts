@@ -313,6 +313,7 @@ describe("shell approval", () => {
 			const authorize = createShellAuthorizer({
 				root: cwd,
 				backend,
+				shellPath: ["/usr/bin", "/bin"].join(path.delimiter),
 				dispatcher: new ApprovalDispatcher({
 					confirmation: {
 						confirm: async () => {
@@ -348,35 +349,42 @@ describe("shell approval", () => {
 	});
 
 	test("lack of containment blocks launch before requesting confirmation", async () => {
-		let prompts = 0;
-		const authorize = createShellAuthorizer({
-			root: tmpdir(),
-			backend: {
-				supports: () => false,
-				launch: () => {
-					throw new Error("launched");
-				},
-			},
-			dispatcher: new ApprovalDispatcher({
-				confirmation: {
-					confirm: async () => {
-						prompts++;
-						return null;
+		const root = realpathSync(
+			mkdtempSync(path.join(tmpdir(), "codelia-no-containment-")),
+		);
+		try {
+			let prompts = 0;
+			const authorize = createShellAuthorizer({
+				root,
+				backend: {
+					supports: () => false,
+					launch: () => {
+						throw new Error("launched");
 					},
 				},
-			}),
-		});
-		await expect(
-			authorize(
-				{
-					source: "do-anything",
-					cwd: tmpdir(),
-					origin: "parent_agent",
-				},
-				(admission) => admission(),
-			),
-		).rejects.toThrow("sandbox_unavailable");
-		expect(prompts).toBe(0);
+				dispatcher: new ApprovalDispatcher({
+					confirmation: {
+						confirm: async () => {
+							prompts++;
+							return null;
+						},
+					},
+				}),
+			});
+			await expect(
+				authorize(
+					{
+						source: "do-anything",
+						cwd: root,
+						origin: "parent_agent",
+					},
+					(admission) => admission(),
+				),
+			).rejects.toThrow("sandbox_unavailable");
+			expect(prompts).toBe(0);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	test("recognized paths are evaluated without running parser input", () => {
@@ -394,61 +402,67 @@ describe("shell approval", () => {
 });
 
 test("developer shell requests use a host ceiling and grants independent of requested effects", async () => {
-	const root = tmpdir();
-	const seen: string[] = [];
-	const dispatcher = new ApprovalDispatcher({
-		confirmation: {
-			confirm: async (request) => {
-				seen.push(`human:${request.route.reason}`);
-				expect(request.route.additional).toHaveLength(1);
-				return { requestId: request.requestId, choice: "allow_once" };
-			},
-		},
-		review: {
-			categories: ["local_test"],
-			buildEvidence: async () => "Approved local test",
-			review: async (packet) => {
-				seen.push("review");
-				return {
-					request_id: JSON.parse(packet).request_id,
-					decision: "allow_once",
-					reason: "matches intent",
-				};
-			},
-		},
-	});
-	const invoke = (
-		workspaceWrite: "forbid" | "confirm" | "granted",
-		source: { source: string } | { argv: string[] },
-	) =>
-		createShellAuthorizer({
-			root,
-			dispatcher,
-			authority: { investigation: true, workspaceWrite, stdinPipe: "forbid" },
-			backend: {
-				supportsReadOnlyPaths: true,
-				supports: () => true,
-				launch: (_, protection) => {
-					expect(protection.profile).toBe("development");
-					seen.push("launch");
-					return {} as ShellChild;
+	const root = realpathSync(
+		mkdtempSync(path.join(tmpdir(), "codelia-dev-shell-")),
+	);
+	try {
+		const seen: string[] = [];
+		const dispatcher = new ApprovalDispatcher({
+			confirmation: {
+				confirm: async (request) => {
+					seen.push(`human:${request.route.reason}`);
+					expect(request.route.additional).toHaveLength(1);
+					return { requestId: request.requestId, choice: "allow_once" };
 				},
 			},
-		})({ ...source, origin: "parent_agent", cwd: root }, (admission) =>
-			admission(),
+			review: {
+				categories: ["local_test"],
+				buildEvidence: async () => "Approved local test",
+				review: async (packet) => {
+					seen.push("review");
+					return {
+						request_id: JSON.parse(packet).request_id,
+						decision: "allow_once",
+						reason: "matches intent",
+					};
+				},
+			},
+		});
+		const invoke = (
+			workspaceWrite: "forbid" | "confirm" | "granted",
+			source: { source: string } | { argv: string[] },
+		) =>
+			createShellAuthorizer({
+				root,
+				dispatcher,
+				authority: { investigation: true, workspaceWrite, stdinPipe: "forbid" },
+				backend: {
+					supportsReadOnlyPaths: true,
+					supports: () => true,
+					launch: (_, protection) => {
+						expect(protection.profile).toBe("development");
+						seen.push("launch");
+						return {} as ShellChild;
+					},
+				},
+			})({ ...source, origin: "parent_agent", cwd: root }, (admission) =>
+				admission(),
+			);
+		await expect(invoke("forbid", { source: "bun test" })).rejects.toThrow(
+			"outside_authority_ceiling",
 		);
-	await expect(invoke("forbid", { source: "bun test" })).rejects.toThrow(
-		"outside_authority_ceiling",
-	);
-	expect(seen).toEqual([]);
-	await invoke("confirm", { source: "bun test" });
-	await invoke("granted", { argv: ["bun", "test"] });
-	expect(seen).toEqual([
-		"human:additional_resources",
-		"launch",
-		"review",
-		"launch",
-	]);
+		expect(seen).toEqual([]);
+		await invoke("confirm", { source: "bun test" });
+		await invoke("granted", { argv: ["bun", "test"] });
+		expect(seen).toEqual([
+			"human:additional_resources",
+			"launch",
+			"review",
+			"launch",
+		]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("three reviews enter transport together and a canceled request cannot launch on a late reply", async () => {
@@ -533,50 +547,58 @@ test("nine eligible requests in one run can each send a review", async () => {
 });
 
 test("search pipelines use the investigation rule without approving state-changing builtins", async () => {
-	let prompts = 0;
-	let launches = 0;
-	const authorize = createShellAuthorizer({
-		root: tmpdir(),
-		backend: {
-			supportsReadOnlyPaths: true,
-			supportsCommandBinding: true,
-			supports: () => true,
-			launch: (_, protection) => {
-				expect(protection.profile).toBe("investigation");
-				launches++;
-				return {} as ShellChild;
-			},
-		},
-		dispatcher: new ApprovalDispatcher({
-			confirmation: {
-				confirm: async () => {
-					prompts++;
-					return null;
+	const root = realpathSync(
+		mkdtempSync(path.join(tmpdir(), "codelia-search-pipeline-")),
+	);
+	try {
+		let prompts = 0;
+		let launches = 0;
+		const authorize = createShellAuthorizer({
+			root,
+			shellPath: ["/usr/bin", "/bin"].join(path.delimiter),
+			backend: {
+				supportsReadOnlyPaths: true,
+				supportsCommandBinding: true,
+				supports: () => true,
+				launch: (_, protection) => {
+					expect(protection.profile).toBe("investigation");
+					launches++;
+					return {} as ShellChild;
 				},
 			},
-		}),
-	});
-	await authorize(
-		{
-			source: "/usr/bin/grep -n needle a.txt | /usr/bin/wc -l a.txt",
-			cwd: tmpdir(),
-			origin: "parent_agent",
-		},
-		(admit) => admit(),
-	);
-	for (const source of [
-		"printf %n PATH",
-		"printf -v PATH evil",
-		"set -o allexport",
-		"rg --pre foo needle a.txt",
-	]) {
-		await expect(
-			authorize({ source, cwd: tmpdir(), origin: "parent_agent" }, (admit) =>
-				admit(),
-			),
-		).rejects.toThrow("confirmation_required");
+			dispatcher: new ApprovalDispatcher({
+				confirmation: {
+					confirm: async () => {
+						prompts++;
+						return null;
+					},
+				},
+			}),
+		});
+		await authorize(
+			{
+				source: "/usr/bin/grep -n needle a.txt | /usr/bin/wc -l a.txt",
+				cwd: root,
+				origin: "parent_agent",
+			},
+			(admit) => admit(),
+		);
+		for (const source of [
+			"printf %n PATH",
+			"printf -v PATH evil",
+			"set -o allexport",
+			"rg --pre foo needle a.txt",
+		]) {
+			await expect(
+				authorize({ source, cwd: root, origin: "parent_agent" }, (admit) =>
+					admit(),
+				),
+			).rejects.toThrow("confirmation_required");
+		}
+		expect([prompts, launches]).toEqual([4, 1]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
-	expect([prompts, launches]).toEqual([4, 1]);
 });
 
 test("a narrow SDK ceiling owns file effects and a replacement invalidates the selected inode", async () => {
@@ -699,47 +721,54 @@ test("a read-only template cannot authorize a development launch", async () => {
 });
 
 test("unsupported shell dialects require one structured decision, or hard deny for an analysis-only host", async () => {
-	let prompts = 0;
-	const launches: string[] = [];
-	const source = "  date\n";
-	const invoke = (requireAnalysis: boolean) =>
-		createShellAuthorizer({
-			root: tmpdir(),
-			requireAnalysis,
-			resolveSource: (source) => ({
-				kind: "source",
-				dialect: "unsupported",
-				executable: "/bin/sh",
-				options: ["-c"],
-				source,
-			}),
-			backend: {
-				supportsReadOnlyPaths: true,
-				supports: () => true,
-				launch: (invocation) => {
-					expect(invocation.kind).toBe("source");
-					if (invocation.kind === "source") launches.push(invocation.source);
-					return {} as ShellChild;
-				},
-			},
-			dispatcher: new ApprovalDispatcher({
-				confirmation: {
-					confirm: async (request) => {
-						prompts++;
-						expect(request.preview).toStartWith(source);
-						expect(request.choices).toEqual([
-							"allow_once",
-							"deny_continue",
-							"deny_stop",
-						]);
-						return { requestId: request.requestId, choice: "allow_once" };
+	const root = realpathSync(
+		mkdtempSync(path.join(tmpdir(), "codelia-unsupported-dialect-")),
+	);
+	try {
+		let prompts = 0;
+		const launches: string[] = [];
+		const source = "  date\n";
+		const invoke = (requireAnalysis: boolean) =>
+			createShellAuthorizer({
+				root,
+				requireAnalysis,
+				resolveSource: (source) => ({
+					kind: "source",
+					dialect: "unsupported",
+					executable: "/bin/sh",
+					options: ["-c"],
+					source,
+				}),
+				backend: {
+					supportsReadOnlyPaths: true,
+					supports: () => true,
+					launch: (invocation) => {
+						expect(invocation.kind).toBe("source");
+						if (invocation.kind === "source") launches.push(invocation.source);
+						return {} as ShellChild;
 					},
 				},
-			}),
-		})({ source, cwd: tmpdir(), origin: "parent_agent" }, (admit) => admit());
-	await invoke(false);
-	await expect(invoke(true)).rejects.toThrow("analysis_required");
-	expect([prompts, launches]).toEqual([1, [source]]);
+				dispatcher: new ApprovalDispatcher({
+					confirmation: {
+						confirm: async (request) => {
+							prompts++;
+							expect(request.preview).toStartWith(source);
+							expect(request.choices).toEqual([
+								"allow_once",
+								"deny_continue",
+								"deny_stop",
+							]);
+							return { requestId: request.requestId, choice: "allow_once" };
+						},
+					},
+				}),
+			})({ source, cwd: root, origin: "parent_agent" }, (admit) => admit());
+		await invoke(false);
+		await expect(invoke(true)).rejects.toThrow("analysis_required");
+		expect([prompts, launches]).toEqual([1, [source]]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("public reviewer sends one stateless structured request using the configured API key", async () => {
