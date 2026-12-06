@@ -6,16 +6,21 @@ use crate::protocol::{methods, AutoReviewConfigureParams, AutoReviewConfigurePar
 
 fn action(args: &str) -> Option<&'static str> {
     match args {
-        "" => Some("pick"),
+        "" | "workspace" => Some("pick"),
+        "global" => Some("global"),
         "status" => Some("status"),
-        "off" => Some("off"),
+        "off" | "ask" => Some("off"),
+        "auto" => Some("auto"),
         _ => None,
     }
 }
 
 pub(super) fn handle(app: &mut AppState, tx: &mut dyn RuntimeTx, args: &str) {
     let Some(action) = action(args) else {
-        app.push_line(LogKind::Error, "usage: /auto-approve [status|off]");
+        app.push_line(
+            LogKind::Error,
+            "usage: /auto-approve [workspace|global|status|ask|auto|off]",
+        );
         return;
     };
     if !app.runtime_info.supports_auto_review_configure {
@@ -26,7 +31,8 @@ pub(super) fn handle(app: &mut AppState, tx: &mut dyn RuntimeTx, args: &str) {
         return;
     }
     if app.rpc_pending.has_slot(PendingRpcSlot::AutoReview)
-        || (action == "pick" && app.runtime_info.active_run_id.is_some())
+        || (matches!(action, "pick" | "global" | "auto")
+            && app.runtime_info.active_run_id.is_some())
     {
         app.push_line(
             LogKind::Status,
@@ -50,10 +56,14 @@ mod tests {
     use super::action;
 
     #[test]
-    fn reviewer_routes_are_selected_in_the_picker() {
+    fn maps_workspace_and_global_auto_approve_subcommands() {
         assert_eq!(action(""), Some("pick"));
+        assert_eq!(action("workspace"), Some("pick"));
+        assert_eq!(action("global"), Some("global"));
         assert_eq!(action("status"), Some("status"));
         assert_eq!(action("off"), Some("off"));
+        assert_eq!(action("ask"), Some("off"));
+        assert_eq!(action("auto"), Some("auto"));
         assert_eq!(action("google"), None);
         assert_eq!(action("off extra"), None);
     }

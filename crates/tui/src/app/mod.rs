@@ -23,7 +23,7 @@ pub(crate) mod view;
 mod app_state;
 
 pub(crate) use app_state::{
-    insert_pending_prompt_ordered, PendingRpc, PendingRpcSlot, RemoteConnection,
+    insert_pending_prompt_ordered, PendingRpc, PendingRpcSlot, RemoteConnection, SandboxCommandRpc,
 };
 
 pub(crate) use crate::app::state::{
@@ -31,9 +31,10 @@ pub(crate) use crate::app::state::{
     ModelListMode, ModelListPanelState, ModelListViewMode, ModelPickerState, ModelSetScope,
     OverlayState, PasteTarget, PickDialogItem, PromptDialogState, PromptSlot, ProviderPickerState,
     QueueSteerPicker, ReasoningPickerState, RuntimeDialogKind, RuntimePickDialog, RuntimePickList,
-    RuntimePickListKind, SelectionProjectionId, SelectionRange, SessionListPanelState,
-    SkillsListItemState, SkillsListPanelState, SkillsScopeFilter, StatusLineMode, SyncPhase,
-    ThemeListPanelState, TranscriptHitMap, VisibleRuntimeDialogRef, WrappedLogCache, WrappedLogRow,
+    RuntimePickListKind, SandboxPickerState, SelectionProjectionId, SelectionRange,
+    SessionListPanelState, SkillsListItemState, SkillsListPanelState, SkillsScopeFilter,
+    StatusLineMode, SyncPhase, ThemeListPanelState, TranscriptHitMap, VisibleRuntimeDialogRef,
+    WrappedLogCache, WrappedLogRow,
 };
 pub(crate) use app_state::{
     ActiveRunSubmitMode, AppState, ErrorDetailMode, InFlightSteer, LogComponentSpan, ModelFastMode,

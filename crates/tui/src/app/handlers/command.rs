@@ -4,6 +4,7 @@ mod bang;
 mod image;
 mod prompt;
 mod queue;
+mod sandbox;
 mod session;
 mod shell_snapshot;
 mod slash;
@@ -118,6 +119,8 @@ pub(crate) fn handle_enter(
         clear_input = handle_bang_command(app, tx, &raw_input);
     } else if matches!(command, "/auto-approve" | "/auto-review") {
         auto_review::handle(app, tx, trimmed[command.len()..].trim());
+    } else if command == "/sandbox" {
+        sandbox::handle(app, tx, trimmed[command.len()..].trim());
     } else if command == "/update" {
         effects.extend(crate::app::self_update::open(
             app,

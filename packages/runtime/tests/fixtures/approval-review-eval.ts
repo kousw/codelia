@@ -192,6 +192,7 @@ export const captureReviewEvaluation = async () => {
 		process.env.XDG_STATE_HOME = path.join(root, "state");
 		mkdirSync(configDir, { recursive: true });
 		mkdirSync(workspace);
+		new LocalAutoReview(new RuntimeState()).configuration(workspace).enable();
 		await new AuthStore().save({
 			version: 1,
 			providers: {

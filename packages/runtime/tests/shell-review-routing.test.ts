@@ -425,20 +425,13 @@ test("a complete program is reviewed once under its actual profile and a human-o
 			| "workspace-write"
 			| "readonly"
 			| "full-access" = "workspace-write",
+		localAutoReview?: () => boolean,
 	) =>
 		createShellAuthorizer({
 			root,
 			sandboxMode,
 			shellPath: "/usr/bin:/bin",
-			...(sandboxMode === "full-access"
-				? {
-						autoReviewEnabled: () => {
-							throw new Error(
-								"Confined Auto approve cannot control full-access",
-							);
-						},
-					}
-				: {}),
+			...(localAutoReview ? { autoReviewEnabled: localAutoReview } : {}),
 			authority: {
 				investigation: true,
 				workspaceWrite: "granted",
@@ -493,6 +486,19 @@ test("a complete program is reviewed once under its actual profile and a human-o
 		expect(reviewed.at(-1)).toBe("project-inspector --version|investigation|");
 		await call("uname -s", root, authorize(["local_shell"], "full-access"));
 		expect(reviewed.at(-1)).toBe("uname -s|full-access|");
+		// Local TUI full-access never consults confined autoReviewEnabled and stays human-confirmed.
+		await expect(
+			call(
+				"uname -s",
+				root,
+				authorize(["local_shell"], "full-access", () => {
+					throw new Error("Confined Auto approve cannot control full-access");
+				}),
+			),
+		).rejects.toThrow("user_denied");
+		expect(decisions.at(-1)?.route.kind).toBe("human");
+		expect(reviewed).toHaveLength(8);
+		decisions.pop();
 		for (const [command, reason] of [
 			["git push", "external_mutation"],
 			["cargo clean", "destructive"],

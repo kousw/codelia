@@ -1,4 +1,6 @@
-use crate::app::state::{ShellRulePicker, ShellRulePickerState, UpdatePickerState};
+use crate::app::state::{
+    SandboxPickerState, ShellRulePicker, ShellRulePickerState, UpdatePickerState,
+};
 use crate::app::util::text::wrap_line;
 use crate::app::{
     ConfirmDialogState, PickDialogItem, PromptDialogState, RuntimePickList, RuntimePickListKind,
@@ -320,6 +322,19 @@ pub(super) fn build_shell_rule_picker_view(panel: &ShellRulePickerState) -> Pane
             .as_deref()
             .filter(|message| !message.trim().is_empty()),
         panel.items.iter().map(|item| pick_item_row(item, "    ")),
+        panel.selected,
+        true,
+    )
+}
+
+pub(super) fn build_sandbox_picker_view(panel: &SandboxPickerState) -> PanelView {
+    build_pick_panel_view(
+        Some(&panel.title),
+        panel
+            .message
+            .as_deref()
+            .filter(|message| !message.trim().is_empty()),
+        panel.items.iter().map(|item| pick_item_row(item, "")),
         panel.selected,
         true,
     )

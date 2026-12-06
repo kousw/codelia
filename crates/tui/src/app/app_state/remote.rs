@@ -184,6 +184,7 @@ impl AppState {
         remote.startup_stderr.clear();
         remote.interrupted_run |= interrupted;
         let reconnect_requested = remote.reconnect_requested;
+        self.runtime_info.sandbox_mode = None;
         self.runtime_info
             .session_id
             .clone_from(&remote.bound_session_id);
@@ -285,5 +286,18 @@ mod tests {
             assert_eq!(app.run_duration(), Some(elapsed));
             assert!(!app.remote.as_ref().unwrap().interrupted_run);
         }
+    }
+
+    #[test]
+    fn disconnect_clears_cached_sandbox_mode() {
+        let mut app = AppState {
+            remote: Some(RemoteConnection::new(
+                RemoteTarget::parse("fixture").unwrap(),
+            )),
+            ..AppState::default()
+        };
+        app.runtime_info.sandbox_mode = Some("full-access".into());
+        app.remote_disconnected("EOF".into());
+        assert_eq!(app.runtime_info.sandbox_mode, None);
     }
 }

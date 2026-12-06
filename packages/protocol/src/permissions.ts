@@ -349,12 +349,22 @@ export const AutoReviewIssueSchema = z
 	])
 	.meta({ id: "AutoReviewIssue" });
 
+export const AutoReviewLaunchModeSchema = z
+	.enum(["ask", "auto"])
+	.meta({ id: "AutoReviewLaunchMode" });
+
+export const AutoReviewLaunchSourceSchema = z
+	.enum(["workspace", "inherited", "global_default", "default"])
+	.meta({ id: "AutoReviewLaunchSource" });
+
 export const AutoReviewStatusSchema = z
 	.object({
 		mode: z.enum(["follow", "pin"]).optional(),
 		/** Confined parent shell delegation, independent of reviewer state. */
 		confined_launch_enabled: z.boolean().optional(),
 		confined_launch_inherited: z.boolean().optional(),
+		confined_launch_source: AutoReviewLaunchSourceSchema.optional(),
+		default_launch_mode: AutoReviewLaunchModeSchema.optional(),
 		confined_launch_issue: AutoReviewConfinedLaunchIssueSchema.optional(),
 		state: AutoReviewStateSchema,
 		provider: z.string().optional(),
@@ -368,8 +378,8 @@ export type AutoReviewStatus = z.infer<typeof AutoReviewStatusSchema>;
 
 export const AutoReviewConfigureParamsSchema = z
 	.strictObject({
-		/** Default `pick`: interactive setup. */
-		action: z.enum(["pick", "status", "off"]).optional(),
+		/** Default `pick`: interactive workspace mode picker. `global`: default mode and shared review model picker. */
+		action: z.enum(["pick", "global", "status", "off", "auto"]).optional(),
 	})
 	.meta({ id: "AutoReviewConfigureParams" });
 export type AutoReviewConfigureParams = z.infer<

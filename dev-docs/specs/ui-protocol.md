@@ -1220,20 +1220,20 @@ for scope, state transitions, token accounting and failure behavior.
 reviewer on a POSIX TUI-local runtime. Embedded host reviewers use their own
 configuration. This method is an operator action.
 
-- `{ action: "pick" }` (also the default) opens the mode picker. Enable in this workspace
-  enables confined launches and keeps the existing reviewer preference. Follow resolves
-  a registered reviewer for the actual chat agent's provider. Custom opens
-  the registry picker for one pinned route. Follow and Custom set the shared reviewer preference
-  and enable confined launches in the current workspace. This requires picker support and an idle runtime. Cancelling keeps the previous settings. Stale
-  selections cannot replace newer settings. Existing enabled test-only v1/v2 settings
-  require explicit re-selection before sending under the new auth contract.
+- `{ action: "pick" }` (also the default; `/auto-approve` or `/auto-approve workspace` in the TUI) opens the workspace picker showing the current workspace approval mode/source, global review model summary, and sandbox mode (with a reminder when `sandbox_mode` is `full-access` that Auto approve applies only to confined sandboxes, and a warning for the canonical home directory `~`):
+  - **Ask** saves an explicit `Ask` override for the current workspace only (disabling confined launches and Auto Review here without changing global settings or other workspaces).
+  - **Auto** saves an explicit `Auto` override for the current workspace (and initializes the global review model to `follow` only if `auto-review.json` does not exist yet; existing global `follow`/`pin`/`off` choices are preserved).
+  - **Use global default (`Ask` / `Auto`)** or **Use parent worktree (`Ask` / `Auto`)** (shown when a workspace override exists) resets the workspace override (`{ mode: "inherit" }`) so the workspace follows its verified parent checkout (which inherits both explicit `Auto` and explicit `Ask`) or the global default; canonical `~` and its ancestors always default to `Ask`. Reset re-verifies the expected post-reset mode at commit time.
+  This requires picker support and an idle runtime. Cancelling keeps the previous settings. Stale selections cannot replace newer settings. Existing enabled test-only v1/v2 settings require explicit re-selection before sending under the new auth contract.
+- `{ action: "global" }` (`/auto-approve global` in the TUI) opens the global settings picker (requires picker support and an idle runtime) with two sub-pickers:
+  - **Default mode…**: sets the global default launch mode (`ask` or `auto`) in `confined-auto-launch/default.json` for workspaces without a workspace override (canonical `~` never inherits global `auto`). Enabling `auto` initializes `auto-review.json` to `follow` only when absent.
+  - **Review model…**: sets the global review model (`follow`, `off`, or a pinned registered provider/model) in `auto-review.json`, shared across all Auto approve workspaces (`off` disables both escalation/extra-write review and rule-suggestion model calls).
+- `{ action: "auto" }` (`/auto-approve auto` in the TUI) directly enables Auto approve for the current workspace while idle (rejected for canonical `~`, which requires interactive confirmation via `{ action: "pick" }`).
 - `{ action: "status" }` returns `AutoReviewStatus` from `@codelia/protocol`.
-  `confined_launch_enabled`, `confined_launch_inherited`, and `confined_launch_issue` report the workspace setting independently of the reviewer `state` and `issue`. The inherited flag identifies a verified worktree using its primary checkout's setting. The TUI labels it `Auto approve (inherited)`. The result also contains the reviewer selection mode, route label, authentication and data
-  disclosures where available. Credential contents are never part of the response.
-- `{ action: "off" }` disables confined launches in the current workspace and invalidates pending decisions. Pending review traffic is cancelled. Status and
-  disabling are allowed during a run.
+  `confined_launch_enabled`, `confined_launch_source` (`"workspace" | "inherited" | "global_default" | "default"`), `default_launch_mode` (`"ask" | "auto"`), `confined_launch_inherited`, and `confined_launch_issue` report the workspace/default setting independently of the global reviewer `state` and `issue`. The inherited flag identifies a verified worktree using its primary checkout's setting. The TUI labels inherited settings `Auto approve is on (inherited)` and global-default settings `Auto approve is on (global default)`. The result also contains the global reviewer selection `mode` (`"follow" | "pin"`), route label, authentication and data disclosures where available. Credential contents are never part of the response.
+- `{ action: "off" }` disables confined launches in the current workspace and invalidates pending decisions (invoked by `/auto-approve ask` or `/auto-approve off` in the TUI). Pending review traffic is cancelled. Status and disabling are allowed during a run.
 
-The workspace choice applies across sessions for the same directory identity. The reviewer preference applies across workspaces. Follow resolves the active provider for each run.
+Workspace overrides (`Ask` / `Auto`) apply across sessions for the same directory identity. Global default mode (`Ask` / `Auto`) applies to non-home workspaces without a workspace override, and the global review model (`Follow chat provider` / `Off` / pinned model) applies across all Auto approve workspaces. Follow resolves the active provider for each run.
 
 
 <a id="workspace-sandbox-rpc"></a>

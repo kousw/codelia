@@ -27,7 +27,7 @@ pub(crate) use ui::{
     ConfirmSlot, ContextPanelState, LocalPanel, ModelListMode, ModelListPanelState,
     ModelListViewMode, ModelPickerState, ModelSetScope, OverlayState, PasteTarget, PickDialogItem,
     PromptDialogState, PromptSlot, ProviderPickerState, QueueSteerPicker, ReasoningPickerState,
-    RuntimeDialogKind, RuntimePickDialog, RuntimePickList, RuntimePickListKind,
+    RuntimeDialogKind, RuntimePickDialog, RuntimePickList, RuntimePickListKind, SandboxPickerState,
     SessionListPanelState, ShellRulePicker, ShellRulePickerState, SkillsListItemState,
     SkillsListPanelState, SkillsScopeFilter, StatusLineMode, ThemeListPanelState, ThemeName,
     UpdatePickerState, VisibleRuntimeDialogRef, WorktreeActionPickerState, WorktreeListPanelState,

@@ -1,6 +1,6 @@
 import { RPC_ERROR_CODE, type RpcErrorCode } from "@codelia/protocol";
-import { isCanonicalHomeWorkspaceSync } from "@codelia/storage";
 import {
+	isHomeOrAncestorWorkspace,
 	reviewChatRouteForStatus,
 	runtimeLocalAutoReview,
 } from "../permissions/local-reviewer";
@@ -21,6 +21,37 @@ const oneChoice = (result: { ids: string[] }): string | undefined =>
 	Array.isArray(result.ids) && result.ids.length === 1
 		? result.ids[0]
 		: undefined;
+
+const sourceTag = (
+	source: "workspace" | "inherited" | "global_default" | "default",
+) => {
+	switch (source) {
+		case "workspace":
+			return "workspace";
+		case "inherited":
+			return "inherited";
+		case "global_default":
+			return "global default";
+		case "default":
+			return "default";
+	}
+};
+
+const reviewModelSummary = (
+	mode: "follow" | "pin" | "off" | "unavailable",
+	pinnedId?: string,
+) => {
+	switch (mode) {
+		case "follow":
+			return "Follow chat provider";
+		case "pin":
+			return pinnedId ? `Custom (${pinnedId})` : "Custom";
+		case "off":
+			return "Off";
+		case "unavailable":
+			return "Unavailable";
+	}
+};
 
 export const supportsLocalAutoReviewConfiguration = (state: RuntimeState) =>
 	state.effectiveEnvironment.sourcePreset === "tui-local" &&
@@ -61,6 +92,36 @@ export const handleAutoReview = async (
 			);
 			return status();
 		}
+		if (action === "auto") {
+			const context = state.approvalContext();
+			const result = await state.withAdmissionLock(async () => {
+				if (state.activeRunId) return "busy" as const;
+				const currentWorkspace =
+					state.runtimeSandboxRoot ?? state.runtimeWorkingDir ?? process.cwd();
+				if (
+					currentWorkspace !== workspace ||
+					state.approvalContext() !== context
+				)
+					return "expired" as const;
+				if (isHomeOrAncestorWorkspace(currentWorkspace)) return "home" as const;
+				local
+					.configuration(currentWorkspace)
+					.enable({ ensureDefaultReviewModel: true });
+				return "ok" as const;
+			});
+			if (result === "busy")
+				return fail(
+					"Wait for the current run to finish before configuring Auto approve.",
+					RPC_ERROR_CODE.RUNTIME_BUSY,
+				);
+			if (result === "expired")
+				return fail("Auto approve setup expired. Retry the command.");
+			if (result === "home")
+				return fail(
+					"Enabling Auto approve for your home directory (or a parent directory containing it) requires interactive confirmation. Run /auto-approve to review the warning.",
+				);
+			return status();
+		}
 		if (state.activeRunId)
 			return fail(
 				"Wait for the current run to finish before configuring Auto approve.",
@@ -72,59 +133,230 @@ export const handleAutoReview = async (
 		const config = local.configuration(workspace);
 		const context = state.approvalContext();
 		const signal = state.approvalSignal(config.signal);
+		const sandboxMode = state.sandboxMode.value;
+		const modelSummary = reviewModelSummary(
+			config.reviewModelMode,
+			config.savedPinnedId,
+		);
+
+		if (action === "global") {
+			const globalPick = await requestUiPick(
+				state,
+				{
+					title: "Auto approve (global settings)",
+					message: [
+						`Default mode: ${config.globalDefaultMode === "auto" ? "Auto" : "Ask"} · Review model: ${modelSummary}`,
+						"Default mode applies to workspaces without a workspace override (home directory ~ always requires explicit workspace opt-in). Review model applies across all Auto approve workspaces.",
+					].join("\n"),
+					items: [
+						{
+							id: "default_mode",
+							label: `Default mode (${config.globalDefaultMode === "auto" ? "Auto" : "Ask"})`,
+							detail:
+								"Default approval mode for workspaces without a workspace override",
+						},
+						{
+							id: "review_model",
+							label: `Review model (${modelSummary})`,
+							detail:
+								"Provider-based or pinned review model for escalations & extra write roots",
+						},
+					],
+				},
+				signal,
+			);
+			if (signal.aborted || !globalPick || globalPick.ids?.length === 0)
+				return status();
+			const section = oneChoice(globalPick);
+			if (section === "default_mode") {
+				const modePick = await requestUiPick(
+					state,
+					{
+						title: "Select global default Auto approve mode",
+						message:
+							"Applied to workspaces without a workspace override. Home directory (~) always defaults to Ask.",
+						items: [
+							{
+								id: "ask",
+								label:
+									config.globalDefaultMode === "ask" ? "Ask (current)" : "Ask",
+								detail: "Require confirmation by default in new workspaces",
+							},
+							{
+								id: "auto",
+								label:
+									config.globalDefaultMode === "auto"
+										? "Auto (current)"
+										: "Auto",
+								detail:
+									"Auto-run confined shell commands by default (except home directory ~)",
+							},
+						],
+					},
+					signal,
+				);
+				if (signal.aborted || !modePick || modePick.ids?.length === 0)
+					return status();
+				const nextDefault = oneChoice(modePick);
+				if (nextDefault !== "ask" && nextDefault !== "auto")
+					return fail("Select ask or auto.");
+				const saved = await state.withAdmissionLock(async () => {
+					if (
+						signal.aborted ||
+						state.activeRunId ||
+						state.approvalContext() !== context
+					)
+						return false;
+					config.setGlobalDefault(nextDefault, {
+						ensureDefaultReviewModel: true,
+					});
+					return true;
+				});
+				if (!saved)
+					return fail("Auto approve setup expired. Reopen the picker.");
+				return status();
+			}
+			if (section === "review_model") {
+				const modelPick = await requestUiPick(
+					state,
+					{
+						title: "Select global Auto approve review model",
+						message:
+							"Shared across all Auto approve workspaces for escalations and extra write roots.",
+						items: [
+							{
+								id: "follow",
+								label:
+									config.reviewModelMode === "follow"
+										? "Follow chat provider (default) (current)"
+										: "Follow chat provider (default)",
+								detail:
+									"Use each chat provider's registered review model when available",
+							},
+							{
+								id: "off",
+								label:
+									config.reviewModelMode === "off"
+										? "Off (no review model) (current)"
+										: "Off (no review model)",
+								detail:
+									"Never call a review model; always ask for escalations & extra write roots",
+							},
+							...localReviewModels.map((entry) => {
+								const entryId = reviewerId(entry);
+								const baseLabel = reviewModelLabel(entry);
+								return {
+									id: entryId,
+									label:
+										config.reviewModelMode === "pin" &&
+										config.savedPinnedId === entryId
+											? `${baseLabel} (current)`
+											: baseLabel,
+								};
+							}),
+						],
+					},
+					signal,
+				);
+				if (signal.aborted || !modelPick || modelPick.ids?.length === 0)
+					return status();
+				const selected = oneChoice(modelPick);
+				let nextSelection:
+					| { mode: "follow" }
+					| { mode: "off" }
+					| { mode: "pin"; reviewer: RegisteredReviewModel };
+				if (selected === "follow") {
+					nextSelection = { mode: "follow" };
+				} else if (selected === "off") {
+					nextSelection = { mode: "off" };
+				} else {
+					const reviewer = localReviewModels.find(
+						(entry) => reviewerId(entry) === selected,
+					);
+					if (!reviewer)
+						return fail(
+							"Select follow, off, or one registered Auto approve model.",
+						);
+					nextSelection = { mode: "pin", reviewer };
+				}
+				const saved = await state.withAdmissionLock(async () => {
+					if (
+						signal.aborted ||
+						state.activeRunId ||
+						state.approvalContext() !== context
+					)
+						return false;
+					config.setReviewModel(nextSelection);
+					return true;
+				});
+				if (!saved)
+					return fail("Auto approve setup expired. Reopen the picker.");
+				return status();
+			}
+			return fail("Select default_mode or review_model.");
+		}
+
+		// Workspace mode picker (`action === "pick"`): Ask / Auto [/ Reset workspace override]
+		if (config.workspaceConfigError) throw config.workspaceConfigError;
+		const isHome = isHomeOrAncestorWorkspace(workspace);
+		const currentLabel = `${config.workspaceMode === "auto" ? "Auto" : "Ask"} (${sourceTag(config.workspaceSource)})`;
+		const messageLines = [
+			`Current: ${currentLabel} · Review model: ${modelSummary} · Sandbox: ${sandboxMode}`,
+			"Use /auto-approve global to change the global default mode or review model.",
+			...(sandboxMode === "full-access"
+				? [
+						"Note: Auto approve applies only to confined sandboxes (readonly / workspace-write). In full-access, both Ask and Auto require explicit confirmation. Use /sandbox to switch sandbox mode.",
+					]
+				: []),
+			...(isHome
+				? [
+						"Warning: This workspace covers your entire home directory, including nested projects and shell config files.",
+					]
+				: []),
+		];
+		const fallbackModeLabel = config.fallbackMode === "auto" ? "Auto" : "Ask";
+		const resetItem =
+			config.fallbackSource === "inherited"
+				? {
+						id: "reset",
+						label: `Use parent worktree (${fallbackModeLabel})`,
+						detail:
+							"Remove this workspace override and inherit the parent checkout",
+					}
+				: {
+						id: "reset",
+						label: `Use global default (${fallbackModeLabel})`,
+						detail: "Remove this workspace override and follow global default",
+					};
+		const items = [
+			{
+				id: "ask",
+				label: config.workspaceMode === "ask" ? "Ask (current)" : "Ask",
+				detail:
+					"Require explicit confirmation for unapproved shell commands in this workspace",
+			},
+			{
+				id: "auto",
+				label: config.workspaceMode === "auto" ? "Auto (current)" : "Auto",
+				detail:
+					"Auto-run confined shell commands in this workspace (uses global review model for escalations)",
+			},
+			...(config.hasWorkspaceOverride ? [resetItem] : []),
+		];
 		const modePick = await requestUiPick(
 			state,
 			{
-				title: "Select an Auto approve mode",
-				message: isCanonicalHomeWorkspaceSync(workspace)
-					? "Enable confined Auto approve for your home directory. This session's workspace covers your entire home directory, including nested projects and shell config files."
-					: "Enable confined Auto approve for this workspace.",
-				items: [
-					{
-						id: "enable",
-						label: "Enable in this workspace",
-						detail: "Keep the existing review model settings",
-					},
-					{
-						id: "follow",
-						label: "Follow chat provider",
-						detail:
-							"Use the provider’s registered model for Auto approve when available",
-					},
-					{
-						id: "pin",
-						label: "Custom model",
-						detail: "Keep one registered provider and model",
-					},
-				],
+				title: "Auto approve (this workspace)",
+				message: messageLines.join("\n"),
+				items,
 			},
 			signal,
 		);
 		if (signal.aborted || !modePick || modePick.ids?.length === 0)
 			return status();
 		const mode = oneChoice(modePick);
-		if (mode !== "enable" && mode !== "follow" && mode !== "pin")
-			return fail("Select enable, follow or custom.");
-		let reviewer: RegisteredReviewModel | undefined;
-		if (mode === "pin") {
-			const pick = await requestUiPick(
-				state,
-				{
-					title: "Select an Auto approve model",
-					message: "Use this model for Auto approve.",
-					items: localReviewModels.map((entry) => ({
-						id: reviewerId(entry),
-						label: reviewModelLabel(entry),
-					})),
-				},
-				signal,
-			);
-			if (signal.aborted || !pick || pick.ids?.length === 0) return status();
-			reviewer = localReviewModels.find(
-				(entry) => reviewerId(entry) === oneChoice(pick),
-			);
-			if (!reviewer) return fail("Select one registered Auto approve model.");
-		}
+		if (mode !== "ask" && mode !== "auto" && mode !== "reset")
+			return fail("Select ask, auto, or reset.");
 		const saved = await state.withAdmissionLock(async () => {
 			if (
 				signal.aborted ||
@@ -132,11 +364,10 @@ export const handleAutoReview = async (
 				state.approvalContext() !== context
 			)
 				return false;
-			if (mode === "enable") config.enable();
-			else
-				config.select(
-					reviewer ? { mode: "pin", reviewer } : { mode: "follow" },
-				);
+			if (mode === "ask") config.disable();
+			else if (mode === "auto")
+				config.enable({ ensureDefaultReviewModel: true });
+			else config.resetToDefault(config.fallbackMode);
 			return true;
 		});
 		if (!saved) return fail("Auto approve setup expired. Reopen the picker.");

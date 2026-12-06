@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) use remote::RemoteConnection;
 
-pub(crate) use pending_rpcs::{PendingRpc, PendingRpcSlot, PendingRpcs};
+pub(crate) use pending_rpcs::{PendingRpc, PendingRpcSlot, PendingRpcs, SandboxCommandRpc};
 
 pub(crate) const PROMPT_DISPATCH_RETRY_BACKOFF: Duration = Duration::from_millis(200);
 pub(crate) const PROMPT_DISPATCH_MAX_ATTEMPTS: u32 = 5;
@@ -216,6 +216,7 @@ pub struct RuntimeInfoState {
     pub supports_session_list_repository: bool,
     pub supports_worktree_management: bool,
     pub supports_sandbox_mode_management: bool,
+    pub sandbox_mode: Option<String>,
     pub active_run_id: Option<String>,
     pub session_id: Option<String>,
     pub current_provider: Option<String>,

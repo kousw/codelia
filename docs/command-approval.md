@@ -50,7 +50,17 @@ The management API lists stored launch rules with `permissions.list`. Use `permi
 
 ## Auto approve
 
-Auto approve starts off in each workspace. In `/auto-approve`, choose **Enable in this workspace** to turn it on without picking a reviewer. **Follow chat provider** and **Custom model** also enable it here and update the reviewer preference. `/auto-approve status` shows the workspace setting and reviewer availability. `/auto-approve off` returns this workspace to explicit confirmation. An old global reviewer preference does not enable another workspace.
+Auto approve defaults to `Ask` globally and can be overridden per workspace.
+
+- **This workspace** (`/auto-approve` or `/auto-approve workspace`):
+  - **Ask**: Require explicit confirmation for unapproved shell commands in this workspace only (without changing global settings or other workspaces).
+  - **Auto**: Enable confined Auto approve in this workspace (uses the global review model for escalations and `additional_write_roots`, preserving your saved global review model choice).
+  - **Use global default**: Shown when this workspace has an override; removes it to follow the global default again.
+- **Global settings** (`/auto-approve global`):
+  - **Default mode…**: Set the default approval mode (`Ask` or `Auto`) for workspaces without a workspace override. Your home directory (`~`) never inherits global `Auto` and always requires explicit interactive opt-in.
+  - **Review model…**: Shared across all Auto approve workspaces — choose **Follow chat provider (default)**, **Off (no review model)** (always ask for escalations and extra write roots, with zero review or rule-suggestion model calls), or pin one registered review model.
+
+`/auto-approve status` shows the workspace setting, source, and reviewer availability. `/auto-approve auto` enables Auto approve for this workspace directly (non-home workspaces), and `/auto-approve ask` (or `/auto-approve off`) returns this workspace to explicit confirmation. Use `/sandbox [status|readonly|workspace-write|full-access]` in the TUI to inspect or change the workspace sandbox mode; Auto approve applies only to confined sandboxes (`readonly` / `workspace-write`), while in `full-access` unapproved shell commands always ask for confirmation with no reviewer calls.
 
 With Auto approve on, the local parent shell can run an unregistered command once in the existing `readonly` or `workspace-write` sandbox without a prompt or model call. The runtime applies deny rules, checks the host ceiling, and stops before launch if a relevant deny cannot be evaluated or isolation cannot be enforced. OS network restrictions still apply. Shell requests with `additional_write_roots` (outside the workspace or targeting a home dot-directory, excluding Codelia’s config and credentials and directories that overlap the running installation or MXC launcher) are reviewed by the configured Auto approve model when active and fall back to human confirmation otherwise. Interactive stdin and `full-access` retain explicit confirmation.
 

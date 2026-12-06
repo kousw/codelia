@@ -1118,7 +1118,7 @@ export const createShellAuthorizer = ({
 			const reviewCategory = (
 				autoReview
 					? reviewCoverageDiagnostic === undefined
-					: !usesConfinedAutoReview && reviewable
+					: autoReviewEnabled === undefined && reviewable
 			)
 				? narrowTest
 					? "local_test"

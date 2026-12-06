@@ -71,8 +71,9 @@ test.skipIf(typeof process.geteuid !== "function")(
 		let launches = 0;
 		let index = 0;
 		let tools: Array<"read" | "test"> = [];
-		let mode = "follow";
+		let mode: "ask" | "auto" | "reset" = "auto";
 		let pinId = "anthropic/claude-haiku-5-5";
+		let reviewModelId = "follow";
 		let refreshRequests = 0;
 		let expectedCodexToken = "fixture-codex-token";
 		let hold = false;
@@ -452,11 +453,22 @@ test.skipIf(typeof process.geteuid !== "function")(
 					let result: unknown;
 					if (message.method === "ui.pick.request") {
 						const pick = message.params as UiPickRequestParams;
-						if (pick.title === "Select an Auto approve mode") {
-							expect(pick.items[0]?.id).toBe("enable");
+						if (pick.title === "Auto approve (this workspace)") {
+							expect(pick.items.map(({ id }) => id).slice(0, 2)).toEqual([
+								"ask",
+								"auto",
+							]);
 							result = { ids: [mode] };
-						} else if (pick.title === "Select an Auto approve model") {
-							result = { ids: [pinId] };
+						} else if (pick.title === "Auto approve (global settings)") {
+							expect(pick.items.map(({ id }) => id)).toEqual([
+								"default_mode",
+								"review_model",
+							]);
+							result = { ids: ["review_model"] };
+						} else if (
+							pick.title === "Select global Auto approve review model"
+						) {
+							result = { ids: [reviewModelId] };
 						} else {
 							approvals.push({
 								labels: pick.items.map(({ label }) => label),
@@ -501,6 +513,10 @@ test.skipIf(typeof process.geteuid !== "function")(
 
 			const reviewConfig = () =>
 				call("auto_review.configure", { action: "pick" });
+			const setReviewModel = (id: string) => {
+				reviewModelId = id;
+				return call("auto_review.configure", { action: "global" });
+			};
 			const status = async () =>
 				(await call("auto_review.configure", { action: "status" })).result;
 			const setModel = async (provider: string, name: string) => {
@@ -524,13 +540,28 @@ test.skipIf(typeof process.geteuid !== "function")(
 				expect(index).toBe(proposal.length + 1);
 			};
 
-			mode = "enable";
+			expect((await setReviewModel("off")).result).toMatchObject({
+				confined_launch_enabled: false,
+				state: "off",
+			});
+			mode = "auto";
 			expect((await reviewConfig()).result).toMatchObject({
 				confined_launch_enabled: true,
 				state: "off",
 			});
-			mode = "follow";
+			mode = "ask";
 			expect((await reviewConfig()).result).toMatchObject({
+				confined_launch_enabled: false,
+				state: "off",
+			});
+			expect((await setReviewModel("follow")).result).toMatchObject({
+				mode: "follow",
+				provider: "openai",
+				state: "active",
+			});
+			mode = "auto";
+			expect((await reviewConfig()).result).toMatchObject({
+				confined_launch_enabled: true,
 				mode: "follow",
 				provider: "openai",
 				state: "active",
@@ -668,8 +699,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 			});
 			expect(reviews).toHaveLength(beforeResume);
 
-			mode = "pin";
-			expect((await reviewConfig()).result).toMatchObject({
+			expect((await setReviewModel(pinId)).result).toMatchObject({
 				mode: "pin",
 				provider: "anthropic",
 			});
@@ -708,8 +738,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 			await auth.update((file) => {
 				file.providers.openai = oauth;
 			});
-			mode = "follow";
-			await reviewConfig();
+			await setReviewModel("follow");
 			await setModel("openai", "gpt-6.1-terra");
 			await run(["read", "test", "test"]);
 			expect(reviews.slice(beforeOAuth)).toEqual([
@@ -730,9 +759,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 				};
 			});
 			await setModel("google", "gemini-4-carbon");
-			mode = "pin";
-			pinId = "openai/gpt-6-luna";
-			await reviewConfig();
+			await setReviewModel("openai/gpt-6-luna");
 			await run(["read"]);
 			expect(refreshRequests).toBe(0);
 			await run(["test", "test"]);
@@ -746,8 +773,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 					api_key: "fixture-openai-chat-key",
 				};
 			});
-			mode = "follow";
-			await reviewConfig();
+			await setReviewModel("follow");
 			await setModel("openai", "gpt-6-astra");
 			await run(["test", "test"]);
 			const beforeProxy = reviews.length;
@@ -774,7 +800,6 @@ test.skipIf(typeof process.geteuid !== "function")(
 					api_key: "fixture-anthropic-chat-key",
 				};
 			});
-			mode = "pin";
 			for (const [baseEnv, pinned] of [
 				["ZAI_BASE_URL", "zai/glm-5.3"],
 				["MOONSHOT_BASE_URL", "moonshot/kimi-k3.1-pro"],
@@ -783,8 +808,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 				["GOOGLE_GEMINI_BASE_URL", "google/gemini-4-hydrogen"],
 			]) {
 				set(baseEnv, "https://different-api.invalid");
-				pinId = pinned;
-				expect((await reviewConfig()).result).toMatchObject({
+				expect((await setReviewModel(pinned)).result).toMatchObject({
 					issue: "review_auth_incompatible",
 				});
 				set(baseEnv, undefined);
@@ -797,8 +821,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 				);
 			});
 			set("XAI_BASE_URL", undefined);
-			pinId = "xai/grok-4.7";
-			expect((await reviewConfig()).result).toMatchObject({
+			expect((await setReviewModel("xai/grok-4.7")).result).toMatchObject({
 				issue: "review_auth_incompatible",
 			});
 		} finally {

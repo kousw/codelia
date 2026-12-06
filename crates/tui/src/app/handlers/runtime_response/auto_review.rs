@@ -27,9 +27,16 @@ pub(super) fn handle(app: &mut AppState, response: RpcResponse) {
         && result.confined_launch_enabled != Some(false);
     let (kind, message) = status(app, &result);
     let state = Some(result.state.as_str());
+    let reviewer_mode = result.mode.as_ref().map(|mode| mode.as_str());
+    let confined_source = result
+        .confined_launch_source
+        .as_ref()
+        .map(|source| source.as_str());
     if push_confined_status(
         app,
         state,
+        reviewer_mode,
+        confined_source,
         result.confined_launch_enabled,
         result
             .confined_launch_issue
@@ -37,6 +44,12 @@ pub(super) fn handle(app: &mut AppState, response: RpcResponse) {
             .map(|issue| issue.as_str()),
         result.issue.as_ref().map(|issue| issue.as_str()),
     ) {
+        if result.confined_launch_enabled == Some(true)
+            || (result.confined_launch_enabled != Some(false)
+                && app.auto_review_confined_launch_inherited)
+        {
+            push_full_access_note_if_needed(app);
+        }
         return;
     }
     let label = result.label.as_deref();
@@ -53,22 +66,42 @@ pub(super) fn handle(app: &mut AppState, response: RpcResponse) {
             .join(" · ");
         if !selection.is_empty() {
             app.push_line(kind, format!("{message} {selection}"));
+            push_full_access_note_if_needed(app);
             return;
         }
     }
     app.push_line(kind, message);
+    if state == Some("active") {
+        push_full_access_note_if_needed(app);
+    }
+}
+
+pub(super) fn push_full_access_note_if_needed(app: &mut AppState) {
+    if app.runtime_info.sandbox_mode.as_deref() == Some("full-access") {
+        app.push_line(
+            LogKind::Status,
+            "Note: Sandbox mode is full-access, so unapproved shell commands ask for confirmation (Auto approve applies to confined sandboxes only).",
+        );
+    }
 }
 
 pub(super) fn push_confined_status(
     app: &mut AppState,
     reviewer_state: Option<&str>,
+    reviewer_mode: Option<&str>,
+    confined_source: Option<&str>,
     confined_enabled: Option<bool>,
     confined_issue: Option<&str>,
     reviewer_issue: Option<&str>,
 ) -> bool {
     match confined_enabled {
         Some(false) => {
-            app.push_line(LogKind::Status, "Auto approve is off for this workspace.");
+            let off_message = match confined_source {
+                Some("inherited") => "Auto approve is off (inherited).",
+                Some("global_default") => "Auto approve is off (global default).",
+                _ => "Auto approve is off for this workspace.",
+            };
+            app.push_line(LogKind::Status, off_message);
             if confined_issue.is_some() {
                 app.push_line(
                     LogKind::Error,
@@ -85,14 +118,27 @@ pub(super) fn push_confined_status(
         _ if reviewer_state != Some("active")
             && (confined_enabled == Some(true) || app.auto_review_confined_launch_inherited) =>
         {
-            app.push_line(
-                LogKind::Status,
-                if app.auto_review_confined_launch_inherited {
-                    "Auto approve is on (inherited) for confined parent shell launches."
+            let review_explicitly_off = reviewer_state == Some("off") && reviewer_mode.is_some();
+            let text = if app.auto_review_confined_launch_inherited
+                || confined_source == Some("inherited")
+            {
+                if review_explicitly_off {
+                    "Auto approve is on (inherited) for confined parent shell launches (review model: off)."
                 } else {
-                    "Auto approve is on for confined parent shell launches."
-                },
-            );
+                    "Auto approve is on (inherited) for confined parent shell launches."
+                }
+            } else if confined_source == Some("global_default") {
+                if review_explicitly_off {
+                    "Auto approve is on (global default) for confined parent shell launches (review model: off)."
+                } else {
+                    "Auto approve is on (global default) for confined parent shell launches."
+                }
+            } else if review_explicitly_off {
+                "Auto approve is on for confined parent shell launches (review model: off)."
+            } else {
+                "Auto approve is on for confined parent shell launches."
+            };
+            app.push_line(LogKind::Status, text);
             if reviewer_state == Some("unavailable") {
                 app.push_line(
                     LogKind::Status,
@@ -117,7 +163,7 @@ pub(super) fn unavailable_message(issue: Option<&str>) -> &'static str {
             "The Auto approve review model is unavailable. Choose a registered provider and model."
         }
         Some("review_reconfigure_required") => {
-            "Run /auto-approve to update your saved Auto approve settings."
+            "Run /auto-approve global to update your saved Auto approve review model settings."
         }
         Some("review_auth_unavailable") => {
             "The Auto approve review model needs authentication for the selected provider."
@@ -133,8 +179,14 @@ pub(super) fn unavailable_message(issue: Option<&str>) -> &'static str {
 }
 
 pub(super) fn active_message(app: &AppState) -> &'static str {
-    if app.auto_review_confined_launch_inherited {
+    active_message_for_source(app, None)
+}
+
+fn active_message_for_source(app: &AppState, confined_source: Option<&str>) -> &'static str {
+    if app.auto_review_confined_launch_inherited || confined_source == Some("inherited") {
         "Auto approve is on (inherited)."
+    } else if confined_source == Some("global_default") {
+        "Auto approve is on (global default)."
     } else {
         "Auto approve is on."
     }
@@ -143,7 +195,16 @@ pub(super) fn active_message(app: &AppState) -> &'static str {
 fn status(app: &AppState, result: &AutoReviewStatus) -> (LogKind, &'static str) {
     match Some(result.state.as_str()) {
         Some("off") => (LogKind::Status, "Auto approve is off."),
-        Some("active") => (LogKind::Status, active_message(app)),
+        Some("active") => (
+            LogKind::Status,
+            active_message_for_source(
+                app,
+                result
+                    .confined_launch_source
+                    .as_ref()
+                    .map(|source| source.as_str()),
+            ),
+        ),
         Some("unavailable") => {
             let issue = result.issue.as_ref().map(|issue| issue.as_str());
             let kind = if issue == Some("review_chat_provider_unresolved") {
@@ -294,5 +355,122 @@ mod tests {
         assert!(app.log[1]
             .plain_text()
             .contains("review model settings could not be verified"));
+    }
+
+    #[test]
+    fn active_auto_approve_adds_full_access_note_when_sandbox_is_full_access() {
+        let mut app = AppState::default();
+        app.runtime_info.sandbox_mode = Some("full-access".into());
+        handle(
+            &mut app,
+            RpcResponse {
+                id: "review".into(),
+                result: Some(serde_json::json!({
+                    "state": "off",
+                    "confined_launch_enabled": true
+                })),
+                error: None,
+            },
+        );
+        assert_eq!(app.log.len(), 2);
+        assert!(app.log[0].plain_text().contains("Auto approve is on"));
+        assert!(app.log[1].plain_text().contains("full-access"));
+    }
+
+    #[test]
+    fn global_default_source_is_indicated_in_status_output() {
+        let mut app = AppState::default();
+        handle(
+            &mut app,
+            RpcResponse {
+                id: "review".into(),
+                result: Some(serde_json::json!({
+                    "state": "off",
+                    "confined_launch_enabled": true,
+                    "confined_launch_source": "global_default",
+                    "default_launch_mode": "auto"
+                })),
+                error: None,
+            },
+        );
+        assert_eq!(
+            app.log.last().unwrap().plain_text(),
+            "Auto approve is on (global default) for confined parent shell launches."
+        );
+
+        handle(
+            &mut app,
+            RpcResponse {
+                id: "review".into(),
+                result: Some(serde_json::json!({
+                    "state": "active",
+                    "mode": "follow",
+                    "label": "OpenAI / gpt-6-luna",
+                    "confined_launch_enabled": true,
+                    "confined_launch_source": "global_default",
+                    "default_launch_mode": "auto"
+                })),
+                error: None,
+            },
+        );
+        assert_eq!(
+            app.log.last().unwrap().plain_text(),
+            "Auto approve is on (global default). Follow chat provider · OpenAI / gpt-6-luna"
+        );
+
+        handle(
+            &mut app,
+            RpcResponse {
+                id: "review".into(),
+                result: Some(serde_json::json!({
+                    "state": "off",
+                    "mode": "follow",
+                    "confined_launch_enabled": true,
+                    "confined_launch_source": "workspace"
+                })),
+                error: None,
+            },
+        );
+        assert_eq!(
+            app.log.last().unwrap().plain_text(),
+            "Auto approve is on for confined parent shell launches (review model: off)."
+        );
+
+        handle(
+            &mut app,
+            RpcResponse {
+                id: "review".into(),
+                result: Some(serde_json::json!({
+                    "state": "off",
+                    "confined_launch_enabled": false,
+                    "confined_launch_source": "inherited"
+                })),
+                error: None,
+            },
+        );
+        assert_eq!(
+            app.log.last().unwrap().plain_text(),
+            "Auto approve is off (inherited)."
+        );
+
+        handle(
+            &mut app,
+            RpcResponse {
+                id: "review".into(),
+                result: Some(serde_json::json!({
+                    "state": "off",
+                    "confined_launch_enabled": false,
+                    "confined_launch_source": "global_default"
+                })),
+                error: None,
+            },
+        );
+        assert_eq!(
+            app.log.last().unwrap().plain_text(),
+            "Auto approve is off (global default)."
+        );
+
+        assert!(unavailable_message(Some("review_reconfigure_required"))
+            .contains("/auto-approve global"));
     }
 }

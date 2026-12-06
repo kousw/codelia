@@ -1,6 +1,7 @@
 use super::formatters::push_rpc_error;
 use super::panel_builders::format_context_file_row;
 use crate::app::runtime::RpcResponse;
+use crate::app::state::LogKind;
 use crate::app::{AppState, ContextPanelState, LocalPanel};
 use crate::protocol::{decode_result, methods, ContextInspectFile, ContextInspectResult};
 
@@ -106,6 +107,19 @@ fn apply_context_inspect_result(app: &mut AppState, result: &ContextInspectResul
         }
     } else {
         rows.push("unavailable".to_string());
+    }
+    if app.overlays.runtime_dialogs.is_any_open()
+        || app
+            .overlays
+            .local_panel
+            .as_ref()
+            .is_some_and(LocalPanel::blocks_client_tool_panel)
+    {
+        app.push_line(
+            LogKind::Status,
+            "Finish the current dialog, then run /context again.",
+        );
+        return;
     }
     app.overlays.local_panel = Some(LocalPanel::Context(ContextPanelState {
         title: "Context".to_string(),

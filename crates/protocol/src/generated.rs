@@ -1291,16 +1291,20 @@ impl_object_serde!(AutoReviewConfigureParams);
 #[serde(from = "String", into = "String")]
 pub enum AutoReviewConfigureParamsAction {
     Pick,
+    Global,
     Status,
     Off,
+    Auto,
     Unknown(String),
 }
 impl AutoReviewConfigureParamsAction {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Pick => "pick",
+            Self::Global => "global",
             Self::Status => "status",
             Self::Off => "off",
+            Self::Auto => "auto",
             Self::Unknown(value) => value,
         }
     }
@@ -1309,8 +1313,10 @@ impl From<String> for AutoReviewConfigureParamsAction {
     fn from(value: String) -> Self {
         match value.as_str() {
             "pick" => Self::Pick,
+            "global" => Self::Global,
             "status" => Self::Status,
             "off" => Self::Off,
+            "auto" => Self::Auto,
             _ => Self::Unknown(value),
         }
     }
@@ -1409,6 +1415,82 @@ impl From<AutoReviewIssue> for String {
 /// Open string enum: values added by newer peers decode as `Unknown`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
+pub enum AutoReviewLaunchMode {
+    Ask,
+    Auto,
+    Unknown(String),
+}
+impl AutoReviewLaunchMode {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for AutoReviewLaunchMode {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "ask" => Self::Ask,
+            "auto" => Self::Auto,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<AutoReviewLaunchMode> for String {
+    fn from(value: AutoReviewLaunchMode) -> Self {
+        match value {
+            AutoReviewLaunchMode::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum AutoReviewLaunchSource {
+    Workspace,
+    Inherited,
+    GlobalDefault,
+    Default,
+    Unknown(String),
+}
+impl AutoReviewLaunchSource {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Inherited => "inherited",
+            Self::GlobalDefault => "global_default",
+            Self::Default => "default",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for AutoReviewLaunchSource {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "workspace" => Self::Workspace,
+            "inherited" => Self::Inherited,
+            "global_default" => Self::GlobalDefault,
+            "default" => Self::Default,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<AutoReviewLaunchSource> for String {
+    fn from(value: AutoReviewLaunchSource) -> Self {
+        match value {
+            AutoReviewLaunchSource::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum AutoReviewState {
     Off,
     Active,
@@ -1453,6 +1535,10 @@ pub struct AutoReviewStatus {
     pub confined_launch_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub confined_launch_inherited: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub confined_launch_source: Option<AutoReviewLaunchSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub default_launch_mode: Option<AutoReviewLaunchMode>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub confined_launch_issue: Option<AutoReviewConfinedLaunchIssue>,
     pub state: AutoReviewState,

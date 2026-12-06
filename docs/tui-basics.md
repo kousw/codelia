@@ -58,7 +58,8 @@ Common commands:
 - `/goal [objective]` — set a session goal or inspect its state
 - `/worktree` — list, open, inspect, create, remove, or prune Git worktrees
 - `/model [provider/]name` — switch model or open the picker
-- `/auto-approve [status|off]` — follow the chat provider, pin a reviewer, inspect the current route or turn review off
+- `/auto-approve [workspace|global|status|ask|auto|off]` — set Ask / Auto for this workspace, configure global default mode and review model, or check status
+- `/sandbox [status|readonly|workspace-write|full-access]` — inspect or switch the workspace sandbox mode (`readonly` / `workspace-write` / `full-access`)
 - `/fast [on|off|toggle|ultrafast]` — select model speed. Ultrafast uses the
   current OpenAI sign-in or API key. With ChatGPT sign-in, GPT-6.2 Sol
   Ultrafast is available on Pro $200 and $500, and GPT-6.2 Astra Ultrafast

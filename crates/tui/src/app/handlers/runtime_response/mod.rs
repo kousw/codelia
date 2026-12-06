@@ -189,9 +189,10 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
     {
         let mode = sandbox.value.as_str();
         if matches!(mode, "readonly" | "workspace-write" | "full-access") {
+            app.runtime_info.sandbox_mode = Some(mode.to_owned());
             let message = match sandbox.legacy.as_ref().map(|legacy| legacy.as_str()) {
                 Some("full-access") => {
-                    format!("Sandbox mode is {mode}. To disable OS isolation while keeping command approval, restart with --sandbox-mode full-access.")
+                    format!("Sandbox mode is {mode}. To disable OS isolation while keeping command approval, use /sandbox full-access or restart with --sandbox-mode full-access.")
                 }
                 Some(legacy @ ("minimal" | "trusted")) => {
                     format!("Sandbox mode is {mode} (from legacy {legacy}).")
@@ -202,7 +203,7 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
             if mode == "full-access" {
                 app.push_line(
                     LogKind::Status,
-                    "Shell commands run with your user permissions after approval. Restart with --sandbox-mode workspace-write to require OS isolation.",
+                    "Shell commands run with your user permissions after approval. Use /sandbox workspace-write (or restart with --sandbox-mode workspace-write) to require OS isolation.",
                 );
             }
         }
@@ -261,6 +262,8 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
     if !auto_review::push_confined_status(
         app,
         reviewer_state,
+        None,
+        None,
         confined_enabled,
         confined_issue,
         reviewer_issue,
@@ -452,7 +455,7 @@ mod scoped_logout_tests {
             ),
             (
                 "review_reconfigure_required",
-                "Run /auto-approve to update your saved Auto approve settings.",
+                "Run /auto-approve global to update your saved Auto approve review model settings.",
             ),
         ] {
             let mut app = AppState::default();
@@ -535,6 +538,10 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
             PendingRpc::TaskCancel => tasks::handle_task_cancel_response(app, response),
             PendingRpc::ThemeSet => run_control::handle_theme_set_response(app, response),
             PendingRpc::SandboxGet => sandbox::apply_sandbox_response(app, response),
+            PendingRpc::SandboxCommand(action) => {
+                sandbox::handle_sandbox_command_response(app, action, response)
+            }
+            PendingRpc::SandboxSet => sandbox::handle_sandbox_set_response(app, response),
             PendingRpc::AutoReview => auto_review::handle(app, response),
             PendingRpc::ShellRules(operation) => {
                 handlers::shell_rules::response(app, operation, response)

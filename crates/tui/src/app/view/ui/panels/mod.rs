@@ -13,7 +13,7 @@ use crate::app::{
 
 use dialogs::{
     build_confirm_panel_view, build_prompt_panel_view, build_runtime_pick_list_view,
-    build_shell_rule_picker_view, build_update_picker_view,
+    build_sandbox_picker_view, build_shell_rule_picker_view, build_update_picker_view,
 };
 use lists::{
     build_context_panel_view, build_session_list_panel_view, build_skills_list_panel_view,
@@ -113,6 +113,7 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
 
         Some(LocalPanel::UpdatePicker(picker)) => Some(build_update_picker_view(picker)),
         Some(LocalPanel::ShellRulePicker(picker)) => Some(build_shell_rule_picker_view(picker)),
+        Some(LocalPanel::SandboxPicker(picker)) => Some(build_sandbox_picker_view(picker)),
         None => build_queue_panel_view(app)
             .or_else(|| build_command_panel_view(app))
             .or_else(|| build_skill_suggestion_panel_view(app))

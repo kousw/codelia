@@ -42,11 +42,15 @@ export async function selectShellAllowance({
 	checkCurrent: () => void;
 	signal?: AbortSignal;
 }): Promise<{ choice: ApprovalChoice; proposal?: ProposedShellAllowance }> {
+	const denyChoices: ApprovalChoice[] =
+		request.origin === "operator"
+			? ["deny_continue"]
+			: ["deny_continue", "deny_stop"];
 	const choice = await ask(
 		request.id,
 		propose
-			? ["allow_once", "setup_allowance", "deny_continue"]
-			: ["allow_once", "deny_continue"],
+			? ["allow_once", "setup_allowance", ...denyChoices]
+			: ["allow_once", ...denyChoices],
 		{ shellStage: "initial" },
 	);
 	if (choice !== "setup_allowance" || !propose) return { choice };
@@ -65,8 +69,8 @@ export async function selectShellAllowance({
 	const finalChoice = await ask(
 		randomUUID(),
 		proposal
-			? ["allow_once", "save_session", "save_project", "deny_continue"]
-			: ["allow_once", "deny_continue"],
+			? ["allow_once", "save_session", "save_project", ...denyChoices]
+			: ["allow_once", ...denyChoices],
 		{
 			shellStage: proposal ? "rule" : "unavailable",
 			saveDescription: proposal?.description,

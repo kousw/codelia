@@ -14,9 +14,12 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { AutoReviewStatus } from "@codelia/protocol";
 import {
+	isCanonicalHomeWorkspaceSync,
+	isWithinPath,
 	resolveStoragePaths,
 	verifyOwnedAncestorsSync,
 	verifyUserStorageLocationSync,
@@ -73,9 +76,11 @@ import {
 	confinedAutoLaunchDirectoryName,
 	confinedWorkspaceConfigName,
 } from "./workspace-config-paths";
+
 export { confinedWorkspaceConfigName } from "./workspace-config-paths";
 
 export const localReviewConfigName = "auto-review.json";
+export const defaultLaunchConfigName = "default.json";
 
 const privateFileLimit = 4096;
 const baseConfig = {
@@ -134,6 +139,9 @@ type ConfigurationIssue = NonNullable<AutoReviewStatus["issue"]>;
 type ReviewSelection =
 	| { mode: "follow" }
 	| { mode: "pin"; reviewer: RegisteredReviewModel };
+type ReviewModelSelection = ReviewSelection | { mode: "off" };
+type LaunchMode = "ask" | "auto";
+type LaunchSource = "workspace" | "inherited" | "global_default" | "default";
 
 const followProvider = (route: ChatRoute) =>
 	route?.kind === "builtin" ? route.provider : undefined;
@@ -367,13 +375,32 @@ type ConfigSnapshot = {
 	version?: string;
 };
 
-const confinedConfigSchema = z.strictObject({
-	enabled: z.boolean(),
-	workspace_identity: z.string(),
+const confinedConfigSchema = z.union([
+	z.strictObject({
+		enabled: z.boolean(),
+		workspace_identity: z.string(),
+	}),
+	z.strictObject({
+		mode: z.literal("inherit"),
+		workspace_identity: z.string(),
+	}),
+]);
+const defaultLaunchConfigSchema = z.strictObject({
+	mode: z.enum(["ask", "auto"]),
 });
 const confinedWorkspaceIdentity = (workspace: string) => {
 	const { dev, ino } = lstatSync(workspace, { bigint: true });
 	return `${dev}:${ino}`;
+};
+export const isHomeOrAncestorWorkspace = (workspace: string): boolean => {
+	if (isCanonicalHomeWorkspaceSync(workspace)) return true;
+	try {
+		const canonicalRoot = realpathSync(workspace);
+		const canonicalHome = realpathSync(path.resolve(homedir()));
+		return isWithinPath(canonicalRoot, canonicalHome);
+	} catch {
+		return false;
+	}
 };
 
 const requirePrivateConfigDirectory = (
@@ -458,22 +485,46 @@ const readConfinedSelection = (workspace: string) => {
 	};
 };
 
+const readDefaultLaunchSelection = (workspace: string) => {
+	const { directory, version, value } = readOwnedConfig(
+		workspace,
+		defaultLaunchConfigName,
+		confinedAutoLaunchDirectoryName,
+	);
+	return {
+		directory,
+		version,
+		config: version ? defaultLaunchConfigSchema.parse(value) : undefined,
+	};
+};
+
+const checkOwnedConfigCurrent = (
+	workspace: string,
+	expected: Pick<ConfigSnapshot, "directory" | "version">,
+	name = localReviewConfigName,
+	subdirectory?: string,
+) => {
+	const current = readOwnedConfig(workspace, name, subdirectory);
+	if (
+		current.directory !== expected.directory ||
+		current.version !== expected.version
+	)
+		throw new Error("review_config_changed");
+	return current;
+};
+
 const writeConfig = (
 	workspace: string,
 	expected: Pick<ConfigSnapshot, "directory" | "version">,
-	config: Config | z.infer<typeof confinedConfigSchema>,
+	config:
+		| Config
+		| z.infer<typeof confinedConfigSchema>
+		| z.infer<typeof defaultLaunchConfigSchema>,
 	name = localReviewConfigName,
 	subdirectory?: string,
-): void => {
-	const checkCurrent = () => {
-		const current = readOwnedConfig(workspace, name, subdirectory);
-		if (
-			current.directory !== expected.directory ||
-			current.version !== expected.version
-		)
-			throw new Error("review_config_changed");
-		return current;
-	};
+): string => {
+	const checkCurrent = () =>
+		checkOwnedConfigCurrent(workspace, expected, name, subdirectory);
 	const beforeCreate = checkCurrent();
 	if (beforeCreate.insideWorkspace)
 		requirePrivateConfigDirectory(beforeCreate.existingAncestor, true);
@@ -500,7 +551,9 @@ const writeConfig = (
 			expected.directory,
 			beforeCreate.insideWorkspace,
 		);
-		renameSync(file, path.join(expected.directory, name));
+		const destination = path.join(expected.directory, name);
+		renameSync(file, destination);
+		return stamp(lstatSync(destination, { bigint: true }));
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}
@@ -572,6 +625,7 @@ export class LocalAutoReview {
 	private lastObserved?: { revision: string; provider: string };
 	private readonly configuredWorkspaces = new Set<string>();
 	private readonly enabledLaunchWorkspaces = new Set<string>();
+	private readonly enabledGlobalDefaultWorkspaces = new Set<string>();
 	private readonly preparedReview = new WeakMap<
 		ApprovalRequest,
 		{
@@ -666,9 +720,93 @@ export class LocalAutoReview {
 		return this.confinedLaunchStatus(workspace).blocksLaunch;
 	}
 
+	private fallbackLaunchStatus(
+		workspace: string,
+		root: string,
+		defaultMode: LaunchMode,
+		defaultVersion: string | undefined,
+		defaultError: boolean,
+		trackObservation: boolean,
+	): {
+		revision?: string;
+		inherited?: true;
+		source: Exclude<LaunchSource, "workspace">;
+		defaultMode: LaunchMode;
+		blocksLaunch: boolean;
+		hasIssue: boolean;
+	} {
+		// Home directory and its ancestors (e.g. /, /Users) always require explicit workspace opt-in.
+		if (isHomeOrAncestorWorkspace(root)) {
+			if (trackObservation) this.enabledGlobalDefaultWorkspaces.delete(root);
+			return {
+				source: "default",
+				defaultMode: "ask",
+				blocksLaunch: false,
+				hasIssue: false,
+			};
+		}
+		const { verifiedParentRoot: parent, revision } =
+			inspectWorktreeLinkage(workspace);
+		if (parent) {
+			const selection = readConfinedSelection(parent);
+			if (
+				selection.config &&
+				"enabled" in selection.config &&
+				selection.config.workspace_identity ===
+					confinedWorkspaceIdentity(parent)
+			) {
+				if (trackObservation) this.enabledGlobalDefaultWorkspaces.delete(root);
+				return selection.config.enabled
+					? {
+							revision: JSON.stringify([revision, selection.version]),
+							inherited: true,
+							source: "inherited",
+							defaultMode,
+							blocksLaunch: false,
+							hasIssue: false,
+						}
+					: {
+							inherited: true,
+							source: "inherited",
+							defaultMode,
+							blocksLaunch: false,
+							hasIssue: false,
+						};
+			}
+		}
+		if (defaultError) {
+			const observedGlobal = this.enabledGlobalDefaultWorkspaces.has(root);
+			return {
+				source: "default",
+				defaultMode: "ask",
+				blocksLaunch: observedGlobal,
+				hasIssue: true,
+			};
+		}
+		if (defaultMode === "auto" && defaultVersion) {
+			if (trackObservation) this.enabledGlobalDefaultWorkspaces.add(root);
+			return {
+				revision: JSON.stringify(["global_default", defaultVersion]),
+				source: "global_default",
+				defaultMode: "auto",
+				blocksLaunch: false,
+				hasIssue: false,
+			};
+		}
+		if (trackObservation) this.enabledGlobalDefaultWorkspaces.delete(root);
+		return {
+			source: defaultVersion ? "global_default" : "default",
+			defaultMode: "ask",
+			blocksLaunch: false,
+			hasIssue: false,
+		};
+	}
+
 	private confinedLaunchStatus(workspace: string): {
 		revision?: string;
 		inherited?: true;
+		source: LaunchSource;
+		defaultMode: LaunchMode;
 		blocksLaunch: boolean;
 		hasIssue: boolean;
 	} {
@@ -676,50 +814,81 @@ export class LocalAutoReview {
 		try {
 			root = realpathSync(workspace);
 			const { config, version } = readConfinedSelection(root);
-			if (
-				config?.enabled &&
-				config.workspace_identity === confinedWorkspaceIdentity(root)
-			) {
-				this.enabledLaunchWorkspaces.add(root);
+			let defaultMode: LaunchMode = "ask";
+			let defaultVersion: string | undefined;
+			let defaultError = false;
+			try {
+				const globalDefault = readDefaultLaunchSelection(root);
+				defaultMode = globalDefault.config?.mode ?? "ask";
+				defaultVersion = globalDefault.version;
+			} catch {
+				defaultError = true;
+			}
+			const identity = confinedWorkspaceIdentity(root);
+			const effectiveDefaultMode: LaunchMode = isHomeOrAncestorWorkspace(root)
+				? "ask"
+				: defaultMode;
+			if (config && config.workspace_identity === identity) {
+				if ("mode" in config && config.mode === "inherit") {
+					this.enabledLaunchWorkspaces.delete(root);
+					return this.fallbackLaunchStatus(
+						workspace,
+						root,
+						defaultMode,
+						defaultVersion,
+						defaultError,
+						true,
+					);
+				}
+				if ("enabled" in config && config.enabled) {
+					this.enabledLaunchWorkspaces.add(root);
+					this.enabledGlobalDefaultWorkspaces.delete(root);
+					return {
+						revision: version,
+						source: "workspace",
+						defaultMode: effectiveDefaultMode,
+						blocksLaunch: false,
+						hasIssue: false,
+					};
+				}
+				this.enabledLaunchWorkspaces.delete(root);
+				this.enabledGlobalDefaultWorkspaces.delete(root);
 				return {
-					revision: version,
+					source: "workspace",
+					defaultMode: effectiveDefaultMode,
 					blocksLaunch: false,
 					hasIssue: false,
 				};
 			}
-			if (config) this.enabledLaunchWorkspaces.delete(root);
-			const observed = this.enabledLaunchWorkspaces.has(root);
-			if (!config && !observed) {
-				const { verifiedParentRoot: parent, revision } =
-					inspectWorktreeLinkage(workspace);
-				if (parent) {
-					const selection = readConfinedSelection(parent);
-					const review = readConfig(parent);
-					if (
-						selection.config?.enabled &&
-						selection.config.workspace_identity ===
-							confinedWorkspaceIdentity(parent) &&
-						review.config?.version === 3 &&
-						review.config.enabled
-					)
-						return {
-							revision: JSON.stringify([
-								revision,
-								selection.version,
-								review.version,
-							]),
-							inherited: true,
-							blocksLaunch: false,
-							hasIssue: false,
-						};
-				}
+			if (config) {
+				this.enabledGlobalDefaultWorkspaces.delete(root);
 			}
-			return { blocksLaunch: observed, hasIssue: observed };
+			const observedWorkspace = this.enabledLaunchWorkspaces.has(root);
+			if (!config && !observedWorkspace) {
+				return this.fallbackLaunchStatus(
+					workspace,
+					root,
+					defaultMode,
+					defaultVersion,
+					defaultError,
+					true,
+				);
+			}
+			return {
+				source: "default",
+				defaultMode: effectiveDefaultMode,
+				blocksLaunch: observedWorkspace,
+				hasIssue: observedWorkspace || defaultError,
+			};
 		} catch (error) {
-			const observed = this.enabledLaunchWorkspaces.has(root);
+			const observed =
+				this.enabledLaunchWorkspaces.has(root) ||
+				this.enabledGlobalDefaultWorkspaces.has(root);
 			const unverifiablePlatform =
 				error instanceof Error && error.message === "review_config_unavailable";
 			return {
+				source: "default",
+				defaultMode: "ask",
 				blocksLaunch: observed,
 				hasIssue: observed || !unverifiablePlatform,
 			};
@@ -749,58 +918,288 @@ export class LocalAutoReview {
 	configuration(workspace: string) {
 		const root = realpathSync(workspace);
 		const identity = confinedWorkspaceIdentity(root);
-		const launchSelection = readConfinedSelection(root);
+		let launchSelection: ReturnType<typeof readConfinedSelection> | undefined;
+		let launchSelectionError: unknown;
+		try {
+			launchSelection = readConfinedSelection(root);
+		} catch (error) {
+			launchSelectionError = error;
+		}
+		let defaultSelection:
+			| ReturnType<typeof readDefaultLaunchSelection>
+			| undefined;
+		let defaultSelectionError = false;
+		try {
+			defaultSelection = readDefaultLaunchSelection(root);
+		} catch {
+			defaultSelectionError = true;
+		}
+		const launchStatus = this.confinedLaunchStatus(root);
+		let fallbackMode: LaunchMode = "ask";
+		let fallbackSource: Exclude<LaunchSource, "workspace"> = "default";
+		try {
+			const fallback = this.fallbackLaunchStatus(
+				workspace,
+				root,
+				defaultSelection?.config?.mode ?? "ask",
+				defaultSelection?.version,
+				defaultSelectionError,
+				false,
+			);
+			fallbackMode = fallback.revision ? "auto" : "ask";
+			fallbackSource = fallback.source;
+		} catch {
+			fallbackMode = "ask";
+			fallbackSource = "default";
+		}
 		let snapshot: ConfigSnapshot | undefined;
+		let reviewConfigError = false;
 		try {
 			snapshot = this.observeConfig(root);
-		} catch {}
+		} catch {
+			reviewConfigError = true;
+		}
 		const signal = this.configChanges.signal;
-		const setLaunch = (enabled: boolean) => {
-			if (signal.aborted || confinedWorkspaceIdentity(root) !== identity)
-				throw new Error("review_config_changed");
-			writeConfig(
+		const requireLaunchSelection = () => {
+			if (!launchSelection) {
+				if (launchSelectionError instanceof Error) throw launchSelectionError;
+				throw new Error("review_config_invalid");
+			}
+			return launchSelection;
+		};
+		const writeLaunch = (enabled: boolean): string => {
+			const expected = requireLaunchSelection();
+			const writtenVersion = writeConfig(
 				root,
-				launchSelection,
+				expected,
 				{ enabled, workspace_identity: identity },
 				confinedWorkspaceConfigName(root),
 				confinedAutoLaunchDirectoryName,
 			);
 			if (enabled) this.enabledLaunchWorkspaces.add(root);
 			else this.enabledLaunchWorkspaces.delete(root);
-			this.configurationChanged();
+			this.enabledGlobalDefaultWorkspaces.delete(root);
+			return writtenVersion;
 		};
-		return {
-			signal,
-			enable: () => setLaunch(true),
-			select: (selection: ReviewSelection) => {
-				const reviewer =
-					selection.mode === "pin" ? selection.reviewer : undefined;
-				if (
-					!snapshot ||
-					signal.aborted ||
-					(reviewer && !this.registry.includes(reviewer))
-				)
-					throw new Error("review_config_invalid");
+		const writeReviewModel = (selection: ReviewModelSelection): void => {
+			const reviewer =
+				selection.mode === "pin" ? selection.reviewer : undefined;
+			if (!snapshot || (reviewer && !this.registry.includes(reviewer)))
+				throw new Error("review_config_invalid");
+			const nextReviewConfig = configSchema.parse(
+				selection.mode === "off"
+					? {
+							version: 3,
+							enabled: false,
+							categories: ["local_shell"],
+							mode: "follow",
+						}
+					: selection.mode === "pin"
+						? {
+								version: 3,
+								enabled: true,
+								categories: ["local_shell"],
+								mode: "pin",
+								provider: selection.reviewer.provider,
+								model: selection.reviewer.model,
+							}
+						: {
+								version: 3,
+								enabled: true,
+								categories: ["local_shell"],
+								mode: "follow",
+							},
+			);
+			writeConfig(root, snapshot, nextReviewConfig);
+			if (selection.mode === "off") this.configuredWorkspaces.delete(root);
+			else this.configuredWorkspaces.add(root);
+		};
+		const shouldSeedDefaultReviewModel = (ensureDefault?: boolean): boolean =>
+			Boolean(
+				ensureDefault &&
+					!reviewConfigError &&
+					snapshot &&
+					!snapshot.config &&
+					!this.configuredWorkspaces.has(root),
+			);
+		const setGlobalDefault = (
+			mode: LaunchMode,
+			options?: { ensureDefaultReviewModel?: boolean },
+		): void => {
+			if (signal.aborted) throw new Error("review_config_changed");
+			if (!defaultSelection) throw new Error("review_config_invalid");
+			const seedReview =
+				mode === "auto" &&
+				shouldSeedDefaultReviewModel(options?.ensureDefaultReviewModel);
+			if (seedReview && snapshot) {
+				checkOwnedConfigCurrent(
+					root,
+					defaultSelection,
+					defaultLaunchConfigName,
+					confinedAutoLaunchDirectoryName,
+				);
+				checkOwnedConfigCurrent(root, snapshot);
+			}
+			let changed = false;
+			try {
+				if (seedReview) {
+					writeReviewModel({ mode: "follow" });
+					changed = true;
+				}
 				writeConfig(
 					root,
-					snapshot,
-					configSchema.parse({
-						version: 3,
-						enabled: true,
-						categories: ["local_shell"],
-						...(selection.mode === "pin"
-							? {
-									mode: "pin",
-									provider: selection.reviewer.provider,
-									model: selection.reviewer.model,
-								}
-							: { mode: "follow" }),
-					}),
+					defaultSelection,
+					{ mode },
+					defaultLaunchConfigName,
+					confinedAutoLaunchDirectoryName,
 				);
-				this.configuredWorkspaces.add(root);
-				setLaunch(true);
+				changed = true;
+				if (mode === "ask") this.enabledGlobalDefaultWorkspaces.clear();
+			} finally {
+				if (changed) this.configurationChanged();
+			}
+		};
+		const setReviewModel = (selection: ReviewModelSelection): void => {
+			if (signal.aborted) throw new Error("review_config_changed");
+			if (!snapshot) throw new Error("review_config_invalid");
+			writeReviewModel(selection);
+			this.configurationChanged();
+		};
+		const resetToDefault = (expectedFallbackMode?: LaunchMode): void => {
+			if (signal.aborted || confinedWorkspaceIdentity(root) !== identity)
+				throw new Error("review_config_changed");
+			const expected = requireLaunchSelection();
+			if (!expected.version) return;
+			if (expectedFallbackMode !== undefined) {
+				let currentDefaultMode: LaunchMode = "ask";
+				let currentDefaultVersion: string | undefined;
+				let currentDefaultError = false;
+				try {
+					const latestDefault = readDefaultLaunchSelection(root);
+					currentDefaultMode = latestDefault.config?.mode ?? "ask";
+					currentDefaultVersion = latestDefault.version;
+				} catch {
+					currentDefaultError = true;
+				}
+				const latestFallback = this.fallbackLaunchStatus(
+					workspace,
+					root,
+					currentDefaultMode,
+					currentDefaultVersion,
+					currentDefaultError,
+					false,
+				);
+				const latestMode: LaunchMode = latestFallback.revision ? "auto" : "ask";
+				if (latestMode !== expectedFallbackMode)
+					throw new Error("review_config_changed");
+			}
+			writeConfig(
+				root,
+				expected,
+				{ mode: "inherit", workspace_identity: identity },
+				confinedWorkspaceConfigName(root),
+				confinedAutoLaunchDirectoryName,
+			);
+			this.enabledLaunchWorkspaces.delete(root);
+			this.enabledGlobalDefaultWorkspaces.delete(root);
+			this.configurationChanged();
+		};
+		const hasReviewConfig = Boolean(snapshot?.config);
+		const savedConfig = snapshot?.config?.enabled ? snapshot.config : undefined;
+		const savedPinned =
+			savedConfig && savedConfig.mode !== "follow"
+				? selectLocalReviewModel(
+						this.registry,
+						savedConfig.provider,
+						savedConfig.model,
+					)
+				: undefined;
+		const reviewModelMode: "follow" | "pin" | "off" | "unavailable" =
+			reviewConfigError
+				? "unavailable"
+				: !hasReviewConfig
+					? "follow"
+					: !savedConfig
+						? "off"
+						: savedConfig.mode === "follow"
+							? "follow"
+							: "pin";
+		const hasWorkspaceOverride = Boolean(
+			launchSelection?.config &&
+				"enabled" in launchSelection.config &&
+				launchSelection.config.workspace_identity === identity,
+		);
+		return {
+			signal,
+			workspaceConfigError: launchSelectionError,
+			workspaceMode: (launchStatus.revision ? "auto" : "ask") as LaunchMode,
+			workspaceSource: launchStatus.source,
+			hasWorkspaceOverride,
+			fallbackMode,
+			fallbackSource,
+			globalDefaultMode: (defaultSelection?.config?.mode ??
+				"ask") as LaunchMode,
+			reviewModelMode,
+			savedPinnedId: savedPinned
+				? `${savedPinned.provider}/${savedPinned.model}`
+				: undefined,
+			enable: (options?: { ensureDefaultReviewModel?: boolean }) => {
+				if (signal.aborted || confinedWorkspaceIdentity(root) !== identity)
+					throw new Error("review_config_changed");
+				const expected = requireLaunchSelection();
+				const seedReview = shouldSeedDefaultReviewModel(
+					options?.ensureDefaultReviewModel,
+				);
+				if (seedReview && snapshot) {
+					checkOwnedConfigCurrent(
+						root,
+						expected,
+						confinedWorkspaceConfigName(root),
+						confinedAutoLaunchDirectoryName,
+					);
+					checkOwnedConfigCurrent(root, snapshot);
+				}
+				let changed = false;
+				try {
+					if (seedReview) {
+						writeReviewModel({ mode: "follow" });
+						changed = true;
+					}
+					writeLaunch(true);
+					changed = true;
+				} finally {
+					if (changed) this.configurationChanged();
+				}
 			},
-			disable: () => setLaunch(false),
+			disable: () => {
+				if (signal.aborted || confinedWorkspaceIdentity(root) !== identity)
+					throw new Error("review_config_changed");
+				writeLaunch(false);
+				this.configurationChanged();
+			},
+			resetToDefault,
+			setGlobalDefault,
+			setReviewModel,
+			select: (selection: ReviewSelection) => {
+				if (signal.aborted || confinedWorkspaceIdentity(root) !== identity)
+					throw new Error("review_config_changed");
+				const expected = requireLaunchSelection();
+				checkOwnedConfigCurrent(
+					root,
+					expected,
+					confinedWorkspaceConfigName(root),
+					confinedAutoLaunchDirectoryName,
+				);
+				if (snapshot) checkOwnedConfigCurrent(root, snapshot);
+				let changed = false;
+				try {
+					writeReviewModel(selection);
+					changed = true;
+					writeLaunch(true);
+				} finally {
+					if (changed) this.configurationChanged();
+				}
+			},
 		};
 	}
 
@@ -816,6 +1215,8 @@ export class LocalAutoReview {
 		const launch = this.confinedLaunchStatus(workspace);
 		const confinedStatus = {
 			confined_launch_enabled: launch.revision !== undefined,
+			confined_launch_source: launch.source,
+			default_launch_mode: launch.defaultMode,
 			...(launch.inherited ? { confined_launch_inherited: true } : {}),
 			...(launch.hasIssue
 				? {
@@ -868,6 +1269,7 @@ export class LocalAutoReview {
 		const root = state.runtimeSandboxRoot ?? state.runtimeWorkingDir;
 		if (
 			!root ||
+			state.sandboxMode.value === "full-access" ||
 			state.effectiveEnvironment.sourcePreset !== "tui-local" ||
 			state.effectiveEnvironment.adapters.approvalReviewer ||
 			request.origin !== "parent_agent" ||
@@ -880,6 +1282,7 @@ export class LocalAutoReview {
 			return undefined;
 		try {
 			const workspace = realpathSync(root);
+			if (!this.confinedLaunchStatus(workspace).revision) return undefined;
 			const settings = this.observeSettings(workspace);
 			return settings.status === "active"
 				? {
@@ -926,6 +1329,7 @@ export class LocalAutoReview {
 				const snapshot = this.observeConfig(workspace);
 				if (!snapshot.config && this.configuredWorkspaces.has(workspace))
 					return;
+				if (snapshot.config && !snapshot.config.enabled) return;
 				const config = snapshot.config?.enabled
 					? snapshot.config
 					: ({
