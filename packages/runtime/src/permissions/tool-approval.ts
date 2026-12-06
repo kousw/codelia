@@ -313,24 +313,30 @@ export const createRuntimeToolApproval = ({
 			["write", "edit", "apply_patch", "image_export"].includes(tool) &&
 			workspaceAccess === "granted" &&
 			!!files?.resources.some((resource) => resource.operation === "write");
+		const configuredSandboxMode = state.sandboxMode;
+		const sandboxMode = root
+			? await runtimeSandboxModeSnapshot(configuredSandboxMode, root)
+			: { value: configuredSandboxMode.value, current: () => true };
 		const ordinaryPatch =
 			files?.ordinaryPatch === true &&
-			state.sandboxMode.value === "workspace-write" &&
+			sandboxMode.value === "workspace-write" &&
 			state.effectiveEnvironment.sourcePreset === "tui-local" &&
 			!adapters.approvalToolAuthority &&
 			!adapters.approvalToolEffect;
+		const isFullAccessAutoAllow = sandboxMode.value === "full-access";
 		const configuredPolicy =
 			root &&
-			builtin &&
-			builtinNames.has(tool) &&
-			configurableToolInvocations.has(tool) &&
-			!localRead &&
-			!localDevelopment &&
 			(origin === "parent_agent" || origin === "operator") &&
 			state.effectiveEnvironment.sourcePreset === "tui-local" &&
 			state.effectiveEnvironment.config.source === "runtime-default" &&
 			!adapters.approvalToolAuthority &&
-			!adapters.approvalToolEffect
+			!adapters.approvalToolEffect &&
+			((isFullAccessAutoAllow && !localRead) ||
+				(builtin &&
+					builtinNames.has(tool) &&
+					configurableToolInvocations.has(tool) &&
+					!localRead &&
+					!localDevelopment))
 				? await shellPolicySnapshot(
 						state,
 						root,
@@ -347,6 +353,8 @@ export const createRuntimeToolApproval = ({
 		let expectedPolicyVersion = configuredPolicy?.version;
 		const current = () =>
 			state.approvalContext() === context &&
+			state.sandboxMode === configuredSandboxMode &&
+			sandboxMode.current() &&
 			adapters.approvalPolicyRevision?.() === policyRevision &&
 			(expectedPolicyVersion === undefined ||
 				(!!root &&
@@ -422,17 +430,19 @@ export const createRuntimeToolApproval = ({
 					? { reviewCategory: "dependency_read" as const }
 					: {}),
 				ceiling:
-					state.sandboxMode.value === "readonly"
+					sandboxMode.value === "readonly"
 						? authority.ceiling.filter(({ operation }) => operation !== "write")
 						: authority.ceiling,
 				granted: authority.granted,
 				opaque: opaque && !authority.launchRule,
 				launchRule: authority.launchRule,
+				...(isFullAccessAutoAllow ? { fullAccessAutoAllow: true } : {}),
 			};
 		};
 		return {
 			tool,
 			builtin,
+			isFullAccessAutoAllow,
 			context,
 			owner,
 			generation,
@@ -486,6 +496,7 @@ export const createRuntimeToolApproval = ({
 		const {
 			tool,
 			builtin,
+			isFullAccessAutoAllow,
 			context,
 			owner,
 			generation,
@@ -518,6 +529,7 @@ export const createRuntimeToolApproval = ({
 			| { description: string; rememberProject: () => Promise<void> }
 			| undefined;
 		if (
+			!isFullAccessAutoAllow &&
 			configuredPolicy &&
 			root &&
 			!explicitlyDenied &&
@@ -639,6 +651,7 @@ export const createRuntimeToolApproval = ({
 			selected.every(({ access }) => access === "read");
 		if (
 			patchPreview &&
+			sandbox.sandboxMode !== "full-access" &&
 			selected.some(({ target }) => !isWithin(sandbox.rootDir, target))
 		)
 			throw new Error("Patch preview path escapes the workspace");
@@ -838,10 +851,17 @@ export const createRuntimeToolApproval = ({
 			bound.rootDir !== binding.root ||
 			mode.value === "readonly" ||
 			bound.sandboxMode === "readonly" ||
+			(bound.sandboxMode === "full-access" && mode.value !== "full-access") ||
 			selected.access !== "write" ||
 			policy.deny.some((rule) => matchToolRule(rule, name, raw))
 		)
 			throw new Error("Delegated file permission denied");
+		const effectiveChildMode =
+			mode.value === "full-access" &&
+			bound.sandboxMode === "full-access" &&
+			!binding.isolated
+				? "full-access"
+				: "workspace-write";
 		const current = () =>
 			state.sandboxMode === configuredMode &&
 			mode.current() &&
@@ -849,7 +869,7 @@ export const createRuntimeToolApproval = ({
 			bound.fileBindingsCurrent();
 		if (!current() || ctx.signal?.aborted) throw new Error("approval_expired");
 		const protectedSandbox = await SandboxContext.create(binding.root, {
-			sandboxMode: "workspace-write",
+			sandboxMode: effectiveChildMode,
 			protectResources: true,
 			requireExistingRoot: true,
 			extraProtectedPaths: resources.protectedPaths,

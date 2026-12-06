@@ -149,7 +149,7 @@ details::details-content{display:block;content-visibility:visible}
 </header>
 <section id="structure">
 <h2>実行アーキテクチャ</h2>
-<p>ローカルの隔離コマンドは、Codelia runtime で起動を承認し、共通の Rust ヘルパーから MXC に渡す設計とする。明示的に <code>full-access</code> を選んだ場合も runtime が承認を扱い、起動後のシェルはログインユーザーの権限で動く。</p>
+<p>ローカルの隔離コマンドは、Codelia runtime で起動を承認し、共通の Rust ヘルパーから MXC に渡す設計とする。明示的に <code>full-access</code> を選んだ場合は OS 隔離を外し、明示的な <code>deny</code> ルールと強制ゲート以外の操作を確認なしで実行する（隔離モードからの単発昇格では引き続き審査・確認を適用する）。</p>
 <figure>
 <div class="figtitle">MXC 共通化後の起動経路（設計）</div>
 <div class="chart">
@@ -173,7 +173,7 @@ details::details-content{display:block;content-visibility:visible}
 <rect x="219" y="157" width="331" height="54" rx="7" fill="var(--model-fill)" stroke="var(--model-border)" />
 <text x="384.5" y="190" font-size="17" font-weight="650" fill="var(--model-text)" text-anchor="middle">共通ヘルパー → MXC SDK</text>
 <path d="M384 133V154" stroke="var(--diagram-line)" stroke-width="1.8" fill="none" marker-end="url(#arrow-plan)"/>
-<text x="570" y="181" font-size="14" font-weight="500" fill="var(--slate)" text-anchor="start">full-access は承認後に</text>
+<text x="570" y="181" font-size="14" font-weight="500" fill="var(--slate)" text-anchor="start">full-access は deny 以外を即時実行</text>
 <text x="570" y="202" font-size="14" font-weight="500" fill="var(--slate)" text-anchor="start">ユーザー権限のシェルを起動</text>
 <rect x="14" y="247" width="852" height="139" rx="7" fill="#fafaff" stroke="#9196ac" stroke-dasharray="6 4"/>
 <text x="29" y="380" font-size="15" font-weight="650" fill="var(--slate)" text-anchor="start">シェルと子孫に適用する OS の境界</text>
@@ -427,7 +427,7 @@ details::details-content{display:block;content-visibility:visible}
 </tr>
 </tbody>
 </table></div><p>登録モデルは暫定で、誤承認率の横並び評価は未実施。Follow は名前付き Responses エンドポイントに審査先を推定しない。設定変更や認証の切り替えで、待機中の古い決定は失効する。</p></details>
-<p class="note">同じ依頼でも実効権限で扱いが変わる。有効にした作業場所の workspace-write 内でテストが完結すれば、runtime が一度起動する。full-access で任意のプロジェクトスクリプトを起動する要求は人に確認する。</p>
+<p class="note">同じ依頼でも実効権限で扱いが変わる。Auto approve を有効にした workspace-write ではモデル呼び出しなしで隔離実行し、full-access では deny ルールに一致しない限り確認なしで即時実行する（Auto approve 設定は無効）。隔離モードからの単発昇格や外部書込のみ審査モデルまたは人確認へ回る。</p>
 <p class="refs"><a href="../../packages/runtime/src/permissions/reviewer-models.ts">登録表</a> <a href="../../packages/runtime/src/permissions/review-evidence.ts">審査に渡す情報</a></p>
 </section>
 <section id="walkthrough">

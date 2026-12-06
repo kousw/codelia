@@ -403,7 +403,7 @@ test.skipIf(process.platform === "win32")(
 				writeFileSync(history, "session history fixture");
 				const sandbox = await SandboxContext.create(main, {
 					protectResources: true,
-					sandboxMode: "full-access",
+					sandboxMode: "workspace-write",
 				});
 				expect((await sandbox.readSelectedFile(history)).toString()).toBe(
 					"session history fixture",

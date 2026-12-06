@@ -35,9 +35,9 @@
       <text x="751" y="133" font-size="15">選択したモードで起動</text>
     </g>
     <g font-size="14"><text x="636" y="180">一回許可なら起動</text></g>
-    <text x="25" y="243" font-size="16">Auto approve が有効な作業場所では、隔離内の親シェルをローカルで即時許可する。</text>
+    <text x="25" y="243" font-size="14">隔離モードの Auto approve はモデル呼び出しゼロで即時起動（昇格・外部書込のみ審査モデル）。</text>
     <path d="M20 281H840" stroke="#c9d5dc"/>
-    <text x="25" y="312" font-size="17" font-weight="bold">full-access でも、起動前の承認ポリシーは有効。</text>
-    <text x="25" y="339" font-size="15">起動後は子プロセスもログインユーザーの権限で動く。</text>
+    <text x="25" y="312" font-size="15.5" font-weight="bold">full-access では明示 deny 以外を確認なしで即時実行（Auto approve 無効）。</text>
+    <text x="25" y="339" font-size="14">シェルはログインユーザー権限で動き、組み込み編集ツールも作業外の通常ファイルを編集可能。</text>
   </g>
 </svg>

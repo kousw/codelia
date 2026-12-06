@@ -359,7 +359,8 @@ export class ApprovalDispatcher {
 				const facts = options.evaluate();
 				const route = freezeRoute(routeApproval(facts));
 				let actor: ApprovalAudit["actor"] =
-					facts.confinedAutoLaunch && route.kind === "immediate"
+					(facts.confinedAutoLaunch || facts.fullAccessAutoAllow) &&
+					route.kind === "immediate"
 						? "sandbox"
 						: "rule";
 				const audit = (

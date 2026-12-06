@@ -92,7 +92,9 @@ pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
             segments.push(format!("sandbox: {mode}"));
         }
     }
-    if app.auto_review_confined_launch_inherited {
+    if app.auto_review_confined_launch_inherited
+        && app.runtime_info.sandbox_mode.as_deref() != Some("full-access")
+    {
         segments.push("Auto approve (inherited)".to_owned());
     }
     if !app.overlays.runtime_dialogs.is_any_open() {
@@ -359,6 +361,15 @@ mod tests {
         let status = build_status_line(&app).to_string();
         assert!(status.contains("Auto approve (inherited)"));
         assert!(status.contains("repository worktrees · A: all sessions"));
+        app.runtime_info.sandbox_mode = Some("workspace-write".into());
+        assert!(build_status_line(&app)
+            .to_string()
+            .contains("Auto approve (inherited)"));
+        app.runtime_info.sandbox_mode = Some("full-access".into());
+        assert!(!build_status_line(&app)
+            .to_string()
+            .contains("Auto approve (inherited)"));
+        app.runtime_info.sandbox_mode = None;
         app.auto_review_confined_launch_inherited = false;
         assert!(!build_status_line(&app).to_string().contains("(inherited)"));
     }

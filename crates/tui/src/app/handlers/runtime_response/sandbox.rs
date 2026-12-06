@@ -127,6 +127,15 @@ fn format_sandbox_status_line(sandbox: &SandboxGetResult) -> String {
     line
 }
 
+fn push_full_access_note_if_needed(app: &mut AppState, effective_mode: &str) {
+    if effective_mode == "full-access" {
+        app.push_line(
+            LogKind::Status,
+            "OS isolation is off; operations run without confirmation (except explicit deny rules), so Auto approve settings have no effect.",
+        );
+    }
+}
+
 pub(crate) fn handle_sandbox_command_response(
     app: &mut AppState,
     action: SandboxCommandRpc,
@@ -159,12 +168,7 @@ pub(crate) fn handle_sandbox_command_response(
     match action {
         SandboxCommandRpc::Status => {
             app.push_line(LogKind::Status, status_line);
-            if effective_mode == "full-access" {
-                app.push_line(
-                    LogKind::Status,
-                    "OS isolation is off; unapproved shell commands ask for confirmation (Auto approve applies to confined sandboxes only).",
-                );
-            }
+            push_full_access_note_if_needed(app, &effective_mode);
             if let SandboxProjectChange::ReadOnly(readonly) = project {
                 app.push_line(
                     LogKind::Status,
@@ -186,6 +190,7 @@ pub(crate) fn handle_sandbox_command_response(
             }
             if let SandboxProjectChange::ReadOnly(readonly) = project {
                 app.push_line(LogKind::Status, status_line);
+                push_full_access_note_if_needed(app, &effective_mode);
                 app.push_line(LogKind::Status, block_reason_message(&readonly.reason));
                 return;
             }
@@ -218,7 +223,7 @@ pub(crate) fn handle_sandbox_command_response(
                 unavailable.push(is_unavailable);
             }
             let message = format!(
-                "{status_line}\nSandbox controls what commands can access. Auto approve applies only to confined sandboxes (readonly / workspace-write); in full-access, unapproved shell commands ask for confirmation."
+                "{status_line}\nSandbox controls OS isolation. In full-access, operations run without confirmation (except explicit deny rules) and Auto approve settings have no effect."
             );
             app.overlays.local_panel = Some(LocalPanel::SandboxPicker(SandboxPickerState {
                 title: "Select a sandbox mode (workspace)".to_owned(),
@@ -325,7 +330,7 @@ pub(crate) fn handle_sandbox_set_response(app: &mut AppState, response: RpcRespo
     if mode == "full-access" {
         app.push_line(
             LogKind::Status,
-            "OS isolation is off for the next run; unapproved shell commands ask for confirmation (Auto approve applies to confined sandboxes only).",
+            "OS isolation is off for the next run; operations run without confirmation (except explicit deny rules), so Auto approve settings have no effect.",
         );
     }
 }
@@ -440,7 +445,7 @@ mod tests {
             .contains("Sandbox mode set to full-access")));
         assert!(app.log.iter().any(|line| line
             .plain_text()
-            .contains("Auto approve applies to confined sandboxes only")));
+            .contains("Auto approve settings have no effect")));
     }
 
     #[test]
@@ -594,5 +599,29 @@ mod tests {
             .unwrap()
             .plain_text()
             .contains("Finish the current dialog"));
+    }
+
+    #[test]
+    fn sandbox_pick_in_readonly_full_access_still_notes_auto_approve_has_no_effect() {
+        let mut app = AppState::default();
+        handle_sandbox_command_response(
+            &mut app,
+            SandboxCommandRpc::Pick,
+            RpcResponse {
+                id: "1".into(),
+                result: Some(sample_sandbox_result("full-access", false)),
+                error: None,
+            },
+        );
+        assert!(app.overlays.local_panel.is_none());
+        assert!(app.log.iter().any(|line| line
+            .plain_text()
+            .contains("Auto approve settings have no effect")));
+        assert!(app
+            .log
+            .last()
+            .unwrap()
+            .plain_text()
+            .contains("--sandbox-mode"));
     }
 }

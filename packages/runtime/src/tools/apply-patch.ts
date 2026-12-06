@@ -580,7 +580,11 @@ const preparePatchChanges = async (
 			directoryEntry && sandbox.hasResourceProtection
 				? sandbox.selectFile(operand, access, true).target
 				: sandbox.resolvePath(operand, access);
-		if (dryRun && !isWithin(sandbox.rootDir, target))
+		if (
+			dryRun &&
+			sandbox.sandboxMode !== "full-access" &&
+			!isWithin(sandbox.rootDir, target)
+		)
 			throw new Error("Patch preview path escapes the workspace");
 		return target;
 	};

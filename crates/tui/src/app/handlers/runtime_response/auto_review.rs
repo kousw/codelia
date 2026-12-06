@@ -44,12 +44,7 @@ pub(super) fn handle(app: &mut AppState, response: RpcResponse) {
             .map(|issue| issue.as_str()),
         result.issue.as_ref().map(|issue| issue.as_str()),
     ) {
-        if result.confined_launch_enabled == Some(true)
-            || (result.confined_launch_enabled != Some(false)
-                && app.auto_review_confined_launch_inherited)
-        {
-            push_full_access_note_if_needed(app);
-        }
+        push_full_access_note_if_needed(app);
         return;
     }
     let label = result.label.as_deref();
@@ -71,16 +66,14 @@ pub(super) fn handle(app: &mut AppState, response: RpcResponse) {
         }
     }
     app.push_line(kind, message);
-    if state == Some("active") {
-        push_full_access_note_if_needed(app);
-    }
+    push_full_access_note_if_needed(app);
 }
 
 pub(super) fn push_full_access_note_if_needed(app: &mut AppState) {
     if app.runtime_info.sandbox_mode.as_deref() == Some("full-access") {
         app.push_line(
             LogKind::Status,
-            "Note: Sandbox mode is full-access, so unapproved shell commands ask for confirmation (Auto approve applies to confined sandboxes only).",
+            "Note: Sandbox mode is full-access, so operations run without confirmation (except explicit deny rules) and Auto approve settings have no effect until you switch to a confined sandbox.",
         );
     }
 }
@@ -358,13 +351,13 @@ mod tests {
     }
 
     #[test]
-    fn active_auto_approve_adds_full_access_note_when_sandbox_is_full_access() {
+    fn auto_approve_status_adds_full_access_note_for_both_on_and_off_in_full_access() {
         let mut app = AppState::default();
         app.runtime_info.sandbox_mode = Some("full-access".into());
         handle(
             &mut app,
             RpcResponse {
-                id: "review".into(),
+                id: "review-on".into(),
                 result: Some(serde_json::json!({
                     "state": "off",
                     "confined_launch_enabled": true
@@ -374,7 +367,27 @@ mod tests {
         );
         assert_eq!(app.log.len(), 2);
         assert!(app.log[0].plain_text().contains("Auto approve is on"));
-        assert!(app.log[1].plain_text().contains("full-access"));
+        assert!(app.log[1]
+            .plain_text()
+            .contains("Auto approve settings have no effect"));
+
+        app.log.clear();
+        handle(
+            &mut app,
+            RpcResponse {
+                id: "review-off".into(),
+                result: Some(serde_json::json!({
+                    "state": "off",
+                    "confined_launch_enabled": false
+                })),
+                error: None,
+            },
+        );
+        assert_eq!(app.log.len(), 2);
+        assert!(app.log[0].plain_text().contains("Auto approve is off"));
+        assert!(app.log[1]
+            .plain_text()
+            .contains("Auto approve settings have no effect"));
     }
 
     #[test]

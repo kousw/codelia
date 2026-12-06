@@ -512,6 +512,84 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
+	"linked worktrees re-resolve inherited full-access for tool approval when parent mode changes or linkage breaks",
+	() =>
+		withWorktreeFixture(async ({ base, parent, storage, service }) => {
+			const { createRuntimeToolApproval } = await import(
+				"../src/permissions/tool-approval"
+			);
+			const { defineTool } = await import("@codelia/core");
+			const { z } = await import("zod");
+			const root = (await service.create({ workingDir: parent })).worktreePath;
+			let prompts = 0;
+			const state = new RuntimeState();
+			const environment = {
+				...resolveRuntimeEnvironment(),
+				workspace: { ...resolveRuntimeEnvironment().workspace, root },
+				adapters: {
+					approvalService: {
+						confirm: async ({ requestId }: { requestId: string }) => {
+							prompts += 1;
+							return {
+								requestId,
+								choice: "allow_once" as const,
+							};
+						},
+					},
+				},
+			};
+			state.effectiveEnvironment = environment;
+			state.runtimeSandboxRoot = root;
+			const store = new ProjectsPolicyStore(storage);
+			const select = () =>
+				resolveRuntimeSandboxMode(environment, { store, env: {}, args: [] });
+			const mcpTool = defineTool({
+				name: "mcp__fixture__op",
+				description: "fixture mcp",
+				input: z.object({ value: z.string() }),
+				execute: async () => "ok",
+			});
+			const toolApproval = createRuntimeToolApproval({
+				state,
+				builtinNames: new Set(),
+			});
+			const wrapped = toolApproval.wrap(mcpTool, "mcp");
+			const ctx: import("@codelia/core").ToolContext = {
+				deps: {},
+				resolve: async (key) => key.create(),
+			};
+			const { gitDir } = inspectWorktreeLinkage(root, storage);
+			if (!gitDir) throw Error("Expected a worktree gitdir");
+
+			// Inherited full-access auto-allows tool invocation with 0 prompts.
+			await store.writeProjectMode(parent, "full-access");
+			state.sandboxMode = await select();
+			expect(
+				await wrapped.executeRaw(JSON.stringify({ value: "1" }), ctx),
+			).toMatchObject({ type: "text", text: "ok" });
+			expect(prompts).toBe(0);
+
+			// Switching parent checkout to readonly revokes full-access auto-allow immediately.
+			await store.writeProjectMode(parent, "readonly");
+			expect(
+				await wrapped.executeRaw(JSON.stringify({ value: "2" }), ctx),
+			).toMatchObject({ type: "text", text: "ok" });
+			expect(prompts).toBe(1);
+
+			// Re-enabling full-access on parent while breaking worktree linkage falls back to workspace-write (prompts).
+			await store.writeProjectMode(parent, "full-access");
+			await writeFile(
+				path.join(gitDir, "gitdir"),
+				path.join(base, "missing", ".git"),
+			);
+			expect(
+				await wrapped.executeRaw(JSON.stringify({ value: "3" }), ctx),
+			).toMatchObject({ type: "text", text: "ok" });
+			expect(prompts).toBe(2);
+		}),
+);
+
+test.skipIf(process.platform === "win32")(
 	"worktree storage and repo containers require safe ownership modes",
 	() =>
 		withWorktreeFixture(async ({ base, parent, storage, service }) => {

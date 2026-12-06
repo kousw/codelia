@@ -1807,7 +1807,7 @@ test("structured local UI leads with the command for one run and the rule for fu
 	expect(prompts[0].message).toContain("The test target is ambiguous.");
 	expect(prompts[0].items.map((item) => item.label)).toEqual([
 		"Run once",
-		"Set up future allowance…",
+		"Always allow…",
 		"Skip",
 		"Deny and stop turn",
 	]);

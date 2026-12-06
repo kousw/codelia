@@ -221,8 +221,8 @@ test("confined auto approve reviews partial source only when shell deny rules ca
 			await run({ source, cwd: root, origin }, (admit) => admit());
 			const deny = [{ tool: "shell", command: "fixture-blocked" }];
 			for (const [command, reason] of [
-				[source, "deny_rule_unverifiable"],
-				["fixture-tool clean; bash -c 'pwd'", "deny_rule_unverifiable"],
+				["env FOO=1 fixture-blocked", "legacy_deny_rule"],
+				["bash -c 'fixture-blocked'", "legacy_deny_rule"],
 				["pwd; fixture-blocked", "legacy_deny_rule"],
 			]) {
 				await expect(
@@ -509,20 +509,18 @@ test("a complete program is reviewed once under its actual profile and a human-o
 			await expect(call(command)).rejects.toThrow("user_denied");
 			expect(decisions.at(-1)?.route.reason).toBe(reason);
 		}
-		await expect(
-			call(
-				"./ci/project-check",
-				root,
-				authorize(["local_shell"], "full-access"),
-			),
-		).rejects.toThrow("user_denied");
-		expect(decisions.at(-1)?.route.reason).toBe("unrestricted_program");
+		await call(
+			"./ci/project-check",
+			root,
+			authorize(["local_shell"], "full-access"),
+		);
+		expect(reviewed.at(-1)).toBe("./ci/project-check|full-access|");
 		await expect(
 			call("cargo test", root, authorize(["local_test"])),
 		).rejects.toThrow("user_denied");
 		expect(decisions.at(-1)?.reviewFallback).toBe("review_not_delegated");
-		expect(launches).toHaveLength(8);
-		expect(reviewed).toHaveLength(8);
+		expect(launches).toHaveLength(9);
+		expect(reviewed).toHaveLength(9);
 
 		for (const command of [
 			"git status --short --branch; printf '\\n--- recent ---\\n'; git log -7 --date=short --format='%h %ad %d %s'; git worktree list; ls -1t plan | head -18",
@@ -534,9 +532,9 @@ test("a complete program is reviewed once under its actual profile and a human-o
 			expect(launches.at(-1)).toBe(command);
 		}
 		await call("sed -n '1,105p' docs/spec.md; tail -43 plan/approval.md");
-		expect(reviewed).toHaveLength(11);
-		expect(launches).toHaveLength(12);
-		expect(decisions).toHaveLength(7);
+		expect(reviewed).toHaveLength(12);
+		expect(launches).toHaveLength(13);
+		expect(decisions).toHaveLength(6);
 		for (const [command, reason] of [
 			['git log --format="$FORMAT"', "opaque_invocation"],
 			['for f in plan/{a,$b}.md; do wc -l "$f"; done', "opaque_invocation"],
@@ -546,8 +544,8 @@ test("a complete program is reviewed once under its actual profile and a human-o
 			await expect(call(command)).rejects.toThrow("user_denied");
 			expect(decisions.at(-1)?.route.reason).toBe(reason);
 		}
-		expect(reviewed).toHaveLength(11);
-		expect(launches).toHaveLength(12);
+		expect(reviewed).toHaveLength(12);
+		expect(launches).toHaveLength(13);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

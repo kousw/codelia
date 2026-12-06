@@ -10,6 +10,7 @@ import {
 	reviewModelLabel,
 } from "../permissions/reviewer-models";
 import type { RuntimeState } from "../runtime-state";
+import { runtimeSandboxModeSnapshot } from "../sandbox/mode";
 import { parseRequestParams, sendRequestResult } from "./protocol";
 import { sendError } from "./transport";
 import { requestUiPick } from "./ui-requests";
@@ -133,7 +134,10 @@ export const handleAutoReview = async (
 		const config = local.configuration(workspace);
 		const context = state.approvalContext();
 		const signal = state.approvalSignal(config.signal);
-		const sandboxMode = state.sandboxMode.value;
+		const sandboxMode = (
+			await runtimeSandboxModeSnapshot(state.sandboxMode, workspace)
+		).value;
+		const fullAccessSupersedesApproval = sandboxMode === "full-access";
 		const modelSummary = reviewModelSummary(
 			config.reviewModelMode,
 			config.savedPinnedId,
@@ -147,6 +151,11 @@ export const handleAutoReview = async (
 					message: [
 						`Default mode: ${config.globalDefaultMode === "auto" ? "Auto" : "Ask"} · Review model: ${modelSummary}`,
 						"Default mode applies to workspaces without a workspace override (home directory ~ always requires explicit workspace opt-in). Review model applies across all Auto approve workspaces.",
+						...(fullAccessSupersedesApproval
+							? [
+									"Note: Sandbox mode is full-access, so operations run without confirmation (except explicit deny rules) and Auto approve settings have no effect in this workspace. Use /sandbox to switch to a confined sandbox.",
+								]
+							: []),
 					].join("\n"),
 					items: [
 						{
@@ -303,9 +312,9 @@ export const handleAutoReview = async (
 		const messageLines = [
 			`Current: ${currentLabel} · Review model: ${modelSummary} · Sandbox: ${sandboxMode}`,
 			"Use /auto-approve global to change the global default mode or review model.",
-			...(sandboxMode === "full-access"
+			...(fullAccessSupersedesApproval
 				? [
-						"Note: Auto approve applies only to confined sandboxes (readonly / workspace-write). In full-access, both Ask and Auto require explicit confirmation. Use /sandbox to switch sandbox mode.",
+						"Note: Sandbox mode is full-access, so operations run without confirmation (except explicit deny rules) and Auto approve settings have no effect here. Use /sandbox to switch to a confined sandbox.",
 					]
 				: []),
 			...(isHome

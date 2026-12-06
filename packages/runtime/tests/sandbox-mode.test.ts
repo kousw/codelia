@@ -205,7 +205,7 @@ test
 				{ cwd: workspace, origin: "parent_agent", source: "bun test" },
 				(launch) => launch(),
 			);
-			expect(confirmations).toHaveLength(1);
+			expect(confirmations).toHaveLength(value === "full-access" ? 0 : 1);
 			expect(launches[0]?.profile).toBe(
 				value === "full-access"
 					? "full-access"
@@ -234,7 +234,6 @@ test
 				);
 			}
 			if (value === "full-access") {
-				expect(confirmations[0]?.preview).toContain("OS sandbox off");
 				await authorize(
 					{
 						cwd: workspace,
@@ -249,7 +248,7 @@ test
 					},
 					(launch) => launch(),
 				);
-				expect(launches[1]?.profile).toBe("development");
+				expect(launches[1]?.profile).toBe("full-access");
 				await authorize(
 					{
 						cwd: workspace,
@@ -267,6 +266,7 @@ test
 				);
 				expect(launches[2]?.profile).toBe("investigation");
 				expect(launches[2]?.writeRoots).toEqual([]);
+				expect(confirmations).toHaveLength(0);
 			}
 		}),
 );

@@ -152,8 +152,6 @@ const confirmationReasons: Readonly<Record<string, string>> = {
 	interactive_stdin: "Further input could change what the process runs.",
 	indirect_execution:
 		"This command can select or evaluate additional code that was not analyzed.",
-	unrestricted_program:
-		"This program can run other code with your login user's filesystem and network access.",
 	unbound_working_directory:
 		"The working directory for subsequent commands could not be bound to this workspace.",
 	opaque_invocation:
@@ -192,7 +190,7 @@ export const runtimeApprovalDispatcher = (
 					: request.shellStage
 						? "Run once"
 						: "Allow once",
-				setup_allowance: "Set up future allowance…",
+				setup_allowance: "Always allow…",
 				deny_continue: request.shellStage ? "Skip" : "Deny and continue",
 				deny_stop: "Deny and stop turn",
 				save_session: request.shellStage
@@ -501,15 +499,24 @@ export const authorizeRuntimeShell = (
 			configuredMode,
 			child?.parentRoot ?? root,
 		);
-		const resolvedMode =
-			input.origin === "child_agent" && input.childSandboxCeiling === "readonly"
-				? "readonly"
+		const modeRank = (mode: SandboxMode): number =>
+			mode === "readonly" ? 0 : mode === "workspace-write" ? 1 : 2;
+		const childCeiling: SandboxMode | undefined =
+			input.origin === "child_agent"
+				? child?.isolated
+					? input.childSandboxCeiling === "readonly"
+						? "readonly"
+						: "workspace-write"
+					: (input.childSandboxCeiling ?? "full-access")
+				: undefined;
+		const resolvedMode: SandboxMode =
+			childCeiling !== undefined &&
+			modeRank(childCeiling) < modeRank(effectiveMode.value)
+				? childCeiling
 				: effectiveMode.value;
 		const sandboxMode =
 			resolvedMode === "full-access" &&
-			(input.origin === "child_agent" ||
-				input.origin === "startup" ||
-				input.origin === "mcp_service")
+			(input.origin === "startup" || input.origin === "mcp_service")
 				? "workspace-write"
 				: resolvedMode;
 		const backend = runtimeShellBackend(environment, sandboxMode);
@@ -669,6 +676,7 @@ export const authorizeRuntimeShell = (
 				localAutoReview && owner === state.sessionId
 					? () => localAutoReview.confinedLaunchUnavailable(workspace)
 					: undefined,
+			fullAccessAutoAllow: effectiveMode.value === "full-access" && !service,
 			extraProtectedPaths:
 				sandboxMode === "full-access"
 					? resourcePolicy.hostProtectedPaths
