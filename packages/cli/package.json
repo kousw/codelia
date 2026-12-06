@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/cli",
-	"version": "0.1.98",
+	"version": "0.1.99",
 	"license": "MIT",
 	"type": "module",
 	"engines": {
@@ -20,20 +20,20 @@
 		}
 	},
 	"dependencies": {
-		"@codelia/config-loader": "0.1.98",
-		"@codelia/protocol": "0.1.98",
-		"@codelia/runtime": "0.1.98",
-		"@codelia/shared-types": "0.1.98",
-		"@codelia/storage": "0.1.98",
+		"@codelia/config-loader": "0.1.99",
+		"@codelia/protocol": "0.1.99",
+		"@codelia/runtime": "0.1.99",
+		"@codelia/shared-types": "0.1.99",
+		"@codelia/storage": "0.1.99",
 		"cac": "^6.7.14",
 		"zod": "^4.3.6"
 	},
 	"optionalDependencies": {
-		"@codelia/tui-darwin-arm64": "0.1.98",
-		"@codelia/tui-darwin-x64": "0.1.98",
-		"@codelia/tui-linux-arm64": "0.1.98",
-		"@codelia/tui-linux-x64": "0.1.98",
-		"@codelia/tui-win32-x64": "0.1.98"
+		"@codelia/tui-darwin-arm64": "0.1.99",
+		"@codelia/tui-darwin-x64": "0.1.99",
+		"@codelia/tui-linux-arm64": "0.1.99",
+		"@codelia/tui-linux-x64": "0.1.99",
+		"@codelia/tui-win32-x64": "0.1.99"
 	},
 	"overrides": {
 		"gaxios": "7.1.4"
