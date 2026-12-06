@@ -3,7 +3,11 @@ import path from "node:path";
 
 const within = (root: string, name: string): boolean =>
 	root === "/" || root === name || name.startsWith(`${root}/`);
-const replacedSystemTrees = ["/proc", "/dev", "/sys"];
+// Both Linux sandbox backends isolate `/proc`, `/dev`, `/sys`, and `/run`
+// (unmounted in Linux MXC Bubblewrap, masked in Linux gVisor), so host runtime
+// mounts such as `/run/snapd/ns` and `nsfs` namespace binds are unreachable.
+const replacedSystemTrees = ["/proc", "/dev", "/sys", "/run"];
+const nsfsRootPattern = /^[a-z]+:\[\d+\]$/;
 
 function parseMountInfo(text: string) {
 	return text
@@ -14,11 +18,14 @@ function parseMountInfo(text: string) {
 			const separator = fields.indexOf("-");
 			const [, , device, root, target] = fields;
 			const type = fields[separator + 1];
+			const validRoot =
+				root?.startsWith("/") ||
+				(type === "nsfs" && Boolean(root && nsfsRootPattern.test(root)));
 			if (
 				separator < 6 ||
 				!type ||
 				!/^\d+:\d+$/.test(device) ||
-				!root?.startsWith("/") ||
+				!validRoot ||
 				!target?.startsWith("/")
 			)
 				throw new Error("unknown_mount_topology");
@@ -46,6 +53,7 @@ function checkMountViews(mounts: ReturnType<typeof parseMountInfo>): void {
 				"bpf",
 				"configfs",
 				"autofs",
+				"nsfs",
 			].includes(type)
 		)
 			throw new Error("unmediated_system_mount");
