@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/runtime",
-	"version": "0.1.97",
+	"version": "0.1.98",
 	"license": "MIT",
 	"type": "module",
 	"engines": {
@@ -29,14 +29,14 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@codelia/config": "0.1.97",
-		"@codelia/config-loader": "0.1.97",
-		"@codelia/core": "0.1.97",
-		"@codelia/logger": "0.1.97",
-		"@codelia/model-metadata": "0.1.97",
-		"@codelia/protocol": "0.1.97",
-		"@codelia/shared-types": "0.1.97",
-		"@codelia/storage": "0.1.97",
+		"@codelia/config": "0.1.98",
+		"@codelia/config-loader": "0.1.98",
+		"@codelia/core": "0.1.98",
+		"@codelia/logger": "0.1.98",
+		"@codelia/model-metadata": "0.1.98",
+		"@codelia/protocol": "0.1.98",
+		"@codelia/shared-types": "0.1.98",
+		"@codelia/storage": "0.1.98",
 		"@google/genai": "2.32.0",
 		"eventsource-parser": "^3.0.6",
 		"image-size": "^2.0.2",
@@ -44,11 +44,11 @@
 		"zod": "^4.3.5"
 	},
 	"optionalDependencies": {
-		"@codelia/tui-darwin-arm64": "0.1.97",
-		"@codelia/tui-darwin-x64": "0.1.97",
-		"@codelia/tui-linux-arm64": "0.1.97",
-		"@codelia/tui-linux-x64": "0.1.97",
-		"@codelia/tui-win32-x64": "0.1.97"
+		"@codelia/tui-darwin-arm64": "0.1.98",
+		"@codelia/tui-darwin-x64": "0.1.98",
+		"@codelia/tui-linux-arm64": "0.1.98",
+		"@codelia/tui-linux-x64": "0.1.98",
+		"@codelia/tui-win32-x64": "0.1.98"
 	},
 	"publishConfig": {
 		"access": "public"
