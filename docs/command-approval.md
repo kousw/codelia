@@ -1,7 +1,5 @@
 # Tool approval and local execution
 
-[日本語ガイド：サンドボックス・コマンド承認・Auto approve・旧 trusted からの移行](./command-approval.ja.md)
-
 Codelia separates **what a running process can access** (the sandbox mode, `/sandbox`) from **whether Codelia asks before launching** (Auto approve, `/auto-approve`). In `full-access`, the sandbox is off and all non-denied operations run without confirmation.
 
 ## Quick overview

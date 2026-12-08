@@ -32,7 +32,7 @@ Codelia defaults to `workspace-write` sandbox mode (`readonly | workspace-write 
 - Ordinary local files within the backend's readable scope remain readable unless restricted in `projects.json` (`protected_paths`); Codelia credentials are protected from reads and writes, and Codelia authority/config settings are write-protected by default.
 - Native Windows MXC containment is still under evaluation: confined shell launches are unavailable in the local CLI/TUI on native Windows (explicit `--sandbox-mode full-access` runs outside OS isolation).
 
-See [`docs/command-approval.md`](docs/command-approval.md) ([日本語ガイド](docs/command-approval.ja.md)) for sandbox boundaries and approval rules.
+See [`docs/command-approval.md`](docs/command-approval.md) for sandbox boundaries and approval rules.
 
 ## Quickstart
 
@@ -106,7 +106,7 @@ codelia --debug
 
 - Index: [`docs/README.md`](docs/README.md)
 - Start here: [`docs/getting-started.md`](docs/getting-started.md)
-- Sandbox & command approval: [`docs/command-approval.md`](docs/command-approval.md) · [日本語ガイド](docs/command-approval.ja.md)
+- Sandbox & command approval: [`docs/command-approval.md`](docs/command-approval.md)
 - TUI basics: [`docs/tui-basics.md`](docs/tui-basics.md)
 - Image generation & preview: [`docs/image-generation.md`](docs/image-generation.md)
 - Decisions: [`docs/decisions.md`](docs/decisions.md)

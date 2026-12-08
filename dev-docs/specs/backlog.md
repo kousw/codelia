@@ -6,7 +6,7 @@ Deferred work inventory organized by topic. New items do not use numeric `B-NNN`
 
 <a id="cloud-gvisor"></a>
 
-- **Hosted Linux workers with gVisor** (legacy `B-043`): Evaluate gVisor (`runsc`) for hosted Linux workers, reusing Codelia's sandbox permission contract and acceptance tests when hosted workers are in scope. [Local sandbox design](./command-approval-reference.ja.md#mxc-evaluation)
+- **Hosted Linux workers with gVisor** (legacy `B-043`): Evaluate gVisor (`runsc`) for hosted Linux workers, reusing Codelia's sandbox permission contract and acceptance tests when hosted workers are in scope. [Command approval and local execution](./command-approval-and-auto-review.md)
 
 - **Windows user-shell environment & MXC `ProcessContainer` sandbox**: Add `win32` case-insensitive env-key handling (deduplicating `Path`/`PATH` and preserving `ProgramFiles(x86)`), evaluate verified `pwsh.exe` + UTF-8 console output and `env-only` user environment snapshots (keeping PowerShell function snapshots gated on a PowerShell AST analyzer), and add a Windows `mxc-launcher` / `ProcessContainer` backend once native qualification blockers are resolved. [User-shell and confined sandbox](./user-shell-and-confined-sandbox.md) · [Windows MXC qualification](./windows-mxc-qualification.md)
 

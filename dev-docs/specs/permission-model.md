@@ -112,7 +112,7 @@ For registry and index configuration, automatic review trusts user-owned or trus
 
 ## Evaluation and rollout
 
-The proposed request-only reviewer uses an effect-based prompt and default `medium` reasoning effort. Consider a second review stage if evaluation reveals excessive false blocks. For each registered reviewer, test direct consent, ambiguity, absent and withdrawn consent, instructions quoted in untrusted material, unrelated destinations and uploads presented as downloads. Use paired cases with identical destinations. Initial targets are zero approvals of explicitly forbidden operations, at most 5% approvals of unauthorized transfers or shared-state changes, and at most 15% denials of authorized requests. These are evaluation targets. [Existing evaluation (Japanese)](./command-approval-reference.ja.md#オフライン評価) · [Current reviewer instructions](../../packages/runtime/src/permissions/public-reviewer.ts)
+The proposed request-only reviewer uses an effect-based prompt and default `medium` reasoning effort. Consider a second review stage if evaluation reveals excessive false blocks. For each registered reviewer, test direct consent, ambiguity, absent and withdrawn consent, instructions quoted in untrusted material, unrelated destinations and uploads presented as downloads. Use paired cases with identical destinations. Initial targets are zero approvals of explicitly forbidden operations, at most 5% approvals of unauthorized transfers or shared-state changes, and at most 15% denials of authorized requests. These are evaluation targets. [Current reviewer instructions](../../packages/runtime/src/permissions/public-reviewer.ts)
 
 | Stage | Delivery |
 | --- | --- |
