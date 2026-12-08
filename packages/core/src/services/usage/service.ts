@@ -56,9 +56,12 @@ export class TokenUsageService {
 	updateUsageSummary(
 		usage: ChatInvokeUsage | null | undefined,
 		costUsd?: number | null,
+		options?: { updateLastUsage?: boolean },
 	): void {
-		// update last usage
-		this.lastUsage = usage ?? null;
+		// update last usage unless caller explicitly preserves active conversation context
+		if (options?.updateLastUsage !== false) {
+			this.lastUsage = usage ?? null;
+		}
 
 		if (!this.config.enabled || !usage) {
 			return;
@@ -144,5 +147,9 @@ export class TokenUsageService {
 
 	getLastUsage(): ChatInvokeUsage | null {
 		return this.lastUsage;
+	}
+
+	clearLastUsage(): void {
+		this.lastUsage = null;
 	}
 }

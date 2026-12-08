@@ -21,6 +21,7 @@ import type {
 } from "../base";
 import {
 	classifyOpenAiCompatibleFailure,
+	isAbortLikeProviderError,
 	isProviderFailureError,
 } from "../failures";
 import {
@@ -542,6 +543,15 @@ export class ChatOpenAI
 		} catch (error) {
 			args.deltaObserver?.sealIfEmitted();
 			let failure: unknown = error;
+			if (args.signal?.aborted || isAbortLikeProviderError(failure)) {
+				this.clearWsSessionState(args.sessionKey, "aborted", failure);
+				if (isAbortLikeProviderError(failure)) {
+					throw failure;
+				}
+				const abortError = new Error("openai websocket request aborted");
+				abortError.name = "AbortError";
+				throw abortError;
+			}
 			if (
 				isProviderFailureError(failure) &&
 				!(fallbackAllowed && failure instanceof OpenAiWsMessageTooLargeError)
@@ -599,6 +609,15 @@ export class ChatOpenAI
 					args.deltaObserver?.sealIfEmitted();
 					failure = retryError;
 				}
+			}
+			if (args.signal?.aborted || isAbortLikeProviderError(failure)) {
+				this.clearWsSessionState(args.sessionKey, "aborted", failure);
+				if (isAbortLikeProviderError(failure)) {
+					throw failure;
+				}
+				const abortError = new Error("openai websocket request aborted");
+				abortError.name = "AbortError";
+				throw abortError;
 			}
 			if (
 				isProviderFailureError(failure) &&

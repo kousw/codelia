@@ -370,19 +370,27 @@ export class CompactionService {
 		llm: BaseChatModel,
 		usage: ChatInvokeUsage | null,
 	): Promise<number> {
-		const modelId = usage?.model ?? llm.model;
-		const modelSpec = this.resolveModelSpecWithSnapshotFallback(
-			llm.provider,
-			modelId,
+		const candidates = [usage?.model, llm.model].filter(
+			(value, index, list): value is string =>
+				typeof value === "string" &&
+				value.length > 0 &&
+				list.indexOf(value) === index,
 		);
-		if (modelSpec?.maxInputTokens && modelSpec.maxInputTokens > 0) {
-			return modelSpec.maxInputTokens;
+		for (const candidate of candidates) {
+			const modelSpec = this.resolveModelSpecWithSnapshotFallback(
+				llm.provider,
+				candidate,
+			);
+			if (modelSpec?.maxInputTokens && modelSpec.maxInputTokens > 0) {
+				return modelSpec.maxInputTokens;
+			}
+			if (modelSpec?.contextWindow && modelSpec.contextWindow > 0) {
+				return modelSpec.contextWindow;
+			}
 		}
-		if (modelSpec?.contextWindow && modelSpec.contextWindow > 0) {
-			return modelSpec.contextWindow;
-		}
+		const fallbackModel = candidates[0] ?? llm.model;
 		throw new Error(
-			`Missing context limit for ${llm.provider}/${modelId} in model registry`,
+			`Missing context limit for ${llm.provider}/${fallbackModel} in model registry`,
 		);
 	}
 

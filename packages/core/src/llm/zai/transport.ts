@@ -213,7 +213,9 @@ const throwIfAborted = (signal?: AbortSignal): void => {
 	if (reason instanceof Error) {
 		throw reason;
 	}
-	throw new Error("Z.ai request aborted");
+	const error = new Error("Z.ai request aborted");
+	error.name = "AbortError";
+	throw error;
 };
 
 const parseSseDataLine = (
