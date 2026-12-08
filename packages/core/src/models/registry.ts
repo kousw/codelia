@@ -228,3 +228,29 @@ export function applyModelMetadata(
 
 	return next;
 }
+
+const BUILTIN_PROVIDERS = new Set<string>([
+	"openai",
+	"anthropic",
+	"openrouter",
+	"google",
+	"deepseek",
+	"moonshot",
+	"zai",
+	"xai",
+]);
+
+export function parseQualifiedModelId(
+	modelId: string,
+): { provider: ProviderName; modelId: string } | null {
+	const sep = modelId.indexOf("/");
+	if (sep <= 0 || sep >= modelId.length - 1) {
+		return null;
+	}
+	const providerRaw = modelId.slice(0, sep);
+	const rest = modelId.slice(sep + 1);
+	if (!rest || !BUILTIN_PROVIDERS.has(providerRaw)) {
+		return null;
+	}
+	return { provider: providerRaw as ProviderName, modelId: rest };
+}

@@ -1,6 +1,6 @@
-import type { BaseChatModel, ProviderName } from "../../llm/base";
+import type { BaseChatModel } from "../../llm/base";
 import type { ModelRegistry } from "../../models/registry";
-import { resolveModel } from "../../models/registry";
+import { parseQualifiedModelId, resolveModel } from "../../models/registry";
 import type {
 	BaseMessage,
 	ContentPart,
@@ -239,30 +239,4 @@ const resolveModelWithQualifiedFallback = (
 			qualified.provider,
 		)
 	);
-};
-
-const parseQualifiedModelId = (
-	modelId: string,
-): { provider: ProviderName; modelId: string } | null => {
-	const sep = modelId.indexOf("/");
-	if (sep <= 0 || sep >= modelId.length - 1) {
-		return null;
-	}
-	const providerRaw = modelId.slice(0, sep);
-	const rest = modelId.slice(sep + 1);
-	if (!rest) {
-		return null;
-	}
-	if (
-		providerRaw !== "openai" &&
-		providerRaw !== "anthropic" &&
-		providerRaw !== "openrouter" &&
-		providerRaw !== "google" &&
-		providerRaw !== "moonshot" &&
-		providerRaw !== "zai" &&
-		providerRaw !== "xai"
-	) {
-		return null;
-	}
-	return { provider: providerRaw, modelId: rest };
 };
