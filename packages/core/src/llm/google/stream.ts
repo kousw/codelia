@@ -40,6 +40,7 @@ export async function collectGoogleStream(
 	model: string,
 	onDelta?: ChatStreamDeltaSink,
 	timing = new LlmStreamTiming(),
+	onInteraction?: (interaction: Record<string, unknown>) => void,
 ): Promise<ChatInvokeCompletion> {
 	// Provisional deltas: one assistant text per `model_output` step and one
 	// reasoning text per `thought` step; the per-kind ordinal is assigned at
@@ -166,10 +167,12 @@ export async function collectGoogleStream(
 	const ordered = [...steps.entries()].sort(([a], [b]) => a - b);
 	if (ordered.some(([index], position) => index !== position))
 		throw createProviderResponseError("google", "missing_step");
-	const result = fromGoogleInteraction(
-		{ ...completed, steps: ordered.map(([, step]) => step.value) },
-		model,
-	);
+	const assembled = {
+		...completed,
+		steps: ordered.map(([, step]) => step.value),
+	};
+	onInteraction?.(assembled);
+	const result = fromGoogleInteraction(assembled, model);
 	const measured = timing.finish();
 	return measured ? { ...result, timing: measured } : result;
 }

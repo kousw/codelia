@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ResponsesProviderConfig } from "@codelia/config";
 import type { ModelReasoningLevel } from "@codelia/shared-types";
 import OpenAI from "openai";
@@ -29,6 +30,12 @@ import {
 	toResponsesTools,
 } from "../openai/serializer";
 import { createOpenAiDeltaObserver } from "../openai/stream-deltas";
+import {
+	getProviderLogSettings,
+	safeJsonStringify,
+	sharedPrefixChars,
+	writeProviderLogDump,
+} from "../provider-log";
 import { LlmStreamTiming } from "../stream-timing";
 
 export type ResponsesInvokeOptions = {
@@ -48,6 +55,8 @@ export class ChatResponses
 	private readonly endpoint: ResponsesProviderConfig;
 	private readonly reasoningEffort?: ModelReasoningLevel;
 	private readonly textVerbosity?: "low" | "medium" | "high";
+	private debugInvokeSeq = 0;
+	private lastDebugRequestPayload: string | null = null;
 
 	constructor(options: {
 		provider: string;
@@ -202,6 +211,8 @@ export class ChatResponses
 			};
 		if (features?.prompt_cache_key && context?.sessionKey)
 			request.prompt_cache_key = context.sessionKey;
+		const debugSeq = this.nextDebugInvokeSeq();
+		await this.debugRequestIfEnabled(request, debugSeq);
 		const timing = new LlmStreamTiming();
 		let streamStarted = false;
 		try {
@@ -238,8 +249,10 @@ export class ChatResponses
 			if (!terminal)
 				throw new Error("Responses stream ended before a terminal event");
 			const measuredTiming = timing.finish();
+			const assembled = accumulator.buildResponse(terminal);
+			await this.debugResponseIfEnabled(assembled, debugSeq);
 			return {
-				...toChatInvokeCompletion(accumulator.buildResponse(terminal), {
+				...toChatInvokeCompletion(assembled, {
 					transport: "http_stream",
 				}),
 				...(measuredTiming ? { timing: measuredTiming } : {}),
@@ -256,6 +269,80 @@ export class ChatResponses
 				},
 				{ cause: error },
 			);
+		}
+	}
+
+	private nextDebugInvokeSeq(): number {
+		this.debugInvokeSeq += 1;
+		return this.debugInvokeSeq;
+	}
+
+	private debugProviderSlug(): string {
+		return this.provider.replace(/[^a-zA-Z0-9._-]/g, "_") || "responses";
+	}
+
+	private async debugRequestIfEnabled(
+		request: ResponseCreateParamsBase,
+		seq: number,
+	): Promise<void> {
+		const settings = getProviderLogSettings();
+		if (!settings.enabled && !settings.dumpDir) return;
+		const payload = safeJsonStringify(request);
+		const hash = createHash("sha256")
+			.update(payload)
+			.digest("hex")
+			.slice(0, 16);
+		const previous = this.lastDebugRequestPayload;
+		const shared = previous
+			? sharedPrefixChars(previous, payload)
+			: payload.length;
+		const ratio = payload.length
+			? ((shared / payload.length) * 100).toFixed(1)
+			: "100.0";
+		const slug = this.debugProviderSlug();
+		if (settings.enabled) {
+			console.error(
+				`[${slug}.request] seq=${seq} bytes=${payload.length} sha256_16=${hash} shared_prefix=${shared} shared_ratio=${ratio}%`,
+			);
+		}
+		if (settings.dumpDir) {
+			try {
+				await writeProviderLogDump(settings, slug, seq, "request", request);
+			} catch (error) {
+				// Best-effort debug dump must not abort provider invocation.
+				if (settings.enabled) {
+					console.error(
+						`[${slug}.request] dump_failed seq=${seq} error=${String(error)}`,
+					);
+				}
+			}
+		}
+		this.lastDebugRequestPayload = payload;
+	}
+
+	private async debugResponseIfEnabled(
+		response: ApiResponse,
+		seq: number,
+	): Promise<void> {
+		const settings = getProviderLogSettings();
+		if (!settings.enabled && !settings.dumpDir) return;
+		const slug = this.debugProviderSlug();
+		if (settings.enabled) {
+			console.error(
+				`[${slug}.response] seq=${seq} id=${response.id} status=${response.status} items=${response.output.length} tok_in=${response.usage?.input_tokens ?? 0} cached_in=${response.usage?.input_tokens_details?.cached_tokens ?? 0} tok_out=${response.usage?.output_tokens ?? 0}`,
+			);
+		}
+		if (settings.dumpDir) {
+			try {
+				await writeProviderLogDump(settings, slug, seq, "response", response);
+			} catch (error) {
+				// Best-effort debug dump must not abort provider invocation.
+				if (settings.enabled) {
+					console.error(
+						`[${slug}.response] dump_failed seq=${seq} error=${String(error)}`,
+					);
+				}
+			}
 		}
 	}
 }
