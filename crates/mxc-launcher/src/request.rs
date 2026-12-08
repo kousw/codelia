@@ -32,6 +32,19 @@ const DISALLOWED_ENV_KEYS: &[&str] = &[
     "RUBYOPT",
 ];
 
+const PROXY_ENV_KEYS: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "FTP_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "ftp_proxy",
+    "no_proxy",
+];
+
 fn valid_env_key(key: &str) -> bool {
     let mut bytes = key.bytes();
     let Some(first) = bytes.next() else {
@@ -157,6 +170,10 @@ pub struct LaunchRequest {
     /// Optional validated Linux `bwrap` binary path (only valid with `filesystem`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bwrap_path: Option<String>,
+    /// Optional loopback HTTP/CONNECT proxy port on Linux Bubblewrap (1..=65535;
+    /// only valid with `filesystem`). Direct egress and host loopback remain denied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_proxy_port: Option<u16>,
     pub path: String,
     pub scratch: String,
     /// The login user's home; private scratch when absent.
@@ -175,13 +192,19 @@ impl LaunchRequest {
             return Err(io::Error::other("invalid launch frame"));
         }
         let request: Self = serde_json::from_slice(&bytes)?;
-        let valid_containment = match (&request.profile, &request.filesystem, &request.bwrap_path) {
-            (Some(profile), None, None) => !profile.is_empty() && !profile.contains('\0'),
-            (None, Some(filesystem), bwrap_path) => {
+        let valid_containment = match (
+            &request.profile,
+            &request.filesystem,
+            &request.bwrap_path,
+            request.network_proxy_port,
+        ) {
+            (Some(profile), None, None, None) => !profile.is_empty() && !profile.contains('\0'),
+            (None, Some(filesystem), bwrap_path, proxy_port) => {
                 filesystem.is_valid()
                     && bwrap_path
                         .as_deref()
                         .is_none_or(|value| valid_bwrap_path(value))
+                    && proxy_port.is_none_or(|port| port > 0)
             }
             _ => false,
         };
@@ -237,6 +260,11 @@ impl LaunchRequest {
         script.push('\n');
         for (key, value) in &self.env {
             if key == "LANG" {
+                continue;
+            }
+            // When MXC proxy mode is active, keep mxc-sdk's container-routable
+            // proxy environment (10.0.2.2:<port>) authoritative.
+            if self.network_proxy_port.is_some() && PROXY_ENV_KEYS.contains(&key.as_str()) {
                 continue;
             }
             script.push_str("export ");
@@ -464,5 +492,40 @@ mod tests {
                 "expected invalid path to be rejected: {bad:?}"
             );
         }
+
+        // Valid network_proxy_port with filesystem strips proxy env keys from POSIX script.
+        let mut with_proxy = valid.clone();
+        with_proxy["network_proxy_port"] = 18080.into();
+        with_proxy["env"] = serde_json::json!({
+            "HTTP_PROXY": "http://attacker.example:9999",
+            "https_proxy": "http://attacker.example:9999",
+            "NO_PROXY": "*",
+            "CUSTOM_VAR": "kept",
+        });
+        let parsed_proxy = LaunchRequest::read(format!("{with_proxy}\n").as_bytes()).unwrap();
+        assert_eq!(parsed_proxy.network_proxy_port, Some(18080));
+        let env_script = parsed_proxy.build_posix_env_script();
+        assert!(env_script.contains("export CUSTOM_VAR='kept'\n"));
+        assert!(!env_script.contains("HTTP_PROXY"));
+        assert!(!env_script.contains("https_proxy"));
+        assert!(!env_script.contains("NO_PROXY"));
+
+        // Port 0 and profile+network_proxy_port must be rejected.
+        let mut zero_port = valid.clone();
+        zero_port["network_proxy_port"] = 0.into();
+        assert!(LaunchRequest::read(format!("{zero_port}\n").as_bytes()).is_err());
+
+        let mut profile_with_proxy = valid.clone();
+        profile_with_proxy
+            .as_object_mut()
+            .unwrap()
+            .remove("filesystem");
+        profile_with_proxy
+            .as_object_mut()
+            .unwrap()
+            .remove("bwrap_path");
+        profile_with_proxy["profile"] = "fixture".into();
+        profile_with_proxy["network_proxy_port"] = 18080.into();
+        assert!(LaunchRequest::read(format!("{profile_with_proxy}\n").as_bytes()).is_err());
     }
 }

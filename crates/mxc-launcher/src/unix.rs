@@ -343,6 +343,7 @@ pub fn main() -> ExitCode {
     }
     let result = match operation.as_deref() {
         Some("--probe-v4") => run_probe(platform::probe_request(extra_arg)),
+        Some("--probe-proxy-v4") => platform::probe_proxy_support(extra_arg).map(|()| 0),
         Some("--worker") => control().and_then(|mut socket| match worker(&mut socket) {
             Ok(()) => Ok(0),
             Err(error) => {
