@@ -223,6 +223,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 		let changeConfigDuringSetup = false;
 		let googleResponse = "valid";
 		let holdReview: ((response: Response) => void) | undefined;
+		let onReviewHeld: (() => void) | undefined;
 		let lateReply: Response | undefined;
 		let reviewSignal: AbortSignal | undefined;
 		let otherRouteAttempts = 0;
@@ -557,6 +558,9 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 							reviewSignal = init?.signal ?? undefined;
 							return new Promise<Response>((resolve) => {
 								holdReview = resolve;
+								const notifyHeld = onReviewHeld;
+								onReviewHeld = undefined;
+								notifyHeld?.();
 							});
 						}
 						return response;
@@ -1154,10 +1158,77 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 				googleResponse = "slow";
 				startReview("slow");
 				const slowCount = packets.length + 1;
-				const slow = ask(() => "admitted").catch((error: unknown) => error);
-				await waitForSend(slowCount);
-				await Bun.sleep(5100);
-				expect(reviewSignal?.aborted).toBe(false);
+				const reviewHeld = Promise.withResolvers<void>();
+				onReviewHeld = () => reviewHeld.resolve();
+				// Simulate >5s elapsing deterministically instead of sleeping 5.1s in real time:
+				// intercept both AbortSignal.timeout and setTimeout so any <=5100ms review deadline
+				// would fire immediately while verifying a slow review stays active until completion.
+				const abortDeadlines: Array<{ ms: number; fire: () => void }> = [];
+				const activeTimers = new Map<
+					ReturnType<typeof setTimeout>,
+					{ ms: number; fire: () => void }
+				>();
+				const rawSetTimeout = globalThis.setTimeout;
+				const rawClearTimeout = globalThis.clearTimeout;
+				const timeoutSpy = spyOn(AbortSignal, "timeout").mockImplementation(
+					(ms) => {
+						const controller = new AbortController();
+						abortDeadlines.push({
+							ms,
+							fire: () =>
+								controller.abort(
+									new DOMException("The operation timed out.", "TimeoutError"),
+								),
+						});
+						return controller.signal;
+					},
+				);
+				const setTimeoutSpy = spyOn(
+					globalThis,
+					"setTimeout",
+				).mockImplementation(((
+					callback: (...args: unknown[]) => void,
+					ms?: number,
+					...args: unknown[]
+				) => {
+					const delay = Number(ms) || 0;
+					const run = () => {
+						activeTimers.delete(timer);
+						callback(...args);
+					};
+					const timer = rawSetTimeout(run, delay);
+					activeTimers.set(timer, { ms: delay, fire: run });
+					return timer;
+				}) as typeof setTimeout);
+				const clearTimeoutSpy = spyOn(
+					globalThis,
+					"clearTimeout",
+				).mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
+					if (timer !== undefined) activeTimers.delete(timer);
+					rawClearTimeout(timer);
+				}) as typeof clearTimeout);
+				let slow: Promise<unknown>;
+				try {
+					slow = ask(() => "admitted").catch((error: unknown) => error);
+					await reviewHeld.promise;
+					expect(packets).toHaveLength(slowCount);
+					for (const deadline of abortDeadlines) {
+						if (deadline.ms <= 5100) deadline.fire();
+					}
+					for (const [timer, entry] of [...activeTimers.entries()]) {
+						if (entry.ms <= 5100) {
+							rawClearTimeout(timer);
+							entry.fire();
+						}
+					}
+					await Promise.resolve();
+					expect(reviewSignal?.aborted).toBe(false);
+				} finally {
+					onReviewHeld = undefined;
+					timeoutSpy.mockRestore();
+					setTimeoutSpy.mockRestore();
+					clearTimeoutSpy.mockRestore();
+				}
 				finishMockReview();
 				expect(await slow).toBe("admitted");
 				expect(prompts).toHaveLength(before + 1);
