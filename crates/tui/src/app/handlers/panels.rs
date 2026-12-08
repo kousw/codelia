@@ -7,7 +7,7 @@ use crate::app::state::parse_theme_name;
 use crate::app::state::{LogKind, ModelListPanelState};
 use crate::app::{AppState, LocalPanel, ModelListMode, ModelSetScope, PendingRpc, PendingRpcSlot};
 use crate::protocol::SessionListScope;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 
 const REASONING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const SESSION_HISTORY_MAX_EVENTS: usize = 500;
@@ -168,11 +168,44 @@ pub(crate) fn handle_context_panel_key(app: &mut AppState, key: KeyCode) -> Opti
     Some(needs_redraw)
 }
 
-pub(crate) fn handle_skills_list_panel_key(app: &mut AppState, key: KeyCode) -> Option<bool> {
+pub(crate) fn handle_skills_list_panel_key(
+    app: &mut AppState,
+    key: KeyCode,
+    modifiers: KeyModifiers,
+) -> Option<bool> {
     let Some(LocalPanel::SkillsList(panel)) = app.overlays.local_panel.as_mut() else {
         return None;
     };
     let mut needs_redraw = false;
+    let is_toggle_key = matches!(
+        (key, modifiers),
+        (KeyCode::Char('t' | 'T'), m) if m.contains(KeyModifiers::CONTROL)
+    ) || matches!(
+        (key, modifiers),
+        (KeyCode::Char(' '), m) if m.contains(KeyModifiers::CONTROL)
+    ) || matches!(
+        (key, modifiers),
+        (KeyCode::Char('e' | 'E'), m) if m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    );
+    if is_toggle_key {
+        let selected_index = panel.selected_item_index();
+        if let Some(index) = selected_index {
+            let mut update: Option<(String, bool)> = None;
+            if let Some(item) = panel.items.get_mut(index) {
+                item.enabled = !item.enabled;
+                update = Some((item.path.clone(), item.enabled));
+            }
+            panel.rebuild();
+            if let Some((path, enabled)) = update {
+                if enabled {
+                    app.disabled_skill_paths.remove(&path);
+                } else {
+                    app.disabled_skill_paths.insert(path);
+                }
+            }
+        }
+        return Some(true);
+    }
     match key {
         KeyCode::Esc => {
             app.overlays.local_panel = None;
@@ -219,25 +252,6 @@ pub(crate) fn handle_skills_list_panel_key(app: &mut AppState, key: KeyCode) -> 
         KeyCode::Tab => {
             panel.scope_filter = panel.scope_filter.cycle();
             panel.rebuild();
-            needs_redraw = true;
-        }
-        KeyCode::Char(' ') | KeyCode::Char('e') | KeyCode::Char('E') => {
-            let selected_index = panel.selected_item_index();
-            if let Some(index) = selected_index {
-                let mut update: Option<(String, bool)> = None;
-                if let Some(item) = panel.items.get_mut(index) {
-                    item.enabled = !item.enabled;
-                    update = Some((item.path.clone(), item.enabled));
-                }
-                panel.rebuild();
-                if let Some((path, enabled)) = update {
-                    if enabled {
-                        app.disabled_skill_paths.remove(&path);
-                    } else {
-                        app.disabled_skill_paths.insert(path);
-                    }
-                }
-            }
             needs_redraw = true;
         }
         KeyCode::Backspace => {
@@ -738,13 +752,14 @@ pub(crate) fn handle_reasoning_picker_key(
 #[cfg(test)]
 mod reasoning_level_tests {
     use super::{
-        handle_model_picker_key, request_session_history, request_session_list,
-        request_session_open, REASONING_LEVELS,
+        handle_model_picker_key, handle_skills_list_panel_key, request_session_history,
+        request_session_list, request_session_open, REASONING_LEVELS,
     };
     use crate::app::runtime::MockRuntimeTx;
+    use crate::app::state::{SkillsListItemState, SkillsListPanelState, SkillsScopeFilter};
     use crate::app::{AppState, LocalPanel, ModelPickerState, PendingRpc, PendingRpcSlot};
     use crate::protocol::SessionListScope;
-    use crossterm::event::KeyCode;
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
     fn reasoning_picker_includes_max_after_xhigh() {
@@ -807,5 +822,56 @@ mod reasoning_level_tests {
             app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
             Some("inflight-open")
         );
+    }
+
+    #[test]
+    fn skills_search_accepts_e_uppercase_e_and_space_and_toggles_with_ctrl_t() {
+        let mut app = AppState::default();
+        let mut panel = SkillsListPanelState {
+            title: "Skills".into(),
+            header: String::new(),
+            rows: Vec::new(),
+            filtered_indices: Vec::new(),
+            items: vec![SkillsListItemState {
+                name: "review-edge".into(),
+                description: "Edge case review".into(),
+                path: "/repo/.agents/skills/review-edge/SKILL.md".into(),
+                scope: "repo".into(),
+                enabled: true,
+            }],
+            selected: 0,
+            search_query: String::new(),
+            scope_filter: SkillsScopeFilter::All,
+        };
+        panel.rebuild();
+        app.overlays.local_panel = Some(LocalPanel::SkillsList(panel));
+
+        for ch in ['e', 'E', ' '] {
+            assert_eq!(
+                handle_skills_list_panel_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE),
+                Some(true)
+            );
+        }
+        let Some(LocalPanel::SkillsList(panel)) = &app.overlays.local_panel else {
+            panic!("skills panel should remain open");
+        };
+        assert_eq!(panel.search_query, "eE ");
+        assert!(panel.items[0].enabled);
+
+        for _ in 0..3 {
+            assert_eq!(
+                handle_skills_list_panel_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            handle_skills_list_panel_key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL),
+            Some(true)
+        );
+        let Some(LocalPanel::SkillsList(panel)) = &app.overlays.local_panel else {
+            panic!("skills panel should remain open");
+        };
+        assert_eq!(panel.search_query, "");
+        assert!(!panel.items[0].enabled);
     }
 }
