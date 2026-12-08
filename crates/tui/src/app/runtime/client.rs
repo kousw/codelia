@@ -395,6 +395,8 @@ pub fn send_run_start(
         force_compaction: force_compaction.then_some(true),
         tools: client_tool_definitions("run.start")?,
         tool_choice: None,
+        max_steps: None,
+        max_budget_usd: None,
         ui_context: None,
         meta: None,
     };

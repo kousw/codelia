@@ -5478,6 +5478,10 @@ pub struct RunStartParams {
     pub tools: Option<Vec<ClientToolDefinition>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub tool_choice: Option<ClientToolChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub max_steps: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub max_budget_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub ui_context: Option<UiContextUpdateParams>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]

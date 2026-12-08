@@ -5418,6 +5418,14 @@
 				"tool_choice": {
 					"$ref": "#/$defs/ClientToolChoice"
 				},
+				"max_steps": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"max_budget_usd": {
+					"type": "number"
+				},
 				"ui_context": {
 					"$ref": "#/$defs/UiContextUpdateParams"
 				},

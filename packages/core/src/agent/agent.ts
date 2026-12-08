@@ -113,6 +113,8 @@ export type AgentRunOptions = {
 	 * model step streams. Complete `text` / `reasoning` / `final` events are unchanged.
 	 */
 	streamDeltas?: boolean;
+	/** Per-run override for maximum model iterations (positive integer). */
+	maxSteps?: number;
 };
 
 export type AgentOptions = {
@@ -796,9 +798,13 @@ export class Agent {
 		};
 		const turnKey = session?.run_id ?? randomUUID();
 		let iterations = 0;
+		const maxIterations =
+			options.maxSteps !== undefined
+				? Math.max(1, Math.floor(options.maxSteps))
+				: this.maxIterations;
 		const runTools = [...this.tools, ...(options.tools ?? [])];
 		const runToolChoice = options.toolChoice ?? this.toolChoice;
-		while (iterations < this.maxIterations) {
+		while (iterations < maxIterations) {
 			iterations++;
 			throwIfAborted(signal);
 
