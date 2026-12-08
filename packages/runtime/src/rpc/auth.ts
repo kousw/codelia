@@ -51,19 +51,21 @@ export const createAuthLogoutHandler =
 			if (hostAuth) {
 				const credentials =
 					state.effectiveEnvironment.adapters.credentialProvider;
-				if (
-					provider ? !credentials?.clearProviderAuth : !credentials?.clearAuth
-				) {
+				if (provider) {
+					if (!credentials?.clearProviderAuth) {
+						sendError(id, {
+							code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+							message: "host auth provider does not support scoped logout",
+						});
+						return;
+					}
+				} else if (!credentials?.clearAuth) {
 					sendError(id, {
 						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-						message: provider
-							? "host auth provider does not support scoped logout"
-							: "host auth provider does not support logout",
+						message: "host auth provider does not support logout",
 					});
 					return;
 				}
-				if (provider) await credentials?.clearProviderAuth?.(provider);
-				else await credentials?.clearAuth?.();
 			} else {
 				const store = new AuthStore();
 				if (provider) {
@@ -111,33 +113,50 @@ export const createAuthLogoutHandler =
 					} satisfies AuthLogoutResult);
 					return;
 				}
-				// Reload after confirmation so unrelated credentials added while waiting survive.
-				if (provider) {
-					await store.updateV2((auth) => {
-						clearProviderEntry(auth, provider);
+			}
+			await state.withAdmissionLock(async () => {
+				if (state.activeRunId) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.RUNTIME_BUSY,
+						message: "runtime busy",
 					});
-				} else await store.clearAll();
-			}
-			runtimeLocalAutoReview(state).revokeAuth(provider);
-			if (
-				affectsCurrent ||
-				(provider && state.cachedAuthProviders.has(provider))
-			) {
-				state.invalidateAgentCache();
-			}
-			if (clearSession) {
-				state.attachments?.discardDraft();
-				state.sessionId = null;
-				state.sessionMeta = null;
-				state.sessionAppend = null;
-				state.sessionModelOverride = null;
-			}
-			sendRequestResult("auth.logout", id, {
-				ok: true,
-				auth_cleared: true,
-				session_cleared: clearSession,
-				...(provider ? { provider } : {}),
-			} satisfies AuthLogoutResult);
+					return;
+				}
+				if (hostAuth) {
+					const credentials =
+						state.effectiveEnvironment.adapters.credentialProvider;
+					if (provider) await credentials?.clearProviderAuth?.(provider);
+					else await credentials?.clearAuth?.();
+				} else {
+					const store = new AuthStore();
+					// Reload after confirmation so unrelated credentials added while waiting survive.
+					if (provider) {
+						await store.updateV2((auth) => {
+							clearProviderEntry(auth, provider);
+						});
+					} else await store.clearAll();
+				}
+				runtimeLocalAutoReview(state).revokeAuth(provider);
+				if (
+					affectsCurrent ||
+					(provider && state.cachedAuthProviders.has(provider))
+				) {
+					state.invalidateAgentCache();
+				}
+				if (clearSession) {
+					await state.attachments?.discardDraft();
+					state.sessionId = null;
+					state.sessionMeta = null;
+					state.sessionAppend = null;
+					state.sessionModelOverride = null;
+				}
+				sendRequestResult("auth.logout", id, {
+					ok: true,
+					auth_cleared: true,
+					session_cleared: clearSession,
+					...(provider ? { provider } : {}),
+				} satisfies AuthLogoutResult);
+			});
 			log(
 				`auth.logout provider=${provider ?? "all"} session_cleared=${clearSession}`,
 			);

@@ -82,6 +82,7 @@ export const createTools = (
 		toolOutputCacheStore?: ToolOutputCacheStore | null;
 		search?: SearchToolOptions;
 		todoSessionContextKey?: DependencyKey<ToolSessionContext>;
+		todoStore?: import("./todo-store").TodoStore;
 		taskManager?: TaskManager;
 		authorizeShell?: import("../permissions/shell-approval").ShellAuthorizer;
 		canEscalateShell?: boolean;
@@ -191,12 +192,32 @@ export const createTools = (
 			})()
 		: []),
 	registerParsedToolConcurrency(
-		createTodoReadTool(sandboxKey, options.todoSessionContextKey),
+		createTodoReadTool(
+			sandboxKey,
+			options.todoSessionContextKey,
+			options.todoStore,
+		),
 		() => "shared",
 	),
-	createTodoNewTool(sandboxKey, options.todoSessionContextKey),
-	createTodoAppendTool(sandboxKey, options.todoSessionContextKey),
-	createTodoPatchTool(sandboxKey, options.todoSessionContextKey),
-	createTodoClearTool(sandboxKey, options.todoSessionContextKey),
+	createTodoNewTool(
+		sandboxKey,
+		options.todoSessionContextKey,
+		options.todoStore,
+	),
+	createTodoAppendTool(
+		sandboxKey,
+		options.todoSessionContextKey,
+		options.todoStore,
+	),
+	createTodoPatchTool(
+		sandboxKey,
+		options.todoSessionContextKey,
+		options.todoStore,
+	),
+	createTodoClearTool(
+		sandboxKey,
+		options.todoSessionContextKey,
+		options.todoStore,
+	),
 	createDoneTool(),
 ];

@@ -19,7 +19,11 @@ import { fileIdentity } from "./launch-rules";
 import { isProtectedAlias } from "./protected-aliases";
 import { resourceContainsPath } from "./resource-paths";
 import { ReviewFailureError } from "./review-failure";
-import { reviewUrlReferences } from "./review-privacy";
+import {
+	hasDisallowedReviewControls,
+	isPrivateReviewFileUrl,
+	reviewUrlReferences,
+} from "./review-privacy";
 import { directoryIdentity, isWithin } from "./shell-backend";
 
 export const INSPECT_MAX_ROUNDS = 3;
@@ -102,10 +106,7 @@ export type InspectResult = Readonly<Record<string, unknown>>;
 const statIdentity = (stat: BigIntStats): string =>
 	`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 
-const hasDisallowedControls = (value: string): boolean =>
-	/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(
-		value.normalize("NFKC").replace(/[\t\r\n]/g, ""),
-	);
+const hasDisallowedControls = hasDisallowedReviewControls;
 
 const isPrivateTarget = (
 	candidate: string,
@@ -120,14 +121,10 @@ const isPrivateTarget = (
 const isPrivateFileUrl = (
 	url: URL,
 	privateResources: readonly string[],
-): boolean => {
-	if (url.protocol !== "file:") return false;
-	try {
-		return isPrivateTarget(fileURLToPath(url), privateResources);
-	} catch {
-		return true;
-	}
-};
+): boolean =>
+	isPrivateReviewFileUrl(url, (target) =>
+		isPrivateTarget(target, privateResources),
+	);
 
 const isSafeForReviewer = (
 	value: string,
@@ -501,17 +498,29 @@ const readBoundedUtf8File = (
 	}
 };
 
-const clipUtf8 = (
+export const clipUtf8 = (
 	text: string,
 	maxBytes: number,
 ): { text: string; clipped: boolean } => {
+	if (maxBytes <= 0) return { text: "", clipped: text.length > 0 };
 	if (Buffer.byteLength(text, "utf8") <= maxBytes)
 		return { text, clipped: false };
-	let end = Math.min(text.length, maxBytes);
-	while (end > 0 && Buffer.byteLength(text.slice(0, end), "utf8") > maxBytes)
-		end -= Math.max(1, Math.floor((end - maxBytes / 2) / 2));
-	while (end > 0 && Buffer.byteLength(text.slice(0, end), "utf8") > maxBytes)
-		end--;
+	const isHighSurrogate = (code: number): boolean =>
+		code >= 0xd800 && code <= 0xdbff;
+	const alignEnd = (index: number): number =>
+		index > 0 && isHighSurrogate(text.charCodeAt(index - 1))
+			? index - 1
+			: index;
+	let end = alignEnd(Math.min(text.length, maxBytes));
+	while (end > 0 && Buffer.byteLength(text.slice(0, end), "utf8") > maxBytes) {
+		end = alignEnd(
+			Math.max(0, end - Math.max(1, Math.floor((end - maxBytes / 2) / 2))),
+		);
+	}
+	while (end > 0 && Buffer.byteLength(text.slice(0, end), "utf8") > maxBytes) {
+		end = alignEnd(end - 1);
+	}
+	end = alignEnd(end);
 	return { text: text.slice(0, end), clipped: true };
 };
 

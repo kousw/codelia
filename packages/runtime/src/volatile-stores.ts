@@ -70,6 +70,8 @@ export class VolatileSessionStateStore implements SessionStateStore {
 			.map(toSummary)
 			.sort((left, right) => right.updated_at.localeCompare(left.updated_at));
 	}
+
+	async close(): Promise<void> {}
 }
 
 export class VolatileRunEventStoreFactory implements RunEventStoreFactory {

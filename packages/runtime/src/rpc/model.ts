@@ -659,72 +659,116 @@ export const createModelHandlers = ({
 		sendRequestResult("model.list", id, result);
 	};
 
-	const handleModelSet = async (id: string, raw: unknown): Promise<void> => {
-		if (state.activeRunId) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.RUNTIME_BUSY,
-				message: "runtime busy",
-			});
-			return;
-		}
-		// Preserve the version 0 reasoning input before canonical validation.
-		if (
-			raw &&
-			typeof raw === "object" &&
-			!Array.isArray(raw) &&
-			"reasoning" in raw &&
-			typeof raw.reasoning === "string"
-		) {
-			raw = {
-				...raw,
-				reasoning: raw.reasoning
-					? normalizeModelLevel(raw.reasoning)
-					: undefined,
-			};
-		}
-		const parsed = parseRequestParams("model.set", raw);
-		if (!parsed.ok) return sendError(id, parsed.error);
-		const params = parsed.params;
-		const scope = params?.scope ?? "config";
-		if (scope !== "config" && scope !== "session") {
-			sendError(id, {
-				code: RPC_ERROR_CODE.INVALID_PARAMS,
-				message: `unsupported model scope: ${scope}`,
-			});
-			return;
-		}
-		const workingDir =
-			state.lastUiContext?.cwd ?? state.runtimeWorkingDir ?? process.cwd();
-		if (params?.reset) {
-			if (scope !== "session") {
+	const handleModelSet = async (id: string, raw: unknown): Promise<void> =>
+		state.withAdmissionLock(async () => {
+			if (state.activeRunId) {
 				sendError(id, {
-					code: RPC_ERROR_CODE.INVALID_PARAMS,
-					message: "model reset is only supported for session scope",
+					code: RPC_ERROR_CODE.RUNTIME_BUSY,
+					message: "runtime busy",
 				});
 				return;
 			}
-			try {
-				const config = await resolveEnvironmentModelConfig(state, workingDir);
-				const provider = config.provider ?? "openai";
-				const name = config.name;
-				if (!name) {
+			// Preserve the version 0 reasoning input before canonical validation.
+			if (
+				raw &&
+				typeof raw === "object" &&
+				!Array.isArray(raw) &&
+				"reasoning" in raw &&
+				typeof raw.reasoning === "string"
+			) {
+				raw = {
+					...raw,
+					reasoning: raw.reasoning
+						? normalizeModelLevel(raw.reasoning)
+						: undefined,
+				};
+			}
+			const parsed = parseRequestParams("model.set", raw);
+			if (!parsed.ok) return sendError(id, parsed.error);
+			const params = parsed.params;
+			const scope = params?.scope ?? "config";
+			if (scope !== "config" && scope !== "session") {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: `unsupported model scope: ${scope}`,
+				});
+				return;
+			}
+			const workingDir =
+				state.lastUiContext?.cwd ?? state.runtimeWorkingDir ?? process.cwd();
+			if (params?.reset) {
+				if (scope !== "session") {
 					sendError(id, {
-						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-						message: "configured model name is missing",
+						code: RPC_ERROR_CODE.INVALID_PARAMS,
+						message: "model reset is only supported for session scope",
 					});
 					return;
 				}
-				let effectiveReasoning: ModelReasoningLevel | undefined;
-				let effectiveFast: ModelFastMode;
 				try {
-					effectiveReasoning = getResponsesProvider(config, provider)
-						? resolveConfiguredReasoning(config, provider, name)
-						: resolveReasoningEffort(config.reasoning);
-					effectiveFast = await validateFastSelection(
+					const config = await resolveEnvironmentModelConfig(state, workingDir);
+					const provider = config.provider ?? "openai";
+					const name = config.name;
+					if (!name) {
+						sendError(id, {
+							code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+							message: "configured model name is missing",
+						});
+						return;
+					}
+					let effectiveReasoning: ModelReasoningLevel | undefined;
+					let effectiveFast: ModelFastMode;
+					try {
+						effectiveReasoning = getResponsesProvider(config, provider)
+							? resolveConfiguredReasoning(config, provider, name)
+							: resolveReasoningEffort(config.reasoning);
+						effectiveFast = await validateFastSelection(
+							provider,
+							name,
+							config.fast,
+						);
+					} catch (error) {
+						sendError(id, {
+							code: RPC_ERROR_CODE.INVALID_PARAMS,
+							message: String(error),
+						});
+						return;
+					}
+					clearSessionModelOverride(state);
+					await persistSessionModelOverride();
+					state.currentModelProvider = provider;
+					state.currentModelName = name;
+					state.currentModelSource = "config";
+					state.invalidateAgentCache("session");
+					const result: ModelSetResult = {
 						provider,
 						name,
-						config.fast,
-					);
+						source: "config",
+						...(effectiveReasoning ? { reasoning: effectiveReasoning } : {}),
+						...(config.fast !== undefined ? { fast: effectiveFast } : {}),
+					};
+					sendRequestResult("model.set", id, result);
+					log(`model.set reset session override -> ${provider}/${name}`);
+				} catch (error) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+						message: String(error),
+					});
+				}
+				return;
+			}
+			const provider = params?.provider ?? "openai";
+			let name = params?.name?.trim();
+			if (!name) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: "model name is required",
+				});
+				return;
+			}
+			let reasoning: ModelReasoningLevel | undefined;
+			if (params?.reasoning !== undefined) {
+				try {
+					reasoning = resolveReasoningEffort(params.reasoning);
 				} catch (error) {
 					sendError(id, {
 						code: RPC_ERROR_CODE.INVALID_PARAMS,
@@ -732,173 +776,134 @@ export const createModelHandlers = ({
 					});
 					return;
 				}
-				clearSessionModelOverride(state);
-				await persistSessionModelOverride();
+			}
+			const configured = await resolveEnvironmentModelConfig(state, workingDir);
+			const endpoint = getResponsesProvider(configured, provider);
+			if (!isSupportedProvider(provider, configured.providers)) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: `unsupported provider: ${provider}`,
+				});
+				return;
+			}
+			if (provider !== "openrouter") {
+				const spec = resolveModel(
+					buildConfiguredModelRegistry(configured.providers),
+					name,
+					provider,
+				);
+				if (!spec) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.INVALID_PARAMS,
+						message: `unknown model: ${name}`,
+					});
+					return;
+				}
+				if (provider === "deepseek") name = spec.id;
+			}
+			const baseConfig =
+				scope === "session"
+					? mergeModelOverride(configured, state.sessionModelOverride)
+					: configured;
+			const inheritedUnsupportedFast =
+				["google", "deepseek"].includes(provider) &&
+				params.fast === undefined &&
+				baseConfig.fast === true;
+			const candidate = {
+				...baseConfig,
+				provider,
+				name,
+				reasoning: reasoning ?? baseConfig.reasoning,
+				fast: inheritedUnsupportedFast
+					? false
+					: (params.fast ?? baseConfig.fast),
+			};
+			// Validate the exact inherited values that will be persisted.
+			try {
+				if (["google", "deepseek"].includes(provider) && params.fast === true)
+					throw new Error(
+						`${provider === "google" ? "Google" : "DeepSeek"} models do not support Fast mode`,
+					);
+				if (endpoint) {
+					if (reasoning && !endpoint.models[name]?.supports_reasoning)
+						throw new Error(`Reasoning is disabled for ${provider}/${name}`);
+					resolveConfiguredReasoning(candidate, provider, name);
+				}
+				candidate.reasoning = resolveReasoningEffort(candidate.reasoning);
+				if (params.fast !== undefined && !isModelFastMode(params.fast)) {
+					throw new Error('model.fast must be true, false, or "ultrafast"');
+				}
+				await validateFastSelection(provider, name, candidate.fast);
+			} catch (error) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: String(error),
+				});
+				return;
+			}
+			try {
+				let target: Awaited<ReturnType<typeof updateEnvironmentModel>> | null =
+					null;
+				if (scope === "config") {
+					target = await updateEnvironmentModel(state, workingDir, {
+						provider,
+						name,
+						...(reasoning ? { reasoning } : {}),
+						...(params.fast !== undefined || inheritedUnsupportedFast
+							? { fast: candidate.fast }
+							: {}),
+					});
+					clearSessionModelOverride(state);
+					await persistSessionModelOverride();
+				} else {
+					setSessionModelOverride(state, configured, {
+						provider,
+						name,
+						reasoning: resolveReasoningEffort(candidate.reasoning),
+						fast: candidate.fast,
+					});
+					await persistSessionModelOverride();
+				}
 				state.currentModelProvider = provider;
 				state.currentModelName = name;
-				state.currentModelSource = "config";
-				state.agent = null;
+				state.currentModelSource = scope;
+				state.invalidateAgentCache(
+					scope === "session" ? "session" : "workspace",
+				);
+				const updatedConfig = await resolveEffectiveModelConfig(
+					state,
+					workingDir,
+				);
+				const effectiveReasoning = resolveReasoningEffort(
+					updatedConfig.reasoning,
+				);
+				const effectiveFast = effectiveFastMode({
+					provider,
+					model: name,
+					requested: updatedConfig.fast,
+				});
 				const result: ModelSetResult = {
 					provider,
 					name,
-					source: "config",
+					source: scope,
 					...(effectiveReasoning ? { reasoning: effectiveReasoning } : {}),
-					...(config.fast !== undefined ? { fast: effectiveFast } : {}),
+					...(updatedConfig.fast !== undefined ? { fast: effectiveFast } : {}),
 				};
 				sendRequestResult("model.set", id, result);
-				log(`model.set reset session override -> ${provider}/${name}`);
+				const persistence =
+					scope === "config" && target
+						? ` scope=${target.scope} path=${target.path}`
+						: " scope=session";
+				log(
+					`model.set ${provider}/${name}${effectiveReasoning ? ` reasoning=${effectiveReasoning}` : ""}${persistence}`,
+				);
 			} catch (error) {
 				sendError(id, {
 					code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
 					message: String(error),
 				});
 			}
-			return;
-		}
-		const provider = params?.provider ?? "openai";
-		let name = params?.name?.trim();
-		if (!name) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.INVALID_PARAMS,
-				message: "model name is required",
-			});
-			return;
-		}
-		let reasoning: ModelReasoningLevel | undefined;
-		if (params?.reasoning !== undefined) {
-			try {
-				reasoning = resolveReasoningEffort(params.reasoning);
-			} catch (error) {
-				sendError(id, {
-					code: RPC_ERROR_CODE.INVALID_PARAMS,
-					message: String(error),
-				});
-				return;
-			}
-		}
-		const configured = await resolveEnvironmentModelConfig(state, workingDir);
-		const endpoint = getResponsesProvider(configured, provider);
-		if (!isSupportedProvider(provider, configured.providers)) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.INVALID_PARAMS,
-				message: `unsupported provider: ${provider}`,
-			});
-			return;
-		}
-		if (provider !== "openrouter") {
-			const spec = resolveModel(
-				buildConfiguredModelRegistry(configured.providers),
-				name,
-				provider,
-			);
-			if (!spec) {
-				sendError(id, {
-					code: RPC_ERROR_CODE.INVALID_PARAMS,
-					message: `unknown model: ${name}`,
-				});
-				return;
-			}
-			if (provider === "deepseek") name = spec.id;
-		}
-		const baseConfig =
-			scope === "session"
-				? mergeModelOverride(configured, state.sessionModelOverride)
-				: configured;
-		const inheritedUnsupportedFast =
-			["google", "deepseek"].includes(provider) &&
-			params.fast === undefined &&
-			baseConfig.fast === true;
-		const candidate = {
-			...baseConfig,
-			provider,
-			name,
-			reasoning: reasoning ?? baseConfig.reasoning,
-			fast: inheritedUnsupportedFast ? false : (params.fast ?? baseConfig.fast),
-		};
-		// Validate the exact inherited values that will be persisted.
-		try {
-			if (["google", "deepseek"].includes(provider) && params.fast === true)
-				throw new Error(
-					`${provider === "google" ? "Google" : "DeepSeek"} models do not support Fast mode`,
-				);
-			if (endpoint) {
-				if (reasoning && !endpoint.models[name]?.supports_reasoning)
-					throw new Error(`Reasoning is disabled for ${provider}/${name}`);
-				resolveConfiguredReasoning(candidate, provider, name);
-			}
-			candidate.reasoning = resolveReasoningEffort(candidate.reasoning);
-			if (params.fast !== undefined && !isModelFastMode(params.fast)) {
-				throw new Error('model.fast must be true, false, or "ultrafast"');
-			}
-			await validateFastSelection(provider, name, candidate.fast);
-		} catch (error) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.INVALID_PARAMS,
-				message: String(error),
-			});
-			return;
-		}
-		try {
-			let target: Awaited<ReturnType<typeof updateEnvironmentModel>> | null =
-				null;
-			if (scope === "config") {
-				target = await updateEnvironmentModel(state, workingDir, {
-					provider,
-					name,
-					...(reasoning ? { reasoning } : {}),
-					...(params.fast !== undefined || inheritedUnsupportedFast
-						? { fast: candidate.fast }
-						: {}),
-				});
-				clearSessionModelOverride(state);
-				await persistSessionModelOverride();
-			} else {
-				setSessionModelOverride(state, configured, {
-					provider,
-					name,
-					reasoning: resolveReasoningEffort(candidate.reasoning),
-					fast: candidate.fast,
-				});
-				await persistSessionModelOverride();
-			}
-			state.currentModelProvider = provider;
-			state.currentModelName = name;
-			state.currentModelSource = scope;
-			state.agent = null;
-			const updatedConfig = await resolveEffectiveModelConfig(
-				state,
-				workingDir,
-			);
-			const effectiveReasoning = resolveReasoningEffort(
-				updatedConfig.reasoning,
-			);
-			const effectiveFast = effectiveFastMode({
-				provider,
-				model: name,
-				requested: updatedConfig.fast,
-			});
-			const result: ModelSetResult = {
-				provider,
-				name,
-				source: scope,
-				...(effectiveReasoning ? { reasoning: effectiveReasoning } : {}),
-				...(updatedConfig.fast !== undefined ? { fast: effectiveFast } : {}),
-			};
-			sendRequestResult("model.set", id, result);
-			const persistence =
-				scope === "config" && target
-					? ` scope=${target.scope} path=${target.path}`
-					: " scope=session";
-			log(
-				`model.set ${provider}/${name}${effectiveReasoning ? ` reasoning=${effectiveReasoning}` : ""}${persistence}`,
-			);
-		} catch (error) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-				message: String(error),
-			});
-		}
-	};
+		});
 
 	return { handleModelList, handleModelSet };
 };

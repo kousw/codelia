@@ -1,7 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ConversationApprovalContext } from "@codelia/core";
 import type { RunInput } from "@codelia/protocol";
 import { resolveStoragePaths } from "@codelia/storage";
@@ -15,6 +14,8 @@ import {
 import type { ReviewInspectContext } from "./review-inspector";
 import {
 	createReviewCredentialDetector,
+	hasDisallowedReviewControls,
+	isPrivateReviewFileUrl,
 	reviewUrlReferences,
 } from "./review-privacy";
 import { analyzeShell, singleCommandWords } from "./shell-analysis";
@@ -356,14 +357,8 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 			: word;
 		return operand !== undefined && isPrivatePath(operand);
 	};
-	const privateFileUrl = (url: URL): boolean => {
-		if (url.protocol !== "file:") return false;
-		try {
-			return isPrivatePath(fileURLToPath(url));
-		} catch {
-			return false;
-		}
-	};
+	const privateFileUrl = (url: URL): boolean =>
+		isPrivateReviewFileUrl(url, isPrivatePath);
 	const checkOperands = (
 		operands: readonly string[],
 		location: ReviewEvidenceLocation,
@@ -426,7 +421,7 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 				location,
 				position,
 			);
-		if (/[\p{Cc}\p{Cf}]/u.test(normalized.replace(/[\t\r\n]/g, "")))
+		if (hasDisallowedReviewControls(value))
 			throw new ReviewFailureError(
 				"review_evidence_unsupported_characters",
 				undefined,

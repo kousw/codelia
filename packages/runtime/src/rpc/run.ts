@@ -615,7 +615,7 @@ export const createRunHandlers = ({
 					sessionId: requestedSessionId,
 				});
 				sessionId = requestedSessionId;
-				state.attachments?.discardDraft();
+				await state.attachments?.discardDraft();
 				state.sessionId = sessionId;
 				loadedSessionState = true;
 			} else if (
@@ -631,7 +631,7 @@ export const createRunHandlers = ({
 					loadedSessionState = true;
 				}
 			} else if (!state.sessionId) {
-				state.attachments?.bindDraft(sessionId);
+				await state.attachments?.bindDraft(sessionId);
 				state.sessionId = sessionId;
 			}
 			const switchedSession = previousSessionId !== sessionId;
@@ -639,13 +639,13 @@ export const createRunHandlers = ({
 			if (loadedSessionState && resumeState) {
 				const restoredTodos = readTodosFromSessionMeta(resumeState.meta);
 				if (restoredTodos.length > 0) {
-					setTodosForSession(sessionId, restoredTodos);
+					setTodosForSession(sessionId, restoredTodos, state.todoStore);
 				} else {
-					clearTodosForSession(sessionId);
+					clearTodosForSession(sessionId, state.todoStore);
 				}
 				state.sessionMeta = toMetaObject(resumeState.meta) ?? null;
 			} else if (switchedSession) {
-				clearTodosForSession(sessionId);
+				clearTodosForSession(sessionId, state.todoStore);
 				state.sessionMeta = null;
 			}
 			const runMeta = toMetaObject(params.meta);
@@ -1046,7 +1046,7 @@ export const createRunHandlers = ({
 							}
 							const sessionMeta = mergeTodosIntoSessionMeta(
 								state.sessionMeta ?? undefined,
-								getTodosForSession(sessionId),
+								getTodosForSession(sessionId, state.todoStore),
 							);
 							const sessionMetaWithModelOverride =
 								mergeSessionModelOverrideIntoMeta(
@@ -1667,26 +1667,22 @@ export const createRunHandlers = ({
 				});
 				return;
 			}
-			state.attachments?.discardDraft();
+			await state.attachments?.discardDraft();
 			goals?.disarm();
 			state.sessionId = sessionId;
 			state.sessionMeta = toMetaObject(opened.meta) ?? null;
 			state.sessionAppend = null;
 			applySessionModelOverrideFromMeta(state, opened.meta);
-			// Drop any previous session's history and model; the next run.start
-			// restores this session's history into a fresh Agent.
-			state.agent = null;
+			// Drop any previous session's history and model; preserve workspace-scoped
+			// approvals (such as project MCP startup approval) across session switches.
+			state.invalidateAgentCache("session");
 			sendRequestResult("session.open", id, {
 				session_id: sessionId,
 			} satisfies SessionOpenResult);
 			log(`session.open ${sessionId}`);
 		};
-		const queued = runStartQueue.then(open, open);
-		runStartQueue = queued.then(
-			() => undefined,
-			() => undefined,
-		);
-		sessionOpenSettled = runStartQueue;
+		const queued = serializeAdmission(open);
+		sessionOpenSettled = queued.catch(() => undefined);
 		return queued;
 	};
 

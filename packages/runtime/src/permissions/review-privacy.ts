@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 const credentialShape =
 	/-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:sk-|gh[pousr]_|xox[baprs]-)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{16,}\b/u;
 const credentialAssignment =
@@ -65,6 +67,24 @@ export function createReviewCredentialDetector(): (value: string) => boolean {
 		);
 	};
 }
+
+export const hasDisallowedReviewControls = (value: string): boolean =>
+	/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(
+		value.normalize("NFKC").replace(/[\t\r\n]/g, ""),
+	);
+
+export const isPrivateReviewFileUrl = (
+	url: URL,
+	isPrivatePath: (filePath: string) => boolean,
+): boolean => {
+	if (url.protocol !== "file:") return false;
+	try {
+		return isPrivatePath(fileURLToPath(url));
+	} catch {
+		// Fail closed on malformed/unconvertible file:// URLs.
+		return true;
+	}
+};
 
 export const containsReviewCredential = (value: string): boolean =>
 	createReviewCredentialDetector()(value);

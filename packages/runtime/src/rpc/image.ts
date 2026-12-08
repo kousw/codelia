@@ -397,14 +397,15 @@ export function createImageHandlers(state: RuntimeState) {
 					return;
 				}
 			}
-			if (state.activeRunId)
-				throw new ImageGenerationError(
-					"A run started; image settings were not changed. Try again after it finishes.",
-				);
-			const target = await updateImageGeneration(root, config);
-			state.agent = null;
-			state.tools = null;
-			state.toolDefinitions = null;
+			const target = await state.withAdmissionLock(async () => {
+				if (state.activeRunId)
+					throw new ImageGenerationError(
+						"A run started; image settings were not changed. Try again after it finishes.",
+					);
+				const saved = await updateImageGeneration(root, config);
+				state.invalidateAgentCache();
+				return saved;
+			});
 			const scope = target.scope === "project" ? "project" : "user";
 			sendRequestResult("image.model.configure", id, {
 				...next,

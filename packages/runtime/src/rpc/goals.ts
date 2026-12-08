@@ -361,7 +361,7 @@ export class GoalController {
 					});
 					if (fresh) {
 						this.state.sessionId = key;
-						this.state.attachments?.bindDraft(key);
+						await this.state.attachments?.bindDraft(key);
 					}
 					sessionId = key;
 					if (created) this.arm(goal);

@@ -182,7 +182,7 @@ test("upload bounds, content validation, pins and draft replacement release stag
 			"SHA-256 mismatch",
 		);
 		const id = await f.upload("good", original);
-		f.transfer.bindDraft("first");
+		await f.transfer.bindDraft("first");
 		const unpin = await f.transfer.pin([id], "first");
 		currentTime += 1100;
 		await f.transfer.cancel(id, "first");
@@ -197,10 +197,10 @@ test("upload bounds, content validation, pins and draft replacement release stag
 			"unavailable",
 		);
 		const newId = await f.upload("next-draft", original);
-		f.transfer.discardDraft();
+		await f.transfer.discardDraft();
 		await expect(f.transfer.finish(newId, null)).rejects.toThrow("expired");
 		const empty = await f.upload("empty", Buffer.alloc(0));
-		f.transfer.bindDraft("second");
+		await f.transfer.bindDraft("second");
 		await f.transfer.claim([empty], "second");
 		await expect(f.transfer.read(empty, "second", 0, 1)).resolves.toEqual(
 			Buffer.alloc(0),

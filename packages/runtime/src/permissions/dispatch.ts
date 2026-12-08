@@ -937,7 +937,8 @@ export class ApprovalDispatcher {
 					? "review_evidence_unavailable"
 					: "review_unavailable",
 				diagnostic,
-				phase === "review_preparation_failed" &&
+				(phase === "review_preparation_failed" ||
+					diagnostic.location === "reviewer_packet") &&
 					isReviewPrivacyFailure(diagnostic.code)
 					? "private_evidence"
 					: undefined,

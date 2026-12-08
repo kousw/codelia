@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { Tool } from "@codelia/core";
+import type { ContentPart, Tool, ToolResult } from "@codelia/core";
 import type { JSONSchema7 } from "json-schema";
 import type { ResolvedMcpServerConfig } from "../config";
 import type { McpClient } from "./client";
@@ -7,6 +7,38 @@ import type { McpClient } from "./client";
 const MAX_SCHEMA_SIZE_BYTES = 64 * 1024;
 const MAX_TOOL_OUTPUT_CHARS = 100_000;
 const MAX_TOOLS_LIST_PAGES = 100;
+const MAX_MCP_BINARY_BYTES = 5 * 1024 * 1024;
+
+type SupportedImageMediaType =
+	| "image/png"
+	| "image/jpeg"
+	| "image/webp"
+	| "image/gif";
+
+const SUPPORTED_IMAGE_MEDIA_TYPES = new Set<SupportedImageMediaType>([
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+	"image/gif",
+]);
+
+const normalizeImageMediaType = (
+	value: unknown,
+): SupportedImageMediaType | null => {
+	if (typeof value !== "string") return null;
+	const normalized = value.split(";")[0]?.trim().toLowerCase() ?? "";
+	if (normalized === "image/jpg") return "image/jpeg";
+	return SUPPORTED_IMAGE_MEDIA_TYPES.has(normalized as SupportedImageMediaType)
+		? (normalized as SupportedImageMediaType)
+		: null;
+};
+
+const estimateBase64Bytes = (base64: string): number => {
+	const cleaned = base64.trim();
+	if (!cleaned) return 0;
+	const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+	return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+};
 
 export type McpToolDescriptor = {
 	name: string;
@@ -64,15 +96,118 @@ const normalizeSchema = (value: unknown): JSONSchema7 => {
 	return value as JSONSchema7;
 };
 
-const stringifyMcpContentItem = (value: unknown): string => {
-	if (typeof value === "string") return value;
-	if (!isRecord(value)) return JSON.stringify(value);
-	if (typeof value.text === "string") return value.text;
-	try {
-		return JSON.stringify(value);
-	} catch {
-		return String(value);
+const convertMcpContentItem = (
+	value: unknown,
+): { part: ContentPart; display: string } => {
+	if (typeof value === "string") {
+		return { part: { type: "text", text: value }, display: value };
 	}
+	if (!isRecord(value)) {
+		const text = JSON.stringify(value) ?? String(value);
+		return { part: { type: "text", text }, display: text };
+	}
+	const itemType = typeof value.type === "string" ? value.type : "";
+	if (itemType === "image" && typeof value.data === "string") {
+		const rawMime =
+			typeof value.mimeType === "string"
+				? value.mimeType
+				: typeof value.mime_type === "string"
+					? value.mime_type
+					: "";
+		const mediaType = normalizeImageMediaType(rawMime);
+		const data = value.data.trim();
+		const approxBytes = estimateBase64Bytes(data);
+		if (mediaType && data && approxBytes <= MAX_MCP_BINARY_BYTES) {
+			return {
+				part: {
+					type: "image_url",
+					image_url: {
+						url: `data:${mediaType};base64,${data}`,
+						media_type: mediaType,
+					},
+				},
+				display: `[MCP image: ${mediaType}, ${approxBytes} bytes]`,
+			};
+		}
+		const placeholder = `[MCP image omitted: ${rawMime || "unknown"}, ${approxBytes} bytes]`;
+		return { part: { type: "text", text: placeholder }, display: placeholder };
+	}
+	if (itemType === "audio" && typeof value.data === "string") {
+		const rawMime =
+			typeof value.mimeType === "string"
+				? value.mimeType
+				: typeof value.mime_type === "string"
+					? value.mime_type
+					: "audio/*";
+		const approxBytes = estimateBase64Bytes(value.data);
+		const placeholder = `[MCP audio: ${rawMime}, ${approxBytes} bytes]`;
+		return { part: { type: "text", text: placeholder }, display: placeholder };
+	}
+	if (itemType === "resource" && isRecord(value.resource)) {
+		const resource = value.resource;
+		const uri = typeof resource.uri === "string" ? resource.uri : undefined;
+		const rawMime =
+			typeof resource.mimeType === "string"
+				? resource.mimeType
+				: typeof resource.mime_type === "string"
+					? resource.mime_type
+					: "";
+		if (typeof resource.text === "string") {
+			const text = uri
+				? `[MCP resource: ${uri}]\n${resource.text}`
+				: resource.text;
+			return { part: { type: "text", text }, display: text };
+		}
+		if (typeof resource.blob === "string") {
+			const data = resource.blob.trim();
+			const approxBytes = estimateBase64Bytes(data);
+			const imageMediaType = normalizeImageMediaType(rawMime);
+			if (imageMediaType && data && approxBytes <= MAX_MCP_BINARY_BYTES) {
+				return {
+					part: {
+						type: "image_url",
+						image_url: {
+							url: `data:${imageMediaType};base64,${data}`,
+							media_type: imageMediaType,
+						},
+					},
+					display: `[MCP resource image: ${uri ?? imageMediaType}, ${approxBytes} bytes]`,
+				};
+			}
+			const normalizedMime = rawMime.split(";")[0]?.trim().toLowerCase() ?? "";
+			if (
+				normalizedMime === "application/pdf" &&
+				data &&
+				approxBytes <= MAX_MCP_BINARY_BYTES
+			) {
+				return {
+					part: {
+						type: "document",
+						source: {
+							data,
+							media_type: "application/pdf",
+						},
+					},
+					display: `[MCP resource document: ${uri ?? "document.pdf"}, ${approxBytes} bytes]`,
+				};
+			}
+			const placeholder = `[MCP resource omitted: ${uri ?? "embedded"} (${rawMime || "application/octet-stream"}, ${approxBytes} bytes)]`;
+			return {
+				part: { type: "text", text: placeholder },
+				display: placeholder,
+			};
+		}
+	}
+	if (typeof value.text === "string") {
+		return { part: { type: "text", text: value.text }, display: value.text };
+	}
+	let text: string;
+	try {
+		text = JSON.stringify(value);
+	} catch {
+		text = String(value);
+	}
+	return { part: { type: "text", text }, display: text };
 };
 
 const truncateText = (value: string, maxChars: number): string => {
@@ -80,41 +215,93 @@ const truncateText = (value: string, maxChars: number): string => {
 	return `${value.slice(0, maxChars)}\n[truncated]`;
 };
 
-const toolResultToText = (value: unknown): string => {
-	if (typeof value === "string") return value;
+const convertMcpToolResult = (
+	value: unknown,
+): { result: ToolResult; errorText: string } => {
+	if (typeof value === "string") {
+		const text = truncateText(value, MAX_TOOL_OUTPUT_CHARS);
+		return {
+			result: { type: "text", text: text || "(empty result)" },
+			errorText: text,
+		};
+	}
 	if (!isRecord(value)) {
+		let text: string;
 		try {
-			return JSON.stringify(value);
+			text = JSON.stringify(value);
 		} catch {
-			return String(value);
+			text = String(value);
 		}
+		const truncated = truncateText(text, MAX_TOOL_OUTPUT_CHARS);
+		return {
+			result: { type: "text", text: truncated || "(empty result)" },
+			errorText: truncated,
+		};
 	}
 
 	const content = Array.isArray(value.content) ? value.content : null;
 	if (content?.length) {
-		return truncateText(
-			content
-				.map((entry) => stringifyMcpContentItem(entry))
+		const converted = content.map((entry) => convertMcpContentItem(entry));
+		const hasMultimodal = converted.some((entry) => entry.part.type !== "text");
+		const displayText = truncateText(
+			converted
+				.map((entry) => entry.display)
 				.join("\n")
 				.trim(),
 			MAX_TOOL_OUTPUT_CHARS,
 		);
+		if (!hasMultimodal) {
+			return {
+				result: { type: "text", text: displayText || "(empty result)" },
+				errorText: displayText,
+			};
+		}
+		let remainingTextChars = MAX_TOOL_OUTPUT_CHARS;
+		const parts: ContentPart[] = [];
+		for (const entry of converted) {
+			if (entry.part.type === "text") {
+				if (remainingTextChars <= 0) continue;
+				const text = truncateText(entry.part.text, remainingTextChars);
+				remainingTextChars = Math.max(0, remainingTextChars - text.length);
+				if (text) parts.push({ type: "text", text });
+			} else {
+				parts.push(entry.part);
+			}
+		}
+		return {
+			result: {
+				type: "parts",
+				parts,
+				display_content: displayText || "(multimodal MCP result)",
+			},
+			errorText: displayText,
+		};
 	}
 	if (value.structuredContent !== undefined) {
+		let text: string;
 		try {
-			return truncateText(
+			text = truncateText(
 				JSON.stringify(value.structuredContent),
 				MAX_TOOL_OUTPUT_CHARS,
 			);
 		} catch {
-			return String(value.structuredContent);
+			text = String(value.structuredContent);
 		}
+		return {
+			result: { type: "text", text: text || "(empty result)" },
+			errorText: text,
+		};
 	}
+	let text: string;
 	try {
-		return truncateText(JSON.stringify(value), MAX_TOOL_OUTPUT_CHARS);
+		text = truncateText(JSON.stringify(value), MAX_TOOL_OUTPUT_CHARS);
 	} catch {
-		return truncateText(String(value), MAX_TOOL_OUTPUT_CHARS);
+		text = truncateText(String(value), MAX_TOOL_OUTPUT_CHARS);
 	}
+	return {
+		result: { type: "text", text: text || "(empty result)" },
+		errorText: text,
+	};
 };
 
 const parseNextCursor = (value: unknown): string | undefined => {
@@ -210,13 +397,13 @@ export const createMcpToolAdapter = (params: {
 					signal: ctx.signal,
 				},
 			);
-			const text = toolResultToText(response);
+			const { result, errorText } = convertMcpToolResult(response);
 			if (isCallErrorResult(response)) {
 				throw new Error(
-					text || `MCP tool call failed (${serverId}/${tool.name})`,
+					errorText || `MCP tool call failed (${serverId}/${tool.name})`,
 				);
 			}
-			return { type: "text", text: text || "(empty result)" };
+			return result;
 		},
 	};
 };

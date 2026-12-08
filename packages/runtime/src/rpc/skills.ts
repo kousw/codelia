@@ -45,47 +45,63 @@ export const createSkillsHandlers = ({
 			}
 		}
 
-		const canReuseStateResolver =
-			!requestedCwd || requestedCwd === state.runtimeWorkingDir;
-		let resolver: SkillsResolver | null = canReuseStateResolver
-			? state.skillsResolver
-			: null;
-		if (!resolver) {
+		await state.withAdmissionLock(async () => {
+			if (!forceReload) {
+				const cachedCatalog = state.skillsCatalogByCwd.get(workingDir);
+				if (cachedCatalog) {
+					sendRequestResult("skills.list", id, {
+						skills: cachedCatalog.skills,
+						errors: cachedCatalog.errors,
+						truncated: cachedCatalog.truncated,
+					} satisfies SkillsListResult);
+					return;
+				}
+			}
+
+			const canReuseStateResolver =
+				!requestedCwd || requestedCwd === state.runtimeWorkingDir;
+			let resolver: SkillsResolver | null = canReuseStateResolver
+				? state.skillsResolver
+				: null;
+			if (!resolver) {
+				try {
+					resolver = await SkillsResolver.create({
+						workingDir,
+						config: await resolveEnvironmentSkillsConfig(state, workingDir),
+						reader: await runtimeResourceReader(state, workingDir),
+					});
+				} catch (error) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+						message: `skills resolver init failed: ${String(error)}`,
+					});
+					return;
+				}
+				if (canReuseStateResolver) {
+					state.skillsResolver = resolver;
+					state.runtimeWorkingDir = workingDir;
+				}
+			}
+
 			try {
-				resolver = await SkillsResolver.create({
-					workingDir,
-					config: await resolveEnvironmentSkillsConfig(state, workingDir),
-					reader: await runtimeResourceReader(state, workingDir),
+				const catalog = await resolver.getCatalog({ forceReload });
+				state.updateSkillsSnapshot(workingDir, resolver.getSnapshot(), {
+					updateLoadedVersions: canReuseStateResolver,
 				});
+				const result: SkillsListResult = {
+					skills: catalog.skills,
+					errors: catalog.errors,
+					truncated: catalog.truncated,
+				};
+				sendRequestResult("skills.list", id, result);
 			} catch (error) {
+				log(`skills.list error: ${String(error)}`);
 				sendError(id, {
 					code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-					message: `skills resolver init failed: ${String(error)}`,
+					message: `skills list failed: ${String(error)}`,
 				});
-				return;
 			}
-			if (canReuseStateResolver) {
-				state.skillsResolver = resolver;
-				state.runtimeWorkingDir = workingDir;
-			}
-		}
-
-		try {
-			const catalog = await resolver.getCatalog({ forceReload });
-			state.updateSkillsSnapshot(workingDir, resolver.getSnapshot());
-			const result: SkillsListResult = {
-				skills: catalog.skills,
-				errors: catalog.errors,
-				truncated: catalog.truncated,
-			};
-			sendRequestResult("skills.list", id, result);
-		} catch (error) {
-			log(`skills.list error: ${String(error)}`);
-			sendError(id, {
-				code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-				message: `skills list failed: ${String(error)}`,
-			});
-		}
+		});
 	};
 
 	return { handleSkillsList };

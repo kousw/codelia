@@ -11,6 +11,7 @@ import {
 } from "@codelia/protocol";
 import { DEFAULT_OAUTH_REFRESH_TIMEOUT_MS } from "@codelia/storage";
 import { type ResolvedMcpServerConfig, resolveMcpServers } from "../config";
+import { SERVER_NAME, SERVER_VERSION } from "../constants";
 import type { ShellChild } from "../permissions/shell-backend";
 import {
 	MCP_AUTH_VERSION,
@@ -148,6 +149,8 @@ export class McpManager {
 	private readonly clients = new Set<McpClient>();
 	private readonly authStore = new McpAuthStore();
 	private startPromise: Promise<void> | null = null;
+	private initChain: Promise<void> = Promise.resolve();
+	private initialized = false;
 	private closePromise: Promise<void> | null = null;
 	private closed = false;
 	private readonly shutdownController = new AbortController();
@@ -158,14 +161,29 @@ export class McpManager {
 
 	constructor(private readonly options: ManagerOptions) {}
 
+	private enqueueInit(task: () => Promise<void>): Promise<void> {
+		const next = this.initChain.then(task, task);
+		this.initChain = next.then(
+			() => undefined,
+			() => undefined,
+		);
+		return next;
+	}
+
 	start(connectOptions?: McpConnectOptions): Promise<void> {
 		if (this.closed) return Promise.reject(new Error("MCP manager is closed"));
 		if (connectOptions?.requestOAuthTokens) {
 			this.requestOAuthTokensCallback = connectOptions.requestOAuthTokens;
 		}
 		const wantsOAuthFlow = !!connectOptions?.requestOAuthTokens;
-		if (!this.startPromise || (wantsOAuthFlow && !this.startedWithOAuthFlow)) {
-			this.startPromise = this.initialize(connectOptions);
+		if (!this.startPromise) {
+			this.startPromise = this.enqueueInit(() =>
+				this.initialize(connectOptions),
+			);
+		} else if (wantsOAuthFlow && !this.startedWithOAuthFlow) {
+			this.startPromise = this.enqueueInit(() =>
+				this.retryAuthRequiredServers(connectOptions),
+			);
 		}
 		return this.startPromise;
 	}
@@ -202,6 +220,7 @@ export class McpManager {
 	}
 
 	private async initialize(connectOptions?: McpConnectOptions): Promise<void> {
+		if (this.closed || this.initialized) return;
 		this.servers.clear();
 		this.discoveredOAuth.clear();
 		this.startedWithOAuthFlow = !!connectOptions?.requestOAuthTokens;
@@ -212,6 +231,7 @@ export class McpManager {
 			this.options.log(
 				`failed to resolve mcp servers: ${describeError(error)}`,
 			);
+			this.initialized = true;
 			return;
 		}
 		if (this.closed) return;
@@ -243,6 +263,32 @@ export class McpManager {
 			.filter((config) => config.enabled)
 			.map((config) => this.connectServer(config.id, connectOptions));
 		await Promise.allSettled(tasks);
+		this.initialized = true;
+	}
+
+	private async retryAuthRequiredServers(
+		connectOptions?: McpConnectOptions,
+	): Promise<void> {
+		if (this.closed || this.startedWithOAuthFlow) return;
+		this.startedWithOAuthFlow = true;
+		const authRequiredIds = Array.from(this.servers.entries())
+			.filter(
+				([, runtime]) =>
+					runtime.config.enabled && runtime.state === "auth_required",
+			)
+			.map(([id]) => id);
+		if (authRequiredIds.length === 0) return;
+		try {
+			this.authFile = await this.authStore.load();
+		} catch (error) {
+			this.options.log(
+				`failed to reload mcp-auth.json: ${describeError(error)}`,
+			);
+		}
+		if (this.closed) return;
+		await Promise.allSettled(
+			authRequiredIds.map((id) => this.connectServer(id, connectOptions)),
+		);
 	}
 
 	private async connectServer(
@@ -269,8 +315,8 @@ export class McpManager {
 					{
 						protocolVersion,
 						clientInfo: {
-							name: "codelia-runtime",
-							version: "0.1.0",
+							name: SERVER_NAME,
+							version: SERVER_VERSION,
 						},
 						capabilities: {},
 					},

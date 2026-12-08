@@ -350,15 +350,18 @@ export const createRuntimeHandlers = ({
 		}
 		const workingDir =
 			state.lastUiContext?.cwd ?? state.runtimeWorkingDir ?? process.cwd();
-		const modelTarget = await updateEnvironmentModel(state, workingDir, {
-			provider,
-			name: selectedModel,
+		const modelTarget = await state.withAdmissionLock(async () => {
+			const target = await updateEnvironmentModel(state, workingDir, {
+				provider,
+				name: selectedModel,
+			});
+			state.sessionModelOverride = null;
+			state.currentModelProvider = provider;
+			state.currentModelName = selectedModel;
+			state.currentModelSource = "config";
+			state.invalidateAgentCache();
+			return target;
 		});
-		state.sessionModelOverride = null;
-		state.currentModelProvider = provider;
-		state.currentModelName = selectedModel;
-		state.currentModelSource = "config";
-		state.agent = null;
 		log(
 			`startup onboarding completed: ${provider}/${selectedModel} scope=${modelTarget.scope} path=${modelTarget.path}`,
 		);
@@ -634,13 +637,6 @@ export const createRuntimeHandlers = ({
 	};
 
 	const handleThemeSet = async (id: string, raw: unknown): Promise<void> => {
-		if (state.activeRunId) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.RUNTIME_BUSY,
-				message: "runtime busy",
-			});
-			return;
-		}
 		const parsed = parseRequestParams("theme.set", raw);
 		if (!parsed.ok) return sendError(id, parsed.error);
 		const name = parsed.params.name.trim().toLowerCase();
@@ -658,22 +654,31 @@ export const createRuntimeHandlers = ({
 			});
 			return;
 		}
-		const workingDir =
-			state.lastUiContext?.cwd ?? state.runtimeWorkingDir ?? process.cwd();
-		try {
-			const target = await updateEnvironmentTuiTheme(state, workingDir, name);
-			sendRequestResult("theme.set", id, {
-				name,
-				scope: target.scope,
-				path: target.path,
-			});
-			log(`theme.set ${name} scope=${target.scope} path=${target.path}`);
-		} catch (error) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-				message: String(error),
-			});
-		}
+		await state.withAdmissionLock(async () => {
+			if (state.activeRunId) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.RUNTIME_BUSY,
+					message: "runtime busy",
+				});
+				return;
+			}
+			const workingDir =
+				state.lastUiContext?.cwd ?? state.runtimeWorkingDir ?? process.cwd();
+			try {
+				const target = await updateEnvironmentTuiTheme(state, workingDir, name);
+				sendRequestResult("theme.set", id, {
+					name,
+					scope: target.scope,
+					path: target.path,
+				});
+				log(`theme.set ${name} scope=${target.scope} path=${target.path}`);
+			} catch (error) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+					message: String(error),
+				});
+			}
+		});
 	};
 
 	const handleAuthLogout = createAuthLogoutHandler({ state, log });

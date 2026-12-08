@@ -1,11 +1,65 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import type { Tool } from "@codelia/core";
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
+import { isPublicImageAddress } from "../image-generation/source-reader";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BYTES = 200_000;
 const MAX_MAX_BYTES = 1_000_000;
+const MAX_REDIRECT_HOPS = 5;
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+const createAbortError = (message = "webfetch aborted"): Error => {
+	const error = new Error(message);
+	error.name = "AbortError";
+	return error;
+};
+
+const isBlockedHostname = (hostname: string): boolean => {
+	const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	if (!host) return true;
+	if (
+		host === "localhost" ||
+		host.endsWith(".localhost") ||
+		host.endsWith(".local") ||
+		host.endsWith(".internal")
+	) {
+		return true;
+	}
+	if (isIP(host) !== 0) {
+		return !isPublicImageAddress(host);
+	}
+	return false;
+};
+
+const validatePublicDestination = async (url: URL): Promise<string | null> => {
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		return `Unsupported URL protocol: ${url.protocol}`;
+	}
+	const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	if (isBlockedHostname(host)) {
+		return `Blocked private or local URL host: ${url.hostname}`;
+	}
+	if (isIP(host) === 0) {
+		try {
+			const addresses = await lookup(host, { all: true, verbatim: true });
+			if (
+				addresses.length > 0 &&
+				addresses.some((entry) => !isPublicImageAddress(entry.address))
+			) {
+				return `Blocked private or local URL destination: ${url.hostname}`;
+			}
+		} catch {
+			// DNS lookup failure is deferred to fetch() so offline/mocked tests and
+			// standard DNS error classification continue to operate normally.
+		}
+	}
+	return null;
+};
 
 type OutputFormat = "markdown" | "text" | "html";
 type WebfetchErrorKind =
@@ -391,15 +445,19 @@ export const createWebfetchTool = (): Tool =>
 					`Max response bytes to keep. Default ${DEFAULT_MAX_BYTES}, Max ${MAX_MAX_BYTES}.`,
 				),
 		}),
-		execute: async (input) => {
+		execute: async (input, ctx) => {
+			if (ctx.signal?.aborted) {
+				throw createAbortError();
+			}
 			let url: URL;
 			try {
 				url = new URL(input.url);
 			} catch {
 				return `Invalid URL: ${input.url}`;
 			}
-			if (url.protocol !== "http:" && url.protocol !== "https:") {
-				return `Unsupported URL protocol: ${url.protocol}`;
+			const initialBlock = await validatePublicDestination(url);
+			if (initialBlock) {
+				return initialBlock;
 			}
 
 			const timeoutMs = input.timeout_ms ?? DEFAULT_TIMEOUT_MS;
@@ -407,19 +465,56 @@ export const createWebfetchTool = (): Tool =>
 			const outputFormat: OutputFormat = input.output_format ?? "markdown";
 			const startedAt = Date.now();
 			const controller = new AbortController();
-			const timeout = setTimeout(() => controller.abort(), timeoutMs);
+			let timedOut = false;
+			const timeout = setTimeout(() => {
+				timedOut = true;
+				controller.abort();
+			}, timeoutMs);
+			const onCallerAbort = (): void => {
+				controller.abort(ctx.signal?.reason);
+			};
+			ctx.signal?.addEventListener("abort", onCallerAbort, { once: true });
+			if (ctx.signal?.aborted) {
+				onCallerAbort();
+			}
 
 			try {
-				const response = await fetch(url, {
-					redirect: "follow",
-					signal: controller.signal,
-					headers: {
-						Accept:
-							outputFormat === "html"
-								? "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"
-								: "text/html,text/plain,application/xhtml+xml;q=0.9,*/*;q=0.7",
-					},
-				});
+				const headers = {
+					Accept:
+						outputFormat === "html"
+							? "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"
+							: "text/html,text/plain,application/xhtml+xml;q=0.9,*/*;q=0.7",
+				};
+				let currentUrl = url;
+				let response: Response | null = null;
+				for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+					response = await fetch(currentUrl, {
+						redirect: "manual",
+						signal: controller.signal,
+						headers,
+					});
+					const location = response.headers.get("location");
+					if (!REDIRECT_STATUSES.has(response.status) || !location) {
+						break;
+					}
+					if (hop === MAX_REDIRECT_HOPS) {
+						return `Too many redirects fetching URL: ${input.url}`;
+					}
+					let nextUrl: URL;
+					try {
+						nextUrl = new URL(location, currentUrl);
+					} catch {
+						return `Invalid redirect URL: ${location}`;
+					}
+					const redirectBlock = await validatePublicDestination(nextUrl);
+					if (redirectBlock) {
+						return redirectBlock;
+					}
+					currentUrl = nextUrl;
+				}
+				if (!response) {
+					return `Error fetching URL [network_error]: empty response`;
+				}
 				const contentType = response.headers.get("content-type") ?? "";
 				const normalizedContentType = contentType.toLowerCase();
 				if (contentType && !isTextualContentType(normalizedContentType)) {
@@ -446,7 +541,7 @@ export const createWebfetchTool = (): Tool =>
 
 				return {
 					url: input.url,
-					final_url: response.url || input.url,
+					final_url: response.url || currentUrl.toString(),
 					status: response.status,
 					ok: response.ok,
 					content_type: contentType || null,
@@ -458,10 +553,14 @@ export const createWebfetchTool = (): Tool =>
 					duration_ms: durationMs,
 				};
 			} catch (error) {
+				if (!timedOut && ctx.signal?.aborted) {
+					throw createAbortError();
+				}
 				const classified = classifyFetchError(error, timeoutMs);
 				return `Error fetching URL [${classified.kind}]: ${classified.detail}`;
 			} finally {
 				clearTimeout(timeout);
+				ctx.signal?.removeEventListener("abort", onCallerAbort);
 			}
 		},
 	});
