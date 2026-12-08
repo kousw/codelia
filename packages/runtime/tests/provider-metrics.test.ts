@@ -249,3 +249,113 @@ test.each(Object.keys(transports) as (keyof typeof transports)[])(
 		}
 	},
 );
+
+test("GLM-5.4 streams a reasoning and tool turn with cached usage and runtime timing", async () => {
+	const model = "glm-5.4";
+	const events = [
+		{ choices: [{ delta: { reasoning_content: "plan " } }] },
+		{
+			choices: [
+				{
+					delta: {
+						tool_calls: [
+							{
+								index: 0,
+								id: "call-1",
+								type: "function",
+								function: { name: "lookup", arguments: "{" },
+							},
+						],
+					},
+				},
+			],
+		},
+		{
+			choices: [
+				{
+					delta: { tool_calls: [{ index: 0, function: { arguments: "}" } }] },
+					finish_reason: "tool_calls",
+				},
+			],
+		},
+		{
+			choices: [],
+			usage: {
+				prompt_tokens: 10,
+				prompt_tokens_details: { cached_tokens: 6 },
+				completion_tokens: 4,
+				total_tokens: 14,
+			},
+		},
+	];
+	const stream = events
+		.map((event) => `data: ${JSON.stringify({ model, ...event })}\n\n`)
+		.join("");
+	const chat = new ChatZai({
+		model,
+		apiKey: "fixture",
+		fetch: Object.assign(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				expect(String(input)).toBe(
+					"https://api.z.ai/api/paas/v4/chat/completions",
+				);
+				expect(JSON.parse(String(init?.body))).toMatchObject({
+					model,
+					stream: true,
+					tool_stream: true,
+					thinking: { type: "enabled" },
+					tools: [{ type: "function", function: { name: "lookup" } }],
+				});
+				return new Response(`${stream}data: [DONE]\n\n`);
+			},
+			{ preconnect: fetch.preconnect },
+		),
+	});
+	let now = 0;
+	const clock = spyOn(performance, "now").mockImplementation(
+		() => (now += 1000),
+	);
+	try {
+		const output = await chat.ainvoke({
+			messages: [{ role: "user", content: "look it up" }],
+			tools: [
+				{
+					name: "lookup",
+					description: "Look up a value",
+					parameters: { type: "object" },
+				},
+			],
+		});
+		expect(output.messages).toMatchObject([
+			{ role: "reasoning", content: "plan " },
+			{
+				role: "assistant",
+				tool_calls: [
+					{ id: "call-1", function: { name: "lookup", arguments: "{}" } },
+				],
+			},
+		]);
+		expect(output.stop_reason).toBe("tool_calls");
+		expect(output.usage).toEqual({
+			model,
+			input_tokens: 10,
+			input_cached_tokens: 6,
+			output_tokens: 4,
+			total_tokens: 14,
+		});
+		expect(
+			buildRunMetrics({
+				type: "llm.response",
+				run_id: "fixture",
+				seq: 1,
+				ts: "2026-12-08T00:00:00Z",
+				output,
+			}),
+		).toMatchObject({
+			timing: { time_to_first_token_ms: 1000, generation_duration_ms: 1000 },
+			output_tokens_per_second: 4,
+		});
+	} finally {
+		clock.mockRestore();
+	}
+});

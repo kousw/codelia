@@ -52,8 +52,47 @@ describe("zai serializer", () => {
 		});
 	});
 
-	test("serializes assistant tool-call replay followed by tool result", () => {
+	test("GLM-5.4 replays only adjacent Z.ai reasoning on its assistant turn", () => {
+		const reasoning = {
+			role: "reasoning",
+			content: " plan\n",
+			raw_item: { provider: "zai", field: "reasoning_content" },
+		} as const;
+		const assistant = { role: "assistant", content: "answer" } as const;
+		const user = { role: "user", content: "next" } as const;
+		const history: BaseMessage[] = [
+			reasoning,
+			assistant,
+			{
+				...reasoning,
+				raw_item: { provider: "moonshot", field: "reasoning_content" },
+			},
+			assistant,
+			reasoning,
+			user,
+			assistant,
+		];
+		expect(toZaiMessages(history, "glm-5.4")).toEqual([
+			{ ...assistant, reasoning_content: reasoning.content },
+			assistant,
+			user,
+			assistant,
+		]);
+		expect(toZaiMessages(history, "glm-5.3")).toEqual([
+			assistant,
+			assistant,
+			user,
+			assistant,
+		]);
+	});
+
+	test("GLM-5.4 replays reasoning and the tool call before its matching result", () => {
 		const messages: BaseMessage[] = [
+			{
+				role: "reasoning",
+				content: "use the tool",
+				raw_item: { provider: "zai", field: "reasoning_content" },
+			},
 			{
 				role: "assistant",
 				content: "I will call it.",
@@ -76,9 +115,10 @@ describe("zai serializer", () => {
 			},
 		];
 
-		expect(toZaiMessages(messages)).toEqual([
+		expect(toZaiMessages(messages, "glm-5.4")).toEqual([
 			{
 				role: "assistant",
+				reasoning_content: "use the tool",
 				content: "I will call it.",
 				tool_calls: [
 					{
