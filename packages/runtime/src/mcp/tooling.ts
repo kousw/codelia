@@ -85,6 +85,7 @@ export type McpToolIdentity = Readonly<{
 	serverId: string;
 	toolName: string;
 	publicName: string;
+	serverSource: "global" | "project";
 }>;
 
 const mcpToolIdentities = new WeakMap<Tool, McpToolIdentity>();
@@ -494,6 +495,7 @@ export const createMcpToolAdapter = (params: {
 			serverId,
 			toolName: tool.name,
 			publicName: mappedName,
+			serverSource: config.source,
 		}),
 	);
 	return adapted;

@@ -218,18 +218,27 @@ Rule fields:
 - `command`
 - `command_glob`
 - `skill_name`
+- `mcp_server` (exact MCP server id when `tool` is `"mcp"`)
+- `mcp_tool` (exact tool name or glob such as `"list_*"` when `tool` is `"mcp"`)
 
 ### `mcp`
 
-Configure MCP servers.
+Configure MCP servers and deferred tool discovery.
 
 ```json
 {
   "version": 1,
   "mcp": {
+    "tool_discovery": {
+      "mode": "auto",
+      "eager_threshold": 12,
+      "catalog": { "max_entries": 100, "max_bytes": 16384 },
+      "search": { "default_limit": 8, "max_limit": 20 }
+    },
     "servers": {
       "local-demo": {
         "transport": "stdio",
+        "tool_loading": "auto",
         "command": "uvx",
         "args": ["my-mcp"]
       },

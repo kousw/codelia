@@ -117,8 +117,25 @@ function privateLocationRevision(file: string): string {
 }
 
 const bindings = new WeakMap<PermissionRule, () => boolean>();
+const mcpAllowPermitsProjectServer = new WeakMap<PermissionRule, boolean>();
 export const localAllowStillCurrent = (rule: PermissionRule): boolean =>
 	bindings.get(rule)?.() ?? true;
+
+/**
+ * Personal global MCP allows apply automatically to global-origin MCP servers,
+ * and to project-origin MCP servers (including project overrides of a global ID)
+ * only when the workspace has explicit project allow trust.
+ */
+export const localAllowPermitsMcpSource = (
+	rule: PermissionRule,
+	serverSource?: "global" | "project",
+): boolean => {
+	if (serverSource === "global") return true;
+	if (serverSource === "project") {
+		return mcpAllowPermitsProjectServer.get(rule) === true;
+	}
+	return false;
+};
 
 export function localPermissionAllowRevision(
 	state: RuntimeState,
@@ -256,7 +273,20 @@ export async function resolveLocalPermissionAllows(
 		...(project.trusted ? project.rules : []),
 	];
 	if (!projectCurrent()) throw new Error("project_allow_trust_changed");
-	for (const rule of personal) bindings.set(rule, personalCurrent);
+	for (const rule of personal) {
+		bindings.set(rule, () => {
+			if (!personalCurrent()) return false;
+			if (!project.trusted) return true;
+			try {
+				return (
+					projectCurrent() && projectRevision(state, root) === project.revision
+				);
+			} catch {
+				return false;
+			}
+		});
+		mcpAllowPermitsProjectServer.set(rule, project.trusted);
+	}
 	for (const rule of projectRules) {
 		bindings.set(rule, () => {
 			try {
@@ -267,6 +297,7 @@ export async function resolveLocalPermissionAllows(
 				return false;
 			}
 		});
+		mcpAllowPermitsProjectServer.set(rule, true);
 	}
 	return [...personal, ...projectRules];
 }

@@ -4517,6 +4517,12 @@
 				},
 				"skill_name": {
 					"type": "string"
+				},
+				"mcp_server": {
+					"type": "string"
+				},
+				"mcp_tool": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -4544,6 +4550,12 @@
 					"type": "string"
 				},
 				"skill_name": {
+					"type": "string"
+				},
+				"mcp_server": {
+					"type": "string"
+				},
+				"mcp_tool": {
 					"type": "string"
 				}
 			},

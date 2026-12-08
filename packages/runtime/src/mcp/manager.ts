@@ -257,6 +257,7 @@ export class McpManager {
 			servers.push({
 				id,
 				transport: runtime.config.transport,
+				source: runtime.config.source,
 				enabled: runtime.config.enabled,
 				state: runtime.state,
 				configuredLoading: runtime.config.tool_loading,
@@ -289,6 +290,7 @@ export class McpManager {
 		const server: McpCatalogServerSnapshot = {
 			id: serverId,
 			transport: runtime.config.transport,
+			source: runtime.config.source,
 			enabled: runtime.config.enabled,
 			state: runtime.state,
 			configuredLoading: runtime.config.tool_loading,
