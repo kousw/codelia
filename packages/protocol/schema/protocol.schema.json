@@ -8279,6 +8279,9 @@
 				"approval": {
 					"type": "boolean"
 				},
+				"approval_subject": {
+					"type": "string"
+				},
 				"escalation": {
 					"type": "string",
 					"enum": [

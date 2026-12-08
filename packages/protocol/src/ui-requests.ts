@@ -60,6 +60,11 @@ export const UiPickRequestParamsSchema = z
 		/** Only set by a runtime that selects the structured approval path. */
 		approval: z.boolean().optional(),
 		/**
+		 * Structured approval subject (e.g. `"shell"`, `"apply_patch"`) when
+		 * `approval: true` and requesting execution approval (omitted for rule-save dialogs).
+		 */
+		approval_subject: z.string().optional(),
+		/**
 		 * Set only with `approval: true` when allowing runs one parent shell
 		 * command outside the sandbox as the login user. Clients may require a
 		 * deliberate choice instead of a default action; older clients ignore it.

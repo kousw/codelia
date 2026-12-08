@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	lstat,
+	mkdtemp,
+	readFile,
+	rm,
+	stat,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_VERSION } from "@codelia/config";
@@ -282,6 +291,90 @@ describe("@codelia/config-loader", () => {
 				{ tool: "skill_load", skill_name: "repo-review" },
 				{ tool: "skill_load", skill_name: "release-notes" },
 			]);
+		} finally {
+			await cleanupTempDir(dir);
+		}
+	});
+
+	test("mutators validate before writing and leave disk untouched on validation error", async () => {
+		const dir = await createTempDir();
+		try {
+			const configPath = path.join(dir, "config.json");
+			await updateModelConfig(configPath, {
+				provider: "openai",
+				name: "gpt-5.4",
+			});
+			const before = await readFile(configPath, "utf8");
+
+			// Invalid model.fast value must throw without overwriting config.json
+			await expect(
+				updateModelConfig(configPath, {
+					fast: "invalid-fast-mode" as unknown as boolean,
+				}),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(before);
+
+			// Invalid TUI color_scheme must throw without overwriting config.json
+			await expect(
+				updateTuiConfig(configPath, {
+					color_scheme: "neon" as unknown as "dark",
+				}),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(before);
+
+			// Invalid pre-existing field causes upsertMcpServerConfig / appendPermissionAllowRules to reject before writing
+			await writeFile(
+				configPath,
+				JSON.stringify({
+					version: CONFIG_VERSION,
+					tui: { color_scheme: "bad" },
+				}),
+				"utf8",
+			);
+			const invalidBefore = await readFile(configPath, "utf8");
+			await expect(
+				upsertMcpServerConfig(configPath, "demo", {
+					transport: "stdio",
+					command: "echo",
+				}),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(invalidBefore);
+			await expect(
+				appendPermissionAllowRules(configPath, [
+					{ tool: "bash", command: "ls" },
+				]),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(invalidBefore);
+		} finally {
+			await cleanupTempDir(dir);
+		}
+	});
+
+	test("atomic config writes preserve symlink target and existing file permissions", async () => {
+		const dir = await createTempDir();
+		try {
+			const targetPath = path.join(dir, "dotfiles-config.json");
+			const linkPath = path.join(dir, "config.json");
+			await writeFile(
+				targetPath,
+				`${JSON.stringify({ version: CONFIG_VERSION }, null, 2)}\n`,
+				"utf8",
+			);
+			await chmod(targetPath, 0o644);
+			await symlink(targetPath, linkPath);
+
+			await updateModelConfig(linkPath, {
+				provider: "openai",
+				name: "gpt-5.4",
+			});
+
+			// Symlink itself must remain intact and target file must receive the update
+			expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
+			const targetRaw = JSON.parse(await readFile(targetPath, "utf8"));
+			expect(targetRaw.model?.name).toBe("gpt-5.4");
+			if (process.platform !== "win32") {
+				expect((await stat(targetPath)).mode & 0o777).toBe(0o644);
+			}
 		} finally {
 			await cleanupTempDir(dir);
 		}
