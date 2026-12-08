@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveStoragePaths } from "@codelia/storage";
-import { AuthResolver } from "../src/auth/resolver";
+import { AuthResolver, SUPPORTED_PROVIDERS } from "../src/auth/resolver";
 import { AuthStore } from "../src/auth/store";
 import { RuntimeState } from "../src/runtime-state";
 
@@ -77,5 +77,21 @@ describe("env-var API key non-persistence and precedence", () => {
 			api_key: "sk-env-fallback-fixture",
 		});
 		expect(await store.load()).toEqual({ version: 1, providers: {} });
+	});
+
+	test.each([
+		["deepseek", "DEEPSEEK_API_KEY", "test-deepseek-key"],
+		["moonshot", "MOONSHOT_API_KEY", "test-moonshot-key"],
+		["xai", "XAI_API_KEY", "test-xai-key"],
+		["zai", "ZAI_API_KEY", "test-zai-key"],
+	] as const)("supports %s (%s) env auth", async (provider, envKey, apiKey) => {
+		expect(SUPPORTED_PROVIDERS).toContain(provider);
+		setEnv(envKey, apiKey);
+		const resolver = await AuthResolver.create(new RuntimeState(), () => {});
+		const auth = await resolver.resolveProviderAuth(provider);
+		expect(auth).toEqual({
+			method: "api_key",
+			api_key: apiKey,
+		});
 	});
 });

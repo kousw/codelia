@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import {
+	stringifyContent,
+	stringifyContentParts,
+} from "../src/content/stringify";
 import { toAnthropicMessages } from "../src/llm/anthropic/serializer";
 import { toResponseInputContent } from "../src/llm/openai/response-utils";
 import { toResponsesInput } from "../src/llm/openai/serializer";
 import { toResponseInputContent as toOpenRouterResponseInputContent } from "../src/llm/openrouter/response-utils";
 import { toResponsesInput as toOpenRouterResponsesInput } from "../src/llm/openrouter/serializer";
+import type { ContentPart } from "../src/types/llm/content";
 import { isContentPart } from "../src/types/llm/guards";
 
 describe("ContentPart other", () => {
@@ -590,5 +595,42 @@ describe("ContentPart other", () => {
 			{ type: "tool_result", tool_use_id: "tool_1" },
 			{ type: "tool_result", tool_use_id: "tool_2" },
 		]);
+	});
+});
+
+describe("content stringify helpers", () => {
+	test("stringifyContentParts formats user display text", () => {
+		const parts: ContentPart[] = [
+			{ type: "text", text: "hello" },
+			{ type: "image_url", image_url: { url: "data:image/png;base64,abc" } },
+			{
+				type: "document",
+				source: { data: "JVBERi0xLjQK", media_type: "application/pdf" },
+			},
+			{
+				type: "other",
+				provider: "x",
+				kind: "y",
+				payload: { ok: true },
+			},
+		];
+		expect(stringifyContentParts(parts, { mode: "display" })).toBe(
+			"hello[image][document][other:x/y]",
+		);
+	});
+
+	test("stringifyContent formats log text with payload details", () => {
+		const text = stringifyContent(
+			[
+				{
+					type: "other",
+					provider: "x",
+					kind: "y",
+					payload: { ok: true },
+				},
+			],
+			{ mode: "log", includeOtherPayload: true },
+		);
+		expect(text).toBe('[other:x/y] {"ok":true}');
 	});
 });
