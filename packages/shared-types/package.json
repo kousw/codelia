@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/shared-types",
-	"version": "0.1.100",
+	"version": "0.1.101",
 	"license": "MIT",
 	"type": "module",
 	"files": [
