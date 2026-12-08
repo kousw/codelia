@@ -128,15 +128,8 @@ contracts unless a document explicitly records implemented behavior.
 
 | Document | Status | Purpose |
 | --- | --- | --- |
-| [`desktop/overview.md`](./desktop/overview.md) | Proposed | Product shape and shared principles |
-| [`desktop/information-architecture.md`](./desktop/information-architecture.md) | Proposed | Main desktop regions and navigation |
-| [`desktop/workspace-management.md`](./desktop/workspace-management.md) | Proposed | Workspace/session ownership |
-| [`desktop/session-chat.md`](./desktop/session-chat.md) | Proposed | Conversation and run interaction |
-| [`desktop/context-and-runtime.md`](./desktop/context-and-runtime.md) | Proposed | Runtime/protocol integration |
-| [`desktop/file-tree-viewer.md`](./desktop/file-tree-viewer.md) | Proposed | File inspection surface |
-| [`desktop/git-viewer.md`](./desktop/git-viewer.md) | Proposed | Git status/diff surface |
-| [`desktop/shell-integration.md`](./desktop/shell-integration.md) | Proposed | Shell surface and context handoff |
-| [`desktop/mvp.md`](./desktop/mvp.md) | Proposed | First delivery subset |
+| [`desktop/overview.md`](./desktop/overview.md) | Proposed | Product shape, layout, workspaces/sessions, file/git/shell surfaces, and MVP subset |
+| [`desktop/context-and-runtime.md`](./desktop/context-and-runtime.md) | Proposed | Runtime/protocol integration, UI dialogs, telemetry, and workspace sandbox menu |
 | [`desktop/gpui-shell.md`](./desktop/gpui-shell.md) | Proposed | GPUI desktop shell implementation strategy (not yet implemented) |
 
 ## Planning and deferred work
