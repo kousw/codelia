@@ -1,10 +1,61 @@
 from __future__ import annotations
 
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+
+def _ensure_harbor_stubs() -> None:
+    """Provide minimal Harbor base classes when running outside a Harbor venv."""
+    try:
+        import harbor.agents.base  # noqa: F401
+        return
+    except ModuleNotFoundError:
+        pass
+
+    class BaseAgent:
+        def __init__(
+            self,
+            logs_dir: Path,
+            model_name: str | None = None,
+            *_args: object,
+            **_kwargs: object,
+        ) -> None:
+            self.logs_dir = logs_dir
+            self.model_name = model_name
+
+    class BaseEnvironment:
+        pass
+
+    class AgentContext:
+        pass
+
+    modules: dict[str, types.ModuleType] = {}
+    for name in (
+        "harbor",
+        "harbor.agents",
+        "harbor.agents.base",
+        "harbor.environments",
+        "harbor.environments.base",
+        "harbor.models",
+        "harbor.models.agent",
+        "harbor.models.agent.context",
+    ):
+        modules[name] = types.ModuleType(name)
+
+    modules["harbor.agents.base"].BaseAgent = BaseAgent  # type: ignore[attr-defined]
+    modules["harbor.environments.base"].BaseEnvironment = BaseEnvironment  # type: ignore[attr-defined]
+    modules["harbor.models.agent.context"].AgentContext = AgentContext  # type: ignore[attr-defined]
+
+    for name, module in modules.items():
+        sys.modules.setdefault(name, module)
+
+
+_ensure_harbor_stubs()
 
 from tools.terminal_bench_python_adapter.codelia_agent import CodeliaInstalledAgent
 
