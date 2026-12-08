@@ -54,13 +54,12 @@ export function estimateImageTokens(
 	};
 	if (
 		provider === "anthropic" &&
-		/^claude-((opus|sonnet|haiku)-(4(-[0-8])?|5)(-|$)|3(-[57])?-(opus|sonnet|haiku)(-|$))/.test(
+		/^claude-((opus|sonnet|haiku|fable)-(4(-[0-8])?|5)(-|$)|3(-[57])?-(opus|sonnet|haiku)(-|$))/.test(
 			name,
 		)
 	) {
-		const highResolution = /^claude-(opus|sonnet|haiku)-(4-[78]|5)(-|$)/.test(
-			name,
-		);
+		const highResolution =
+			/^claude-(opus|sonnet|haiku|fable)-(4-[78]|5)(-|$)/.test(name);
 		return patches(
 			28,
 			highResolution ? 2576 : 1568,
@@ -68,14 +67,11 @@ export function estimateImageTokens(
 		);
 	}
 	if (provider === "openai") {
-		if (
-			image.detail === "low" &&
-			/^gpt-(6-astra|5\.6-(sol|terra|luna)|5\.5)(-|$)/.test(name)
-		)
+		if (image.detail === "low" && /^gpt-(6(\.\d+)?|5\.6|5\.5)(-|$)/.test(name))
 			return patches(32, 512, 256, 1.2);
-		if (/^gpt-6-astra(-|$)/.test(name))
+		if (/^gpt-6(\.\d+)?(-|$)/.test(name))
 			return patches(32, 65535, image.detail === "high" ? 2500 : 30000, 1.2);
-		if (/^gpt-5\.6-(sol|terra|luna)(-|$)/.test(name))
+		if (/^gpt-5\.6(-|$)/.test(name))
 			return patches(
 				32,
 				image.detail === "high" ? 2048 : 65535,
@@ -91,10 +87,13 @@ export function estimateImageTokens(
 			);
 		if (/^gpt-5\.4(-|$)/.test(name))
 			return patches(32, 2048, image.detail === "low" ? 6144 : 2500, 1.2);
-		if (/^gpt-5\.2(-|$)/.test(name)) return patches(32, 2048, 6144, 1.2);
+		if (/^gpt-5\.2(-|$)/.test(name) || /^gpt-5\.3(-|$)/.test(name))
+			return patches(32, 2048, 6144, 1.2);
 		if (/^gpt-4\.1-mini(-|$)/.test(name)) return patches(32, 2048, 6144, 1.62);
 		if (
-			/^(gpt-4o(-mini)?|gpt-4\.1|gpt-5\.1)(-\d{4}-\d{2}-\d{2})?$/.test(name)
+			/^(gpt-4o(-mini)?|gpt-4\.1|gpt-5(\.1)?)(-(codex|mini|nano|max|\d{4}-\d{2}-\d{2}))*$/.test(
+				name,
+			)
 		) {
 			const mini = name.startsWith("gpt-4o-mini");
 			const base = mini ? 2833 : 85;

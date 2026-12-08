@@ -488,23 +488,24 @@ export class OpenAiWsTransport {
 				nativeSocket,
 				"message",
 				(...events: unknown[]) => {
-					const eventType = this.extractNativeResponsesEventType(events[0]);
-					if (!eventType) {
+					const parsed = this.parseNativeResponsesEvent(events[0]);
+					if (!parsed) {
 						return;
 					}
+					const { eventType, payload } = parsed;
 					if (eventType === "response.failed") {
 						logWsEventTrace("native", eventType, false);
-						onResponseFailed(events[0]);
+						onResponseFailed(payload);
 						return;
 					}
 					if (eventType === "response.completed") {
 						logWsEventTrace("native", eventType, false);
-						onResponseCompleted(events[0]);
+						onResponseCompleted(payload);
 						return;
 					}
 					if (eventType === "response.done") {
 						logWsEventTrace("native", eventType, false);
-						onResponseDone(events[0]);
+						onResponseDone(payload);
 						return;
 					}
 					const shouldReset = this.shouldExtendResponseIdleTimeout(eventType);
@@ -516,7 +517,7 @@ export class OpenAiWsTransport {
 			);
 			if (signal) {
 				onAbort = () => {
-					rejectOnce(new Error("openai websocket request aborted"));
+					rejectOnce(createWsAbortError("openai websocket request aborted"));
 					closeWs();
 				};
 				signal.addEventListener("abort", onAbort, { once: true });
@@ -765,20 +766,31 @@ export class OpenAiWsTransport {
 		);
 	}
 
-	private extractNativeResponsesEventType(
+	private parseNativeResponsesEvent(
 		message: unknown,
-	): string | undefined {
+	): { eventType: string; payload: unknown } | undefined {
 		const directType = this.extractResponsesEventType(message);
-		if (directType) {
-			return directType;
+		if (directType && directType !== "message") {
+			return { eventType: directType, payload: message };
 		}
-		const payloadText = this.toUnexpectedResponseChunkText(message).trim();
+		const rawData =
+			typeof message === "object" && message !== null && "data" in message
+				? (message as { data?: unknown }).data
+				: message;
+		if (rawData !== message) {
+			const unwrappedType = this.extractResponsesEventType(rawData);
+			if (unwrappedType) {
+				return { eventType: unwrappedType, payload: rawData };
+			}
+		}
+		const payloadText = this.toUnexpectedResponseChunkText(rawData).trim();
 		if (!payloadText) {
 			return undefined;
 		}
 		try {
 			const parsed = JSON.parse(payloadText) as unknown;
-			return this.extractResponsesEventType(parsed);
+			const eventType = this.extractResponsesEventType(parsed);
+			return eventType ? { eventType, payload: parsed } : undefined;
 		} catch {
 			return undefined;
 		}
@@ -932,7 +944,7 @@ export class OpenAiWsTransport {
 			);
 		}
 		if (signal?.aborted) {
-			throw new Error("openai websocket aborted before open");
+			throw createWsAbortError("openai websocket aborted before open");
 		}
 		await new Promise<void>((resolve, reject) => {
 			let settled = false;
@@ -1006,7 +1018,9 @@ export class OpenAiWsTransport {
 			});
 			if (signal) {
 				const onAbort = (): void => {
-					settleReject(new Error("openai websocket aborted before open"));
+					settleReject(
+						createWsAbortError("openai websocket aborted before open"),
+					);
 				};
 				signal.addEventListener("abort", onAbort, { once: true });
 				removeFns.push(() => {
@@ -1019,3 +1033,9 @@ export class OpenAiWsTransport {
 		});
 	}
 }
+
+const createWsAbortError = (message: string): Error => {
+	const error = new Error(message);
+	error.name = "AbortError";
+	return error;
+};

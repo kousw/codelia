@@ -412,8 +412,10 @@ export class Agent {
 						...(invokeContext ? { invokeContext } : {}),
 					},
 				);
-			// update usage summary with compaction usage
-			this.usageService.updateUsageSummary(usage);
+			// Update cumulative billing totals without overwriting active conversation lastUsage
+			this.usageService.updateUsageSummary(usage, undefined, {
+				updateLastUsage: false,
+			});
 
 			if (compacted && compactedMessages) {
 				const boundary = options.runContextBoundary;
@@ -436,6 +438,7 @@ export class Agent {
 				}
 				this.history.replaceViewMessages(compactedMessages);
 				this.imageUsageBaseline = undefined;
+				this.usageService.clearLastUsage();
 			}
 			if (compacted || options.force) {
 				await this.llm.onHistoryCompacted?.(invokeContext);
