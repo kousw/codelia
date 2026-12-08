@@ -1,5 +1,7 @@
 # Core Types Spec (common types/compatibility)
 
+Status: `Implemented`
+
 This document defines the "common types (data shapes handled by the core)" for the TypeScript version of Agent SDK.
 
 The purpose is twofold.

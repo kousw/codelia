@@ -4,9 +4,9 @@ This document records built-in tool candidates that are worth considering for
 codelia after comparing the current runtime tool surface with codex and
 opencode.
 
-Implementation status (as of 2026-03-14):
-- `apply_patch`, `webfetch`, and `view_image` are now implemented in runtime.
-- `request_user_input`, `lsp`, and MCP resource tools remain planned.
+Implementation status (reviewed 2026-12-09):
+- Implemented in runtime: `apply_patch` (`packages/runtime/src/tools/apply-patch.ts`), `webfetch` (`packages/runtime/src/tools/webfetch.ts`), and `view_image` (`packages/runtime/src/tools/view-image.ts`); TUI also exposes local `tui_ask_user_choice`.
+- Remaining planned candidates: cross-host `request_user_input`, `lsp`, and MCP resource tools.
 
 ## 1. Goal
 
@@ -26,9 +26,9 @@ Task/subagent orchestration remains covered by
 
 ## 3. Current stance
 
-The runtime exposes shell, file read/write/edit, local search fallback, skills,
-todo mutation/read, tool output cache, subagent task tools, and `done`.
-User-initiated worktree management uses dedicated `worktree.*` RPCs.
+The runtime exposes shell, file read/write/edit/`apply_patch`, `webfetch`, `view_image`,
+local search fallback, skills, todo mutation/read, tool output cache, subagent task tools,
+and `done`. User-initiated worktree management uses dedicated `worktree.*` RPCs.
 [Worktree management](./worktree.md)
 
 Existing tool design:
@@ -55,35 +55,22 @@ Priority tiers for future tool work:
 - MCP resource tools (`list_mcp_resources`,
   `list_mcp_resource_templates`, `read_mcp_resource`)
 
-## 5. Candidate tools
+## 5. Implemented tools from this list
 
-### 5.1 `apply_patch`
+- **`apply_patch`** (`packages/runtime/src/tools/apply-patch.ts`): Codex-style patch grammar complementing `write`/`edit`, with diff-oriented permission previews and edit guards (see [`edit-tool.md`](./edit-tool.md)).
+- **`webfetch`** (`packages/runtime/src/tools/webfetch.ts`): Text-only HTTP(S) fetcher with bounded response size/timeout and `markdown`/`text`/`html` output formats, excluded from default system allowlists (see [`tools.md`](./tools.md)).
+- **`view_image`** (`packages/runtime/src/tools/view-image.ts`): Accepts exactly one of `file_path` or `url`, with optional `detail`. Local PNG/JPEG/WebP/GIF files return inline data URLs with sandbox and byte limits (default 5 MiB, max 10 MiB). HTTP(S) image URLs pass `ContentPart.image_url` directly to providers without runtime download, disk write, or artifact creation (URLs with credentials and `max_bytes` with `url` are rejected; remote URLs require separate permission unless allowed, while `full-access` still honors denies; OpenAI/Anthropic preserve URL images, Moonshot public image URLs remain unsupported; URL inspection does not auto-select a generation reference — pass `image_generate.images` explicitly per [`image-generation.md`](./image-generation.md)).
 
-Why:
-- Multi-file edits are easier for the model to express as one atomic patch than
-  as many `write`/`edit` calls.
-- A codex-compatible patch grammar improves portability of prompts and learned
-  behavior.
+## 6. Remaining candidate tools
 
-Desired shape:
-- Prefer a codex-style freeform patch tool with strict patch grammar validation.
-- Keep `write` and `edit` for straightforward single-file changes; `apply_patch`
-  should complement them, not replace them.
-- Permission previews should remain diff-oriented and match the existing
-  runtime/TUI approval experience.
-
-Open questions:
-- Whether a JSON wrapper variant is needed in addition to the freeform grammar.
-- Whether `apply_patch` should become the preferred edit path only for some
-  models/providers.
-
-### 5.2 `request_user_input`
+### 6.1 `request_user_input`
 
 Why:
 - Approval prompts and normal question/clarification prompts are different
   concepts and should not share the same API surface.
-- TUI can render structured questions better than relying on free-form text
-  back-and-forth for short decisions.
+- Clients can render structured questions better than relying on free-form text
+  back-and-forth for short decisions (TUI currently provides local
+  `tui_ask_user_choice`; this candidate generalizes it across hosts).
 
 Desired shape:
 - Ask 1-3 short structured questions with labeled options and optional free-form
@@ -99,54 +86,7 @@ Open questions:
   addition to normal transcript content.
 - Whether the first implementation should support only multiple-choice flows.
 
-### 5.3 `webfetch`
-
-Why:
-- `search` returns candidates, but the runtime lacks a first-class way to fetch
-  and normalize a specific URL for the model.
-- `webfetch` creates a natural second step after search/native search.
-
-Desired shape:
-- Fetch HTTP(S) URLs with a bounded response size and timeout.
-- Support at least `markdown` and `text` outputs; `html` can remain optional.
-- Integrate with existing external-access and permission policy.
-
-Open questions:
-- Whether image responses should be attached as content parts in the first
-  version.
-- Whether provider-native fetch/browser tools should suppress the local tool in
-  some configurations.
-
-### 5.4 `view_image`
-
-Why:
-- Local image inspection is useful for screenshot review, UI assets, diagrams,
-  and visual debugging.
-
-Implemented shape:
-- Accept exactly one of `file_path` or `url`, with optional `detail`.
-- Local png/jpeg/webp/gif files return inline image data URLs with sandbox and
-  byte limits (default 5 MiB, maximum 10 MiB).
-- HTTP(S) direct image URLs return `ContentPart.image_url` unchanged; no runtime
-  download, disk write, or artifact creation. URLs with credentials are rejected.
-  `max_bytes` is local-only and rejected with `url`. URL availability, image format,
-  and size are validated by the provider, not by this tool. Do not include secrets
-  in URLs; the URL is sent to the provider and can remain in session history.
-- URL input is a remote reference: minimal/trusted require confirmation unless
-  explicitly allowed; local system permission remains unchanged. Remembered
-  tool-wide permission allows both inputs. Full-access still honors denies.
-- OpenAI preserves URL image tool results; Anthropic maps them to URL image
-  sources rather than text. Moonshot public image URLs remain unsupported; use
-  local input there. Other routes depend on provider/model image URL support.
-- URL inspection does not automatically select a generation reference. Supply
-  `image_generate.images` explicitly (see `image-generation.md` section 1.3).
-  `webfetch` remains text-only.
-
-Verification: deterministic tool/permission and OpenAI/Anthropic serializer tests
-cover this contract. Live provider URL retrieval and visual recognition are not
-verified by those tests.
-
-### 5.5 `lsp`
+### 6.2 `lsp`
 
 Why:
 - Symbol-aware navigation can reduce repeated grep/read loops for supported
@@ -164,7 +104,7 @@ Open questions:
   narrow tools.
 - How much LSP output should be normalized before returning it to the model.
 
-### 5.6 MCP resource tools
+### 6.3 MCP resource tools
 
 Why:
 - codelia already supports MCP tools, but MCP resources/templates are another
@@ -184,7 +124,7 @@ Open questions:
 - How aggressively resource content should be truncated or cached via tool
   output cache.
 
-## 6. Out of scope for this document
+## 7. Out of scope for this document
 
 These may still be useful later, but they are not the primary next candidates
 tracked here:
@@ -195,14 +135,8 @@ tracked here:
 - artifact/presentation-generation tools
 - external code-search-specific hosted tools
 
-## 7. Suggested rollout order
+## 8. Suggested rollout order (remaining)
 
-1. `apply_patch`
-2. `request_user_input`
-3. `webfetch`
-4. `view_image`
-5. `lsp`
-6. MCP resource tools
-
-The first three have the clearest impact on everyday coding and research loops
-without requiring major architectural expansion.
+1. `request_user_input`
+2. `lsp`
+3. MCP resource tools

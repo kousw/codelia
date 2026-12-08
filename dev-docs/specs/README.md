@@ -4,7 +4,7 @@ This directory contains maintainer-facing product and architecture contracts.
 Use this index to find the canonical document and to distinguish implemented
 behavior from proposals before changing code.
 
-Last reviewed: 2026-11-28.
+Last reviewed: 2026-12-09.
 
 ## Status labels
 
@@ -25,12 +25,12 @@ implemented behavior.
 
 | Document | Status | Purpose |
 | --- | --- | --- |
-| [`core-types.md`](./core-types.md) | Unstated | Shared Core type contracts |
+| [`core-types.md`](./core-types.md) | Implemented | Shared Core type contracts |
 | [`runtime-environment-contract.md`](./runtime-environment-contract.md) | Partial | Implemented MVP embedding boundary plus future axes |
 | [`ui-protocol.md`](./ui-protocol.md) | Mixed | Implemented runtime protocol and planned extensions |
 | [`protocol-codegen.md`](./protocol-codegen.md) | Implemented | Zod protocol schemas, method catalog, standalone `crates/protocol` crate, method table and shared fixtures (B-024) |
 | [`runtime-client.md`](./runtime-client.md) | Partial | Shared Rust runtime-connection crate (`crates/runtime-client`) architecture, invariants, and TUI/GPUI consumer contract |
-| [`storage-layout.md`](./storage-layout.md) | Unstated | Local storage layout and ownership |
+| [`storage-layout.md`](./storage-layout.md) | Implemented | Local storage layout and ownership |
 
 ## Agent, context, and orchestration
 
@@ -38,7 +38,7 @@ implemented behavior.
 | --- | --- | --- |
 | [`agent-loop.md`](./agent-loop.md) | Mixed | Current agent loop and planned retry/termination behavior |
 | [`agents-hierarchy-loading.md`](./agents-hierarchy-loading.md) | Mixed | AGENTS hierarchy loading and planned events |
-| [`context-management.md`](./context-management.md) | Unstated | Tool-output cache and compaction |
+| [`context-management.md`](./context-management.md) | Implemented | Tool-output cache and compaction |
 | [`goals.md`](./goals.md) | Implemented | Session goals, bounded continuation and token accounting in the local TUI |
 | [`task-orchestration.md`](./task-orchestration.md) | Mixed | Task/shell substrate and fresh subagents in shared workspaces or separate worktrees. Aggregate-budget enforcement is planned. |
 | [`subagent-collaboration.md`](./subagent-collaboration.md) | Implemented | Shared writing, parent/child/sibling mailboxes, parent approval and shell execution, safe-boundary context injection |
@@ -66,20 +66,20 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`providers/zai-provider.md`](./providers/zai-provider.md) | Implemented | Native Z.ai/GLM provider |
 | [`providers/responses-endpoints.md`](./providers/responses-endpoints.md) | Implemented | Configured named HTTP Responses endpoints (config/auth/model/TUI/child integration; live gateway validation pending) |
 | [`providers/image-generation.md`](./providers/image-generation.md) | Partial | Public OpenAI/OpenRouter image adapters; dated external matrix and pinned Codex research; paid live access unverified |
-| [`model-metadata.md`](./model-metadata.md) | Unstated | Model registry and models.dev metadata |
-| [`model-parameter-ui.md`](./model-parameter-ui.md) | Unstated | Cross-provider reasoning parameter mapping |
+| [`model-metadata.md`](./model-metadata.md) | Implemented | Model registry and models.dev metadata |
+| [`model-parameter-ui.md`](./model-parameter-ui.md) | Implemented | Cross-provider reasoning parameter mapping |
 
 ## Tools, permissions, and isolation
 
 | Document | Status | Purpose |
 | --- | --- | --- |
-| [`tools.md`](./tools.md) | Unstated | Tool definition, validation, DI, and serialization |
+| [`tools.md`](./tools.md) | Implemented | Tool definition, validation, DI, and serialization |
 | [`edit-tool.md`](./edit-tool.md) | Mixed | Current and target edit/write guards |
 | [`future-tools.md`](./future-tools.md) | Partial | Implemented and deferred built-in tool candidates |
-| [`search-tool.md`](./search-tool.md) | Proposed | Native and local-fallback search policy |
+| [`search-tool.md`](./search-tool.md) | Implemented | Native and local-fallback search policy |
 | [`image-generation.md`](./image-generation.md) | Partial | Implemented `/image-model` public API, Codex OAuth, and Google custom routes, immutable PNG/JPEG references, v2 stored auth coexistence, edit/inspect/export and artifact preview; native/hosted output and image-key entry UI remain planned |
 | [`decisions.md`](./decisions.md) | Implemented | OpenAI and Google API-key decisions on shared text/images, permissions and bounded one-shot transport; live access unverified |
-| [`mcp.md`](./mcp.md) | Mixed | MCP host integration: implemented `2025-11-25` HTTP/OAuth, sandboxed stdio & Tools baseline plus Phase 3–5 roadmap (`tool_search`, dynamic refresh, Resources/Prompts, `2026-07-28` dual-era stateless core & MRTR Elicitation) |
+| [`mcp.md`](./mcp.md) | Mixed | MCP host integration: Phase 1–3 implemented (`2025-11-25` HTTP/OAuth, sandboxed stdio, Tools, deferred discovery via `tool_search` + `mcp_call`, dynamic `mcp.reload`/reconnect/`list_changed`, server-scoped MCP permissions) plus Phase 4–5 roadmap (Resources/Prompts, `2026-07-28` dual-era stateless core & MRTR Elicitation) |
 | [`skills.md`](./skills.md) | Partial | Implemented skills phases and follow-ups |
 | [`hooks.md`](./hooks.md) | Implemented | Minimal v1 lifecycle hooks (`PreToolUse`/`PostToolUse`/`Stop`/`Notification`), verified global-only trust, direct host execution |
 | [Command approval and local execution](./command-approval-and-auto-review.md) · [Illustrated guide](./command-approval-implementation.html) · [Illustrated guide (Japanese)](./command-approval-implementation.ja.html) · [Engineering notes and test evidence (Japanese)](./command-approval-reference.ja.md) | Implemented | Current local admission, OS protections, saved rules, migration and platform coverage |
@@ -137,7 +137,7 @@ contracts unless a document explicitly records implemented behavior.
 | [`desktop/git-viewer.md`](./desktop/git-viewer.md) | Proposed | Git status/diff surface |
 | [`desktop/shell-integration.md`](./desktop/shell-integration.md) | Proposed | Shell surface and context handoff |
 | [`desktop/mvp.md`](./desktop/mvp.md) | Proposed | First delivery subset |
-| [`desktop/gpui-shell.md`](./desktop/gpui-shell.md) | Partial | GPUI desktop shell implementation strategy and prototype record |
+| [`desktop/gpui-shell.md`](./desktop/gpui-shell.md) | Proposed | GPUI desktop shell implementation strategy (not yet implemented) |
 
 ## Planning and deferred work
 

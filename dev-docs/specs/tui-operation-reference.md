@@ -26,25 +26,36 @@ The first item is the [CLI update-mode confirmation](self-update.md#startup-conf
 
 ## 1. Command Surface
 
-Slash commands available in composer:
+Slash commands available in composer (`crates/tui/src/app/state/ui/composer.rs`):
 
 - `/help`: print command list to log
+- `/session [list [--repo|--all]|pin|unpin|archive|unarchive [session_id]]`: open the session picker for the current worktree, repository worktrees, or all sessions (`A` cycles scopes when the runtime supports repository listing), or pin/unpin/archive/unarchive a session (`archive` removes diagnostics, compresses unpinned run history, and preserves original messages)
+- `/auto-approve [workspace|global|status|ask|auto|off]` (legacy alias `/auto-review`): set workspace Ask/Auto mode or global default mode and review model (see [command approval and Auto approve](./command-approval-and-auto-review.md))
+- `/sandbox [status|readonly|workspace-write|full-access]`: inspect or switch the workspace sandbox mode (`sandbox.get` / `sandbox.set`)
+- `/reconnect`: reconnect a disconnected SSH runtime (`F5` triggers reconnect while keeping the composer draft)
 - `/update`: show the local CLI version and cached update candidate, and choose `notify`, `auto`, or `off`. Enter saves the global preference for later launches; Esc leaves it unchanged. Does not query npm or install updates during the session (see [CLI self-update](self-update.md)).
+- `/permissions [list|remove|trust|untrust|run <command>]`: inspect or revoke saved shell/tool rules, manage workspace trust for project `permissions.allow` entries, or run an operator-submitted command
+- `/shell snapshot [status|reload|off|on]`: inspect, reload, or toggle the user-shell environment snapshot (`shell.snapshot.*`)
+- `/image-model [status|off|builtin [model]|openai <model>|openrouter <model> <endpoint>|google <model> [1K|2K|4K|8K [ratio [png|jpeg]]]]`: select a separate image generation route (`builtin` uses the existing Codex OAuth route when signed in, while `openai`/`openrouter`/`google` use API billing; does not change the chat model; see [`image-generation.md`](./image-generation.md))
+- `/image-artifact <artifact-id>`: preview a saved generated image from the runtime (`image.artifact.get`, also works over SSH)
 - `/image [local-path]`: open a local image preview, or reopen the last source; quote paths with spaces. This reads on the TUI host, never the SSH runtime host, and does not upload or invoke a model.
 - `/compact`: send `run.start(force_compaction=true)`
 - `/model [--session] [provider/]name`: set model directly or open provider/model picker; default persists to config, `--session` applies only to the active session and is restored on resume
 - `/model-session [provider/]name|reset`: alias for session-local model switching; `reset` clears the session override
 - `/fast [on|off|toggle|ultrafast]`: update current model config with `fast`; no argument toggles
 - `/context [brief]`: call `context.inspect`
-- `/skills [query] [all|repo|user] [--reload] [--scope <...>]`: open skills picker
-- `/mcp [server-id]`: call `mcp.list(scope="loaded")` and optionally show one server detail
+- `/skills [query] [all|repo|user] [--reload] [--scope <all|repo|user>]`: open skills picker
+- `/theme [theme-name]`: open the theme picker or save a TUI theme directly
+- `/mcp [server-id | configured | reload [server-id]]`: call `mcp.list` (`scope="loaded"` by default, or `scope="configured"` with `configured`, optionally showing one server's detail), or call `mcp.reload` to reload all or one MCP server
 - `/logout [provider]`: send `auth.logout(clear_session=true, provider?)`; runtime confirms before clearing all saved credentials or only the named entry. A scoped logout preserves sessions using another provider. Named requests require `supports_scoped_logout` to prevent older runtimes from treating them as all-provider logout.
-- `/worktree`: open the worktree panel to inspect, create, remove, or prune checkouts on the connected runtime. Explicit commands include `/worktree create [name] [--detach] [--base <ref>]`, `/worktree remove <target> [--force]`, and `/worktree prune`. [Worktree RPCs](./ui-protocol.md#524-operator-worktree-management-worktree)
-- `/session list [--repo|--all]`: open the session picker for the current worktree, repository worktrees, or all sessions. In the picker, `A` cycles those scopes when the runtime supports repository listing.
+- `/worktree [list|create|remove|prune]`: open the worktree panel to inspect, create, remove, or prune checkouts on the connected runtime. Explicit commands include `/worktree create [name] [--detach] [--base <ref>]`, `/worktree remove <target> [--force]`, and `/worktree prune`. [Worktree RPCs](./ui-protocol.md#524-operator-worktree-management-worktree)
 - `/errors [summary|detail|show]`: control error rendering mode and show stored last error detail
 - `/queue [pick|mode [queue|steer|toggle]|steer [id|index]|retry|cancel [id|index]|clear]`: inspect/manage queued prompts and switch what plain `Enter` does while a run is active (`queue` vs `steer`).
 - `/goal [<objective>|pause|resume|clear|budget <tokens|off>]`: manage the session goal. An empty argument shows the full goal, stop reason, measured tokens and budget. Pending user prompts take precedence over automatic continuation.
 - `/steer <text>`: send a mid-run steer via `run.steer` (falls back to `pending_prompt_queue` if unconsumed when the run ends; submits immediately via `run.start` when idle).
+- `/tasks [list|show <task_id>|cancel <task_id>]`: list background shell/subagent tasks and inspect or cancel a task
+- `/perf [on|off|toggle]`: toggle the 2-line live telemetry & TUI perf footer bar (same as `Alt+P`)
+- `/stats` (alias `/diag`): open the read-only telemetry panel showing session/run metrics, recent LLM calls, tool timings, context breakdown, TUI perf ring buffers, and runtime perf snapshot (`telemetry.get`)
 
 Composer assistance behavior:
 
@@ -123,6 +134,8 @@ Confirm/prompt behavior:
   - `--tui-mode <auto|inline|alternate>`: select terminal-buffer behavior.
   - `--color-scheme <dark|light>`: override `tui.color_scheme` for this launch.
   - `--image-protocol <halfblocks|kitty>`: override `tui.image_protocol` for this launch.
+  - `--sandbox-mode <readonly|workspace-write|full-access>`: select the runtime sandbox mode.
+  - `--ssh <host>[:<path>]` / `--ssh-remote-cmd <cmd>`: connect the TUI to a runtime over SSH (and optionally override the remote runtime command).
 - Startup initializes runtime capabilities and loads current model/provider.
 - Startup log prints a version line (`Version: ...`) after welcome banner.
 - With resume mode (`--resume`), TUI fetches session list/history and restores log context. Use `--resume --repo` for the repository-wide picker.

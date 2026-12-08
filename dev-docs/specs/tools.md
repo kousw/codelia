@@ -1,5 +1,7 @@
 # Tools Spec（defineTool / zod / DI / serialization / tool output cache）
 
+Status: `Implemented`
+
 This document is a specification for the definition, execution, and schema generation of Tool (function tool).
 We aim for the “minimum and correct form” when converting the Python version of `@tool` and `Depends` to TS.
 
