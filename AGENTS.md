@@ -14,9 +14,9 @@ Always use `bun run <script>` for project scripts (`test`, `lint`, `fmt`, `check
   - `bun run check:versions` / `bun run sync:versions` — workspace package version sync
   - `bun run generate:protocol` / `bun run check:protocol` — generate & verify protocol artifacts from `packages/protocol/src/catalog.ts`
 - **Tests**:
-  - `bun run test:js` — builds `codelia-helper`, then runs JS tests (`packages/*/tests` and `tools/protocol-codegen`). For direct `bun test` runs that exercise the helper, run `bun run helper:build` first.
+  - `bun run test:js` — builds `codelia-helper`, then runs JS tests (`packages/*/tests`, `tools/protocol-codegen`, and `scripts/windows-mxc-qualification.test.mjs`). For direct `bun test` runs that exercise the helper, run `bun run helper:build` first.
   - `bun run test:standalone` — archive, installer, and compiled SQLite tests. `bun run smoke:standalone --require-mxc` — installed binary end-to-end checks.
-  - `bun run test:terminal-bench` — Terminal-Bench JS tests
+  - `bun run test:terminal-bench` — Terminal-Bench JS and Python adapter tests
   - `bun run test:cache-audit` — Prompt cache audit analyzer & runner tests (`tools/prompt-cache-audit/scripts`)
   - `bun run test` — full local suite (`test:js`, `test:deps`, `test:docs`, `test:terminal-bench`, `test:cache-audit`, `crates/protocol`, `crates/runtime-client`, `crates/tui`, `crates/helper`)
   - Root `bunfig.toml` preloads `scripts/test-preload.ts` (`CODELIA_AUTH_STORAGE=file`, real Keychain disabled, `CODELIA_TEST_PROTOCOL_ASSERT=1`). Live Keychain tests require `CODELIA_TEST_LIVE_KEYCHAIN=1`; live provider API tests require `INTEGRATION=1` (off in CI).

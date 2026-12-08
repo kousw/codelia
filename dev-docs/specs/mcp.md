@@ -1,143 +1,63 @@
-# MCP Integration Spec（Codelia as MCP Host）
+# MCP Integration Spec (Codelia as MCP Host)
 
-This document defines specifications for integrating the Model Context Protocol (MCP) into Codelia.
-The target is a case where "Codelia uses an external MCP Server as a host",
-It does not include the specifications provided by Codelia itself for MCP Server.
+Status: `Mixed` — Phase 1–2 baseline implemented (`2025-11-25` / `2025-06-18` HTTP+OAuth, sandboxed stdio, Tools, CLI/TUI); Phase 3–5 roadmap planned (deferred tool discovery, dynamic lifecycle, Resources/Prompts, and `2026-07-28` dual-era stateless core & MRTR Elicitation).
 
----
+Last reviewed: 2026-12-09.
 
-## 1. Goals / Non-Goals
-
-Goals:
-- Realize connection, capability negotiation, and tool invocation in accordance with MCP standard specifications (2025-11-25)
-- Integrate existing runtime permission / sandbox / session designs without breaking them
-- Prioritize remote HTTP (Streamable HTTP + OAuth) and enable production
-- Allow stdio linkage to be handled using the same config model
-
-Non-Goals:
-- Implement all MCP functions (sampling / elicitation / tasks) at an early stage
-- Bring MCP transport implementation to `@codelia/core`
-- Major changes to Codelia's UI protocol at the initial stage
+This document defines Codelia's contract as an **MCP Host** consuming external MCP servers. Exposing Codelia itself as an MCP server is out of scope.
 
 ---
 
-## 2. Standard Baseline
+## 1. Goals & Architectural Boundaries (`Implemented`)
 
-Compliant with:
-- MCP Specification revision `2025-11-25`
-- JSON-RPC 2.0 envelope
+### Goals
+- Connect to remote HTTP (Streamable HTTP + OAuth 2.1) and local `stdio` MCP servers under one config and permission model.
+- Keep `@codelia/core` transport- and MCP-agnostic: `@codelia/runtime` adapts MCP capabilities into ordinary core tools/context.
+- Enforce Codelia's permission, OS sandbox, prompt-cache stability, and secret-redaction invariants across MCP boundaries.
 
-Requirements for initial implementation:
-1. Compliance with the life cycle of `initialize` -> `notifications/initialized`
-2. capability negotiation (server: `tools`, client: minimum required)
-3. `tools/list` (for pagination) and `tools/call`
-4. Best effort cancellation with `notifications/cancelled`
-5. Implementation of request timeout (hung request prevention)
-6. `/mcp` can display “currently loading/connecting MCP server status”
-
-Requirements by operational profile:
-- `production-http` (actual operation/priority):
-- In addition to 1-6 above, Remote HTTP/OAuth (Section 10) is required
-- Require header handling of `MCP-Protocol-Version`/`MCP-Session-Id`
-- Require auth/token persistence when connecting to protected server
-- `local-stdio` (local use):
-- Can be used if 1-6 above are met
-- `resources/*`, `prompts/*`, `completion/complete` are optional
-
-Future consideration:
-- `tasks` utilities
+### Package Boundaries
+- **`@codelia/core`**: Executes adapted MCP tools via the standard `Tool` contract. Must never depend on MCP transport or connection lifecycle.
+- **`@codelia/protocol`**: Owns shared MCP protocol version helpers (`packages/protocol/src/mcp-protocol.ts`) and UI RPC schemas (`packages/protocol/src/mcp.ts`, generated from `packages/protocol/src/catalog.ts`).
+- **`@codelia/storage`**: Owns persistent bound OAuth credential storage (`packages/storage/src/mcp-auth-store.ts`, `MCP_AUTH_VERSION = 2`, Keychain/file coordination, cross-process locked updates).
+- **`@codelia/runtime`**: Owns `McpManager`, HTTP/stdio clients, sandboxed stdio launch (`packages/runtime/src/mcp/protected-stdio.ts`), OAuth discovery/PKCE/refresh, tool adaptation, and permission gating.
+- **`@codelia/cli`**: Thin config/auth/probe management subcommands (`codelia mcp ...` in `packages/cli/src/commands/mcp*.ts`).
 
 ---
 
-## 3. Role Mapping（MCP <-> Codelia）
+## 2. MCP Specification Compliance Matrix (`2025-11-25` vs `2026-07-28`)
 
-- MCP Host: Codelia runtime（`@codelia/runtime`）
-- MCP Client: client per server connection in runtime
-- MCP Server: External process/external HTTP endpoint
-- LLM/Agent Loop: `@codelia/core` (doesn't know MCP transport)
+Current Codelia runtime negotiates `2025-11-25` (with `2025-06-18` compatibility) via `packages/protocol/src/mcp-protocol.ts`. The `2026-07-28` revision (MCP v2) introduces a stateless core (`SEP-2575`), `server/discover`, routing headers, cache hints, `subscriptions/listen`, MRTR Elicitation (`SEP-2322`), an official Extensions framework (graduating `Tasks`), and formally deprecates `Roots`, `Sampling`, and MCP `Logging` (`SEP-2577`).
 
-Design principles:
-- `core` remains MCP independent
-- runtime adapts capabilities derived from MCP server to Tool and passes them to core
-
----
-
-## 4. Package Boundaries
-
-### 4.1 `@codelia/runtime`
-
-Responsibilities:
-- MCP server connection management (startup/initialization/reconnection/termination)
-- Discovery of MCP tools and generation of Tool adapter
-- MCP request timeout / cancel / logging
-- Integration with permission (human approval flow)
-
-Runtime stdin EOF, signals, and normal `beforeExit` shut down owned MCP clients
-alongside tasks. Shutdown is idempotent and prevents new connections, including
-when initialization is in progress. HTTP requests, OAuth metadata/registration,
-pending UI prompts, and callback listeners are cancelled. On POSIX, stdio
-servers start in a separate process group and receive group TERM followed by a
-bounded KILL fallback, including descendants in that group. On Windows, shutdown
-uses `taskkill /T /F` when available. Independently detached descendants are
-outside that process-group guarantee. An explicit SDK shutdown handle is not
-implemented.
-
-### 4.2 `@codelia/core`
-
-Responsibilities:
-- Run the MCP adapter tool in the same way as a normal tool according to the tool contract.
-
-Prohibited:
-- Does not have MCP transport or lifecycle implementation
-
-### 4.3 `@codelia/protocol`
-
-Initial stage:
-- Core <-> UI protocol is not changed (used via run.start/run.cancel)
-
-future:
-- Add method when MCP server status display or reload operation is required
+| Area / Feature | `2025-11-25` Spec | `2026-07-28` Spec (MCP v2) | Codelia Status | Evidence / Roadmap Target |
+| --- | --- | --- | --- | --- |
+| **Streamable HTTP POST + inline SSE** | Core | Core (+ `Mcp-Method` / `Mcp-Name` headers) | `Implemented` (`2025-11-25`) / `Planned` (`2026-07-28` headers) | `packages/runtime/src/mcp/http-client.ts`, `sse.ts`; Phase 5 |
+| **Sandboxed `stdio` transport** | Core | Core | `Implemented` | `packages/runtime/src/mcp/stdio-client.ts`, `protected-stdio.ts` |
+| **Session handshake (`initialize` / `MCP-Session-Id`)** | Required core | Legacy dual-era fallback (removed from core via `SEP-2575`) | `Implemented` | `packages/runtime/src/mcp/manager.ts:266-297`, `http-client.ts:68-71` |
+| **Stateless core (`_meta` per-request envelope)** | N/A | Core (`SEP-2575`) | `Planned` | Phase 5 (`io.modelcontextprotocol/protocolVersion`, `clientInfo`, `clientCapabilities`) |
+| **Server discovery (`server/discover`)** | N/A | Required core | `Planned` | Phase 5 (single-roundtrip version/capability probe + dual-era fallback) |
+| **List/discovery caching (`ttlMs`, `cacheScope`)** | N/A | Core | `Planned` | Phase 5 |
+| **Request cancellation (`notifications/cancelled`)** | Core | Core | `Implemented` | `packages/runtime/src/mcp/http-client.ts`, `stdio-client.ts`, `jsonrpc.ts` |
+| **Tools (`tools/list`, `tools/call`)** | Core | Core | `Implemented` (text results; multimodal tracked in `#45`) | `packages/runtime/src/mcp/tooling.ts` |
+| **Resources (`resources/list`, `templates/list`, `read`)** | Core | Core (+ `ttlMs` / `cacheScope`) | `Planned` | Phase 4 ([`future-tools.md`](./future-tools.md)) |
+| **Prompts (`prompts/list`, `prompts/get`)** | Core | Core (+ `ttlMs` / `cacheScope`) | `Planned` | Phase 4 |
+| **Elicitation (structured user input)** | Stateful server→client request | Core via **MRTR (`SEP-2322`)** (`input_required` + `requestState`) | `Planned` | Phase 5 (target MRTR path; map onto cross-host `request_user_input` / `InteractionRegistry`) |
+| **Dynamic refresh & `list_changed`** | Server push (`notifications/*/list_changed`) | Opt-in **`subscriptions/listen`** | `Planned` | Phase 3 (manual `mcp.reload`, reconnect, `list_changed`) + Phase 5 (`subscriptions/listen`) |
+| **Standalone HTTP GET SSE stream** | Optional | Replaced by `subscriptions/listen` | `Not Implemented` | Skip legacy standalone GET SSE where possible; converge on Phase 3/5 |
+| **OAuth 2.1 + PKCE + RFC 9728 / 8414 + DCR** | Core HTTP auth | Core (+ RFC 9207 issuer hardening) | `Implemented` (baseline) / `Planned` (RFC 9207 hardening) | `packages/runtime/src/mcp/oauth*.ts`, `packages/storage/src/mcp-auth-store.ts`; Phase 5 |
+| **Tasks (long-running async jobs)** | Experimental | Official Extension (`io.modelcontextprotocol/tasks`) | `Deferred` | Evaluate only when real server demand justifies extension state machine |
+| **MCP Apps (server-rendered UI)** | N/A | Extension | `Deferred` | Out of scope for TUI; revisit with GPUI Desktop |
+| **Roots (`roots/list`)** | Client capability | **Deprecated (`SEP-2577`)** | `Not Planned` | Deprecated; pass explicit paths via tool args / resource URIs instead |
+| **Sampling (`sampling/createMessage`)** | Client capability | **Deprecated (`SEP-2577`)** | `Not Planned` | Deprecated; official spec advises new implementations not to adopt |
+| **Logging (`notifications/message`)** | Utility | **Deprecated (`SEP-2577`)** | `Not Planned` | Deprecated; rely on `stderr` for local stdio and OpenTelemetry for remote |
+| **Host: Deferred tool discovery (`tool_search`)** | Host feature | Host feature | `Planned` | Phase 3 (critical for context budget & prompt-cache stability) |
+| **Host: Server-scoped permission wildcards** | Host feature | Host feature | `Planned` | Phase 3 |
 
 ---
 
-## 5. Config Schema（Proposed）
+## 3. Current Implemented Behavior (`Implemented`)
 
-Add `mcp` section to `config.json`.
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "remote-tools": {
-        "transport": "http",
-        "url": "https://example.com/mcp",
-        "enabled": true,
-        "headers": {
-          "X-Workspace": "codelia"
-        },
-        "request_timeout_ms": 30000
-      },
-      "filesystem-local": {
-        "transport": "stdio",
-        "command": "npx",
-        "args": [
-          "-y",
-          "@modelcontextprotocol/server-filesystem",
-          "/path/to/project"
-        ],
-        "cwd": "/path/to/project",
-        "env": {
-          "NODE_ENV": "production"
-        },
-        "request_timeout_ms": 30000
-      }
-    }
-  }
-}
-```
-
-Type (draft):
+### 3.1 Config Schema & Merge Rules
+Implemented in `packages/config/src/index.ts` (`McpConfig`, `McpServerConfig`) and loaded by `packages/runtime/src/config.ts` (`resolveMcpServers`).
 
 ```ts
 type McpServerConfig = {
@@ -165,200 +85,12 @@ type McpConfig = {
 };
 ```
 
-server id (key of `servers`) validation:
+- **Server ID validation**: `^[a-zA-Z0-9_-]{1,64}$`.
+- **Merge precedence**: Global config (`CODELIA_CONFIG_PATH` or storage default) merged with project config (`<cwd>/.codelia/config.json`); project overrides global by `server-id`. Setting `enabled: false` in project disables a global server.
+- **Secret warnings**: `packages/runtime/src/mcp/config-secret-warnings.ts` warns on plaintext credentials in config; `${...}` interpolation is not expanded at runtime.
 
-- 1..64 characters
-- Regular expression: `^[a-zA-Z0-9_-]{1,64}$`
-- Duplicate definition of the same ID is not allowed in the same config file
-- If multiple layers (global/project) have the same ID, priority will be given to the project side as per existing specifications
-
-Similar to the skill name validation, this restriction aims to "prevent ambiguous references" and "stabilize identifiers during operation."
-
-remarks:
-- Priority target for actual operation is `transport: "http"`
-- `transport: "stdio"` will continue to be supported in local profile
-
-### 5.1 Minimal Examples
-
-remote only:
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "remote-tools": {
-        "transport": "http",
-        "url": "https://example.com/mcp",
-        "enabled": true
-      }
-    }
-  }
-}
-```
-
-stdio only:
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "filesystem-local": {
-        "transport": "stdio",
-        "command": "npx",
-        "args": [
-          "-y",
-          "@modelcontextprotocol/server-filesystem",
-          "/path/to/project"
-        ],
-        "enabled": true
-      }
-    }
-  }
-}
-```
-
-### 5.1.1 Practical Examples (for copy/paste)
-
-remote HTTP (real/public endpoint/no authentication required):
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "mcp-registry-public": {
-        "transport": "http",
-        "url": "https://registry.run.mcp.com.ai/mcp",
-        "enabled": true,
-        "request_timeout_ms": 30000
-      }
-    }
-  }
-}
-```
-
-remote HTTP (actual/public endpoint/no authentication required, other example):
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "petstore-public": {
-        "transport": "http",
-        "url": "https://petstore.run.mcp.com.ai/mcp",
-        "enabled": true,
-        "request_timeout_ms": 30000
-      }
-    }
-  }
-}
-```
-
-remote HTTP (real endpoint / OAuth required example):
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "notion": {
-        "transport": "http",
-        "url": "https://mcp.notion.com/mcp",
-        "enabled": true,
-        "request_timeout_ms": 30000
-      }
-    }
-  }
-}
-```
-
-remote HTTP (existence endpoint / OAuth required, example of explicitly specifying endpoint):
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "gossiper-oauth": {
-        "transport": "http",
-        "url": "https://mcp.gossiper.io/mcp",
-        "enabled": true,
-        "request_timeout_ms": 30000,
-        "oauth": {
-          "authorization_url": "https://mcp.gossiper.io/oauth2/authorize",
-          "token_url": "https://mcp.gossiper.io/oauth2/token",
-          "registration_url": "https://mcp.gossiper.io/oauth2/register",
-          "scope": "mcp"
-        }
-      }
-    }
-  }
-}
-```
-
-local stdio（filesystem server）:
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "filesystem-local": {
-        "transport": "stdio",
-        "command": "npx",
-        "args": [
-          "-y",
-          "@modelcontextprotocol/server-filesystem",
-          "/path/to/project"
-        ],
-        "cwd": "/path/to/project",
-        "env": {
-          "NODE_ENV": "production"
-        },
-        "enabled": true,
-        "request_timeout_ms": 30000
-      }
-    }
-  }
-}
-```
-
-Example of disabling global definition on project side (`<cwd>/.codelia/config.json`):
-
-```json
-{
-  "version": 1,
-  "mcp": {
-    "servers": {
-      "mcp-registry-public": {
-        "transport": "http",
-        "url": "https://registry.run.mcp.com.ai/mcp",
-        "enabled": false
-      }
-    }
-  }
-}
-```
-
-supplement:
-- If the token is missing/expired in `mcp-auth.json` on an HTTP server that requires OAuth, the runtime will start the OAuth Authorization Code + PKCE flow upon connection and display a browser startup confirmation on the UI (manual token input is not required).
-- OAuth metadata (`authorization_url`/`token_url`/`registration_url`) can be explicitly specified in `mcp.servers.<id>.oauth.*` of `config.json`. If not specified, automatic detection will be attempted from `/.well-known/oauth-protected-resource` and authorization-server metadata.
-- A server that cannot detect OAuth metadata will not issue an OAuth prompt and will simply display it as a connection error (e.g. API key header required for server, set `headers.Authorization`).
-- The `${...}` format within `config.json` is not automatically expanded at runtime. When using `client_secret`, it is necessary to write the actual value.
-- Avoid embedding `client_secret` in plain text, and use prompt input operations or secret distribution methods if possible.
-- The above `registry.run.mcp.com.ai` / `petstore.run.mcp.com.ai` have confirmed the `initialize` response as of 2026-02-07.
-- The above `search-mcp.parallel.ai/mcp` has confirmed `initialize` 401 and OAuth metadata (protected-resource + authorization-server) responses as of 2026-02-07.
-- The above `mcp.gossiper.io/mcp` has confirmed `initialize` 401 and OAuth metadata (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`) responses as of 2026-02-07.
-
-### 5.2 CLI Config Operations（Proposed）
-
-Allows the `codelia mcp` subcommand to edit `mcp.servers` of `config.json`.
-The main purpose is to quickly add and manage remote servers.
-
-command:
+### 3.2 CLI Management Surface
+Implemented in `packages/cli/src/commands/mcp.ts`, `mcp-config.ts`, `mcp-auth.ts`, and `packages/cli/src/mcp/probe.ts`:
 
 ```bash
 codelia mcp add <server-id> --transport http --url <mcp-endpoint> [options]
@@ -368,252 +100,119 @@ codelia mcp remove <server-id> [--scope project|global]
 codelia mcp enable <server-id> [--scope project|global]
 codelia mcp disable <server-id> [--scope project|global]
 codelia mcp test <server-id> [--scope effective|project|global]
+codelia mcp auth <list|set|clear> ...
 ```
 
-Main options:
-- common:
-  - `--scope <project|global>`（`add/remove/enable/disable`）
-  - `--enabled <true|false>`（`add`）
-  - `--request-timeout-ms <ms>`（`add`）
-- `--replace` (overwrite existing id)
-- http:
-- `--url <https://.../mcp>` (required)
-- `--header <key=value>` (multiple specifications possible)
-  - `--oauth-authorization-url <https://.../authorize>`
-  - `--oauth-token-url <https://.../token>`
-  - `--oauth-registration-url <https://.../register>`
-  - `--oauth-client-id <id>`
-  - `--oauth-client-secret <secret>`
-  - `--oauth-scope <scope>`
-- stdio:
-- `--command <cmd>` (required)
-- `--arg <value>` (multiple specifications possible)
-  - `--cwd <path>`
-- `--env <key=value>` (multiple specifications possible)
+### 3.3 Runtime Connection, Sandboxing & Shutdown
+- **Startup & Handshake** (`packages/runtime/src/mcp/manager.ts`):
+  - Connects enabled servers concurrently with `initialize` (`protocolVersion: "2025-11-25"`, `capabilities: {}`), validates compatible negotiated version (`2025-11-25` or `2025-06-18`), sends `notifications/initialized`, and paginates `tools/list` (up to 100 pages).
+  - Remote HTTP (`http-client.ts`) sends `MCP-Protocol-Version` and tracks `MCP-Session-Id`; redirects fail closed (`redirect: "error"`) when auth/session/custom headers are attached.
+  - Local `stdio` (`protected-stdio.ts`, `stdio-client.ts`) spawns through `authorizeRuntimeShell` (`origin: "mcp_service"`), inheriting Codelia's OS sandbox and private env delivery.
+- **OAuth 2.1 & Bound Token Store** (`oauth.ts`, `oauth-helpers.ts`, `packages/storage/src/mcp-auth-store.ts`):
+  - Supports RFC 9728 Protected Resource Metadata + RFC 8414 Auth Server Metadata discovery, PKCE S256, Dynamic Client Registration, local callback server with manual paste fallback, and multi-process locked token refresh on 401.
+  - Persists bound records (`MCP_AUTH_VERSION = 2`) keyed by server ID with `{ binding: { resource_uri, issuer?, token_endpoint?, client_id? }, tokens }` coordinated across Keychain/file storage.
+- **Tool Adaptation & Safety** (`packages/runtime/src/mcp/tooling.ts`):
+  - Public tool name: `mcp_<serverId>_<toolSlug>_<hash8>` (max 63 chars, collision-free reverse lookup).
+  - Untrusted `inputSchema` capped at 64 KiB with safe permissive object fallback.
+  - `isError`/`is_error` propagated as tool execution errors; text output capped at 100k chars.
+  - MCP tool calls go through runtime permission checks (default confirmation outside `full-access`; explicit `deny` rules always enforced).
+- **UI Visibility** (`packages/protocol/src/mcp.ts`, TUI `/mcp [server-id]`):
+  - `mcp.list` returns `id`, `transport`, `source`, `enabled`, `state` (`disabled | connecting | auth_required | ready | error`), `tools`, `last_error`, and `last_connected_at`.
+- **Shutdown**:
+  - Runtime stdin EOF, signals, and `beforeExit` idempotently close MCP clients, abort in-flight HTTP/OAuth requests, and terminate POSIX `stdio` process groups (TERM → bounded KILL) or Windows trees (`taskkill /T /F`).
 
-Scope default:
-- `add/remove/enable/disable`: `project`
-- `list/test`: `effective`
-
-Error/Conflict:
-- If `add` has the same `server-id` in the same scope:
-- Without `--replace`: failure
-- With `--replace`: Overwrite
-- `remove` only deletes the definition of the target scope
-- Even if you delete it in the project, if there is a global definition, it will remain effective.
-
-output:
-- `list --scope effective` displays `source` (`project`/`global`)
-- `test` executes connection, `initialize`, and `tools/list` and returns success or failure.
-
-### 5.3 Config Loading / Merge Rules
-
-MCP settings are handled in the same layer as reading the existing runtime config.
-
-Load order (low -> high):
-1. Global config (`CODELIA_CONFIG_PATH` or storage default)
-2. Project config（`<cwd>/.codelia/config.json`）
-
-Merge rules:
-- `mcp.servers` merges by server id (map key)
-- If the same server id exists on both sides, give priority to the project side
-- Use `enabled: false` to disable server in project
-- server with `enabled !== true` does not connect when runtime starts
-
-Validity check:
-- `transport: "http"` requires `url`
-- `transport: "stdio"` requires `command`
-- Invalid entries will disable only that server, but the entire runtime will continue.
-
-### 5.4 Runtime Visibility Command (`/mcp` required)
-
-`/mcp` displays "MCP state currently recognized by runtime" instead of "configured".
-The purpose is different from `codelia mcp list` (static setting).
-
-Required behavior:
-1. `/mcp`:
-- List status of all servers
-- Contains at least the following columns:
-     - `id`
-     - `transport`
-     - `source`（`project` / `global`）
-     - `enabled`
-     - `state`（`disabled` / `connecting` / `auth_required` / `ready` / `error`）
-- `tools` (number of tools currently available)
-2. `/mcp <server-id>`:
-- Display details of specified server
-- Show `last_error` (if available) and `last_connected_at`
-3. When server is not set:
-- Explicitly display "no MCP servers configured"
-
-Implementation notes:
-- UI is displayed by calling runtime's `mcp.list` RPC
-- `/mcp` is readable even during run (for checking status)
+### 3.4 Current Limitations & Tracked Defects
+- **Tracked bugs** (being fixed in `#36` and `#45`):
+  - `#36`: `McpManager.start()` OAuth-capable re-start can leak existing clients without closing them; `clientInfo.version` is hardcoded `"0.1.0"`.
+  - `#45`: `toolResultToText()` stringifies multimodal MCP tool results (`image`, `audio`, embedded `resource`) via `JSON.stringify` instead of preserving supported multimodal `ContentPart`s.
+- **Architectural limits** (addressed in the roadmap below):
+  - Tools-only client (`capabilities: {}`); no Resources, Prompts, or Elicitation.
+  - Eager tool loading injects every enabled server's full tool schemas at startup, bloating context and hurting prompt-cache efficiency on multi-server setups.
+  - Startup-only lifecycle: no `mcp.reload`, no automatic `stdio` crash recovery or HTTP 404 session re-initialization, and server-initiated notifications without `id` are dropped.
+  - `mcp.list` currently ignores its `scope` argument (`loaded` vs `configured`).
+  - Subagents exclude all MCP tools by default.
 
 ---
 
-## 6. Connection Lifecycle
+## 4. Update Roadmap (`Planned`)
 
-For each server runtime:
+Sequencing prioritizes **immediate everyday value** (context/cache efficiency + runtime reliability) before expanding protocol surface and adding `2026-07-28` dual-era support.
 
-1. Establish connection (stdio subprocess startup or HTTP endpoint preparation)
-2. `initialize` Send request
-   - `protocolVersion`: `2025-11-25`
-   - `clientInfo`: `{ name, version }`
-- `capabilities`: Minimum (`roots` not provided initially)
-3. `initialize` response validation
-- Disconnect if `protocolVersion` mismatch and unsupported
-- If `capabilities.tools` is missing, disable tool linkage for that server
-4. `notifications/initialized` Send
-5. Get tool catalog with `tools/list` (all items using cursor)
+### Phase 3: Context Efficiency, Dynamic Lifecycle & Permissions (`Planned`)
 
-Reconnect:
-- Connection loss is handled on a per-server basis, and other servers and local tools continue.
-- If disconnected during run, the corresponding tool call will be returned as an error.
+**Goal**: Make multi-server MCP setups fast, cache-friendly, recoverable, and ergonomically governable without breaking `2025-11-25` compatibility.
 
----
+1. **Deferred Tool Discovery (`tool_search`)**
+   - Avoid injecting all MCP tool schemas upfront when configured tool count exceeds a threshold (or when deferred mode is enabled per server/globally).
+   - Expose a compact server/tool index or search tool (`mcp_tool_search` / unified `tool_search`) that resolves and activates full JSON schemas on demand.
+   - **Prompt-cache invariant**: Never mutate the initial system prompt prefix mid-session when loading or refreshing MCP tools; surface newly discovered schemas or catalog deltas through tool results / `<system-reminder>` or deterministic append-only tool registration verified by `tools/prompt-cache-audit`.
+2. **Dynamic Reload, Reconnect & `list_changed`**
+   - Add `mcp.reload` RPC (via `packages/protocol/src/catalog.ts` + `bun run generate:protocol`) and TUI `/mcp reload [server-id]`, plus honor `mcp.list(scope="loaded" | "configured")`.
+   - Handle `stdio` process exit with bounded restart/backoff (re-checking runtime sandbox/policy) and HTTP `404` expired `MCP-Session-Id` with clean re-initialization.
+   - Stop dropping server-initiated JSON-RPC notifications in `StdioMcpClient` and handle `notifications/tools/list_changed` (marking catalog dirty and refreshing safely at turn boundaries without breaking active runs or prompt-cache prefixes).
+3. **Server-Scoped Permission Rules**
+   - Extend `PermissionRule` (`packages/config/src/index.ts`) to support server-level MCP wildcards (e.g., matching by MCP `server_id` or `mcp_<server>_*`) and explicit `allow`/`ask`/`deny` scoping, while keeping untrusted MCP tool annotations advisory only (never auto-allowing purely because a server claims `readOnlyHint: true`).
 
-## 7. Tool Adapter Contract
-
-### 7.1 Tool Name Mapping
-
-The MCP tool name is normalized by runtime to satisfy the provider constraint.
-
-- Public name: `mcp_<serverId>_<toolSlug>_<hash8>`
-- Resolves to `(serverId, originalToolName)` with reverse table
-- Be sure to include origin (`MCP server/tool`) in the description
-
-This results in:
-- Avoid collision with local tool
-- Absorb name constraint difference on OpenAI/Anthropic side
-
-### 7.2 Schema Handling
-
-- MCP `inputSchema` is used for tool `parameters`
-- If `inputSchema` is invalid/undefined
-Fallback to `{ "type": "object", "additionalProperties": true }`
-- Treat schema as untrusted input and set a size limit (DoS prevention)
-
-### 7.3 Call Flow
-
-1. Agent calls adapter tool
-2. runtime determines permission
-3. Send MCP `tools/call`
-4. Convert the response to ToolResult and return it to core
-
-For `isError: true`:
-- adapter returns Tool execution error and sets it to `ToolMessage.is_error = true`
-- content includes the error content returned by server
-
-### 7.4 Cancellation / Timeout
-
-- Apply timeout to each request
-- Send `notifications/cancelled` to in-flight MCP request when canceling run
-- Allow response to be ignored even if it arrives later due to conflict
+**Phase 3 Acceptance Gates**:
+- Configuring 50+ MCP tools in deferred mode keeps initial tool-definition tokens bounded and passes offline prompt-cache prefix-stability tests.
+- Killing a `stdio` MCP child or expiring an HTTP session recovers cleanly on next call or `/mcp reload` with zero leaked processes.
+- `notifications/tools/list_changed` updates available tools by the next turn without mutating the initial system prompt prefix.
 
 ---
 
-## 8. Permissions / Safety
+### Phase 4: Resources & Prompts (`Planned`)
 
-Because MCP tools cross trust boundaries, they are treated more strictly than local tools.
+**Goal**: Unlock read-only server context (`Resources`) and user-driven templates (`Prompts`) that remain first-class core features in both `2025-11-25` and `2026-07-28`.
 
-1. Default judgment is `confirm`
-2. When enabled, `server/tool` and arguments are clearly displayed on the UI.
-3. MCP metadata (description/annotations) is treated as untrusted
-4. Limit the size of the return payload and omit the excess size + reference
-5. Mask secret with logging
+1. **MCP Resource Tools** (aligns with [`future-tools.md`](./future-tools.md))
+   - Detect server `capabilities.resources` and expose dedicated runtime tools:
+     - `list_mcp_resources` (paginated, server filter)
+     - `list_mcp_resource_templates`
+     - `read_mcp_resource` (bounded bytes/chars, spillover to `ToolOutputCacheStore`, multimodal image support matching `#45` policy, untrusted data framing)
+   - Keep resource reads subject to Codelia permission policy (distinct from local filesystem reads because remote/external servers cross trust boundaries).
+2. **MCP Prompts (User-Driven)**
+   - Detect server `capabilities.prompts` and expose `prompts/list` + `prompts/get` via runtime RPCs so TUI/Desktop/CLI users can discover and explicitly insert server prompts (e.g., via picker or slash invocation) rather than letting the model blindly auto-execute untrusted prompt templates.
+   - Respect `notifications/resources/list_changed` and `notifications/prompts/list_changed` on `2025-11-25` servers.
 
----
-
-## 9. Resources / Prompts（Phase 2）
-
-Scope covered by Phase 2:
-- `resources/list`, `resources/templates/list`, `resources/read`
-- `prompts/list`, `prompts/get`
-
-How to publish:
-- Published as local standard tool (e.g. `mcp_resources_list`, `mcp_resource_read`)
-- prompt prioritizes user-driven operations over LLM automatic execution
-
-Notification support:
-- `notifications/resources/list_changed`
-- `notifications/prompts/list_changed`
+**Phase 4 Acceptance Gates**:
+- End-to-end tests with fixture MCP servers exposing resources, resource templates, and prompts (both HTTP and stdio).
+- Large resource payloads spill to `ToolOutputCacheStore` without exceeding message byte caps.
 
 ---
 
-## 10. Remote HTTP / OAuth (Phase 1, production required)
+### Phase 5: MCP `2026-07-28` Dual-Era Stateless Core, Subscriptions & MRTR Elicitation (`Planned`)
 
-Supported in Phase 1 (remote priority):
-- Streamable HTTP transport（`POST`/`GET`/SSE）
-- `MCP-Protocol-Version` / `MCP-Session-Id` header handling
-- protected resource metadata discovery using RFC9728
-- OAuth 2.1 flow (MCP authorization spec compliant)
+**Goal**: Adopt MCP `2026-07-28` cleanly while preserving full backward compatibility with `2025-11-25` / `2025-06-18` servers.
 
-`mcp-auth.json`（planned format）:
+1. **Dual-Era Negotiation & Stateless Core (`SEP-2575`)**
+   - Probe `server/discover` (or configured protocol mode `auto | 2026-07-28 | 2025-11-25`):
+     - If the server advertises `2026-07-28`, run stateless mode: omit `initialize`/`MCP-Session-Id`, attach `_meta` envelope (`io.modelcontextprotocol/protocolVersion`, `io.modelcontextprotocol/clientInfo`, `io.modelcontextprotocol/clientCapabilities`) to every request, and send `Mcp-Method` + `Mcp-Name` HTTP routing headers.
+     - Otherwise fall back cleanly to the `2025-11-25` stateful `initialize` handshake (no silent error masking; record negotiated era in `mcp.list` diagnostics).
+   - Honor `ttlMs` and `cacheScope` hints from `server/discover`, `tools/list`, `resources/list`, and `prompts/list` in an in-memory per-runtime cache (respecting private vs public scope and manual `/mcp reload` invalidation).
+2. **Opt-In Subscriptions (`subscriptions/listen`)**
+   - Support `2026-07-28` `subscriptions/listen` for servers advertising subscription support so dynamic list/resource updates work cleanly without legacy standalone GET SSE streams.
+3. **MRTR Elicitation (`SEP-2322`)**
+   - Implement `2026-07-28` Multi Round-Trip Request Elicitation: when a server returns `input_required` with an opaque `requestState`, present the structured form through Codelia's cross-host interaction layer (`request_user_input` / `ui.prompt.request` / `ui.pick.request` / planned `InteractionRegistry` from [`tui-remote-runtime-ssh.md`](./tui-remote-runtime-ssh.md)), then resubmit the user's response + `requestState`.
+   - Enforce fail-closed behavior in unattended/headless runs (`-p`) and treat all server-supplied elicitation text/schemas as untrusted UI input (never granting local permissions or leaking secrets).
+   - Evaluate whether legacy `2025-11-25` server→client `elicitation/create` is needed based on real-world server adoption; prioritize MRTR.
+4. **OAuth Hardening**
+   - Add RFC 9207 `iss` parameter verification on authorization callbacks and align strict Resource Server audience/token validation with `2026-07-28` authorization guidance.
 
-```json
-{
-  "version": 1,
-  "servers": {
-    "example-http-server": {
-      "access_token": "...",
-      "refresh_token": "...",
-      "expires_at": 1760000000000,
-      "token_type": "Bearer",
-      "scope": "files:read",
-      "client_id": "...",
-      "client_secret": "..."
-    }
-  }
-}
-```
-
-Note:
-- stdio transport is not subject to OAuth as per MCP standard (managed by environment variables/local settings)
+**Phase 5 Acceptance Gates**:
+- Dual-era fixture test suite verifying identical tool/resource/prompt behavior against both a `2025-11-25` stateful server and a `2026-07-28` stateless server (including `Mcp-Method`/`Mcp-Name` headers, `_meta` envelope, and `ttlMs` cache expiry).
+- MRTR Elicitation fixture test covering multi-roundtrip completion, user cancel, timeout, and headless fail-closed denial.
 
 ---
 
-## 11. Rollout Plan / Acceptance
-
-### Phase 1（Remote MVP: HTTP/OAuth + tools）
-
-Acceptance:
-1. `initialize`/`initialized` to HTTP MCP server succeeds
-2. Communication including `MCP-Protocol-Version`/`MCP-Session-Id` is established.
-3. Can connect to protected server via OAuth
-4. `tools/list`/`tools/call` can be executed during run and error/cancel is propagated
-5. Permission confirm works, but tool error occurs when denying
-
-### Phase 2（Local parity: stdio + tools）
-
-Acceptance:
-1. stdio MCP server can be handled with the same `mcp.servers` of `config.json`
-2. `notifications/cancelled` is sent on run cancel
-
-### Phase 3（resources/prompts）
-
-Acceptance:
-1. Resources/prompts retrieval tool is available
-2. Catalog is updated by the next run with list_changed notification
-
-### Release Gates
-
-- Remote Beta conditions:
-- Phase 1 completed (HTTP/OAuth + tools)
-- Local Beta conditions:
-- Phase 2 completed (stdio parity)
-- Production GA conditions:
-- Phase 1 completed (including HTTP/OAuth)
-- `production-http` Meets profile requirements
+### Explicit Non-Goals & Deferred Extensions
+- **Do not implement `Roots`, `Sampling`, or MCP `Logging`** — deprecated by `SEP-2577` in `2026-07-28`.
+- **Defer `io.modelcontextprotocol/tasks` extension & MCP Apps** — revisit only after Phase 3–5 if concrete server workflows require long-running MCP task polling or desktop-hosted UI extensions.
+- **Subagent MCP access** — remains disabled by default (per `packages/runtime/src/subagents/AGENTS.md`); any future opt-in must preserve delegated sandbox/permission ceilings.
 
 ---
 
-## 12. References
+## 5. References
 
-- MCP Spec 2025-11-25: https://modelcontextprotocol.io/specification/2025-11-25
-- Lifecycle: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle
-- Transports: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
-- Tools: https://modelcontextprotocol.io/specification/2025-11-25/server/tools
-- Resources: https://modelcontextprotocol.io/specification/2025-11-25/server/resources
-- Prompts: https://modelcontextprotocol.io/specification/2025-11-25/server/prompts
-- Authorization: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization
+- MCP Specification `2025-11-25`: https://modelcontextprotocol.io/specification/2025-11-25
+- MCP Specification `2026-07-28` (stateless core `SEP-2575`, MRTR `SEP-2322`, deprecations `SEP-2577`, lifecycle `SEP-2596`): https://modelcontextprotocol.io/specification/2026-07-28
+- Related Codelia specs: [`future-tools.md`](./future-tools.md), [`backlog.md`](./backlog.md), [`permission-model.md`](./permission-model.md), [`tui-remote-runtime-ssh.md`](./tui-remote-runtime-ssh.md), [`providers/prompt-caching.md`](./providers/prompt-caching.md)

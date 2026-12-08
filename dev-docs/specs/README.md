@@ -79,7 +79,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`search-tool.md`](./search-tool.md) | Proposed | Native and local-fallback search policy |
 | [`image-generation.md`](./image-generation.md) | Partial | Implemented `/image-model` public API, Codex OAuth, and Google custom routes, immutable PNG/JPEG references, v2 stored auth coexistence, edit/inspect/export and artifact preview; native/hosted output and image-key entry UI remain planned |
 | [`decisions.md`](./decisions.md) | Implemented | OpenAI and Google API-key decisions on shared text/images, permissions and bounded one-shot transport; live access unverified |
-| [`mcp.md`](./mcp.md) | Unstated | MCP host integration |
+| [`mcp.md`](./mcp.md) | Mixed | MCP host integration: implemented `2025-11-25` HTTP/OAuth, sandboxed stdio & Tools baseline plus Phase 3–5 roadmap (`tool_search`, dynamic refresh, Resources/Prompts, `2026-07-28` dual-era stateless core & MRTR Elicitation) |
 | [`skills.md`](./skills.md) | Partial | Implemented skills phases and follow-ups |
 | [Command approval and local execution](./command-approval-and-auto-review.md) · [Illustrated guide](./command-approval-implementation.html) · [Illustrated guide (Japanese)](./command-approval-implementation.ja.html) · [Engineering notes and test evidence (Japanese)](./command-approval-reference.ja.md) | Implemented | Current local admission, OS protections, saved rules, migration and platform coverage |
 | [`user-shell-and-confined-sandbox.md`](./user-shell-and-confined-sandbox.md) | Partial | Language-agnostic user-shell snapshot, confined env delivery (`mxc-launcher` v4), `shell.snapshot.*` RPCs, and manifest deny-taint / Auto Review contracts (POSIX implemented; Windows follow-ups tracked) |
