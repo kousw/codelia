@@ -9,10 +9,10 @@ import {
 	describeQualificationControls,
 	describeQualificationError,
 	describeQualificationExecution,
-} from "../../../scripts/qualify-windows-mxc.mjs";
-import { buildQualificationRequest } from "../../../scripts/windows-mxc-request.mts";
+} from "./qualify-windows-mxc.mjs";
+import { buildQualificationRequest } from "./windows-mxc-request.mts";
 
-const scripts = path.resolve(import.meta.dir, "../../../scripts");
+const scripts = import.meta.dir;
 const execute = promisify(execFile);
 
 test("MXC qualification request selects the explicit V1 backend for both profiles", () => {
