@@ -224,6 +224,17 @@ test.each([
 	],
 	[
 		"zai",
+		"glm-5.4",
+		"low",
+		false,
+		{
+			model: "glm-5.4",
+			reasoning_effort: "low",
+			thinking: { type: "enabled" },
+		},
+	],
+	[
+		"zai",
 		"glm-5.3",
 		"low",
 		false,

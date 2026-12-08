@@ -25,6 +25,31 @@ Still intentionally deferred:
 - Z.ai hosted/native web search
 - opt-in live integration smoke tests
 
+## GLM-5.4
+
+Select provider `zai` and model `glm-5.4` for native Chat Completions. Codelia
+continues to default to `glm-5.2` and uses the configured Z.ai key and base URL.
+The static registry budgets 1,000,000 tokens for context and 131,072 for output.
+The runtime leaves the per-request output cap to the server.
+
+Thinking is always enabled. The API accepts low, high and max. Codelia maps
+medium to low and xhigh to high, as for GLM-5.3. The runtime's default medium
+therefore sends low. GLM-5.4 preserves thinking by default, so Codelia forwards
+the preceding Z.ai reasoning block on the corresponding assistant message,
+including during a function-tool round trip. Function arguments stream with
+`tool_stream`. Usage includes prompt, cached prompt, completion and total tokens
+when reported. The adapter does not estimate separate reasoning tokens.
+
+Codelia supports text input on this route. The Z.ai model also accepts images,
+video and files, but the current serializer projects user and tool content to
+text. The native registry explicitly disables vision even with external model
+metadata. The API documents JSON object output but does not list a JSON Schema
+response format.
+
+[Model specification](https://docs.z.ai/guides/llm/glm-5.4) ·
+[Chat Completion API](https://docs.z.ai/api-reference/llm/chat-completion) ·
+[Migration guide](https://docs.z.ai/guides/overview/migrate-to-glm-new)
+
 ## October 2026 model addition (implemented)
 
 `glm-5.3` is selectable with conservative 1,000,000 context/input and 131,072 max

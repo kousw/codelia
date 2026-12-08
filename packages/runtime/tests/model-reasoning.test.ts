@@ -432,24 +432,29 @@ describe("current provider reasoning contracts", () => {
 		["high", "high"],
 		["xhigh", "high"],
 		["max", "max"],
-	] as const)("maps K3.1 and GLM-5.3 %s to %s", (requested, applied) => {
-		for (const model of ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"]) {
-			expect(resolveMoonshotReasoning({ model, requested })).toEqual({
-				requested,
-				applied,
-				effort: applied,
-				fallbackApplied: requested !== applied,
-				supportedLevels: ["low", "high", "max"],
-			});
-		}
-		expect(resolveZaiReasoning({ model: "glm-5.3", requested })).toEqual({
-			requested,
-			applied,
-			effort: applied,
-			fallbackApplied: requested !== applied,
-			supportedLevels: ["low", "high", "max"],
-		});
-	});
+	] as const)(
+		"maps K3.1, GLM-5.3 and GLM-5.4 %s to %s",
+		(requested, applied) => {
+			for (const model of ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"]) {
+				expect(resolveMoonshotReasoning({ model, requested })).toEqual({
+					requested,
+					applied,
+					effort: applied,
+					fallbackApplied: requested !== applied,
+					supportedLevels: ["low", "high", "max"],
+				});
+			}
+			for (const model of ["glm-5.3", "glm-5.4"]) {
+				expect(resolveZaiReasoning({ model, requested })).toEqual({
+					requested,
+					applied,
+					effort: applied,
+					fallbackApplied: requested !== applied,
+					supportedLevels: ["low", "high", "max"],
+				});
+			}
+		},
+	);
 	test("retains Grok 4.7 xhigh and maps max to xhigh while keeping 4.5 at high", () => {
 		for (const requested of ["xhigh", "max"] as const) {
 			expect(

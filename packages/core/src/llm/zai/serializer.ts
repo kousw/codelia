@@ -19,6 +19,7 @@ export type ZaiChatMessage =
 	| {
 			role: "assistant";
 			content?: string | null;
+			reasoning_content?: string;
 			tool_calls?: ZaiToolCall[];
 	  }
 	| {
@@ -114,9 +115,12 @@ const stringifyContentForZai = (
 	content: string | ContentPart[] | null,
 ): string => stringifyContent(content, { mode: "display", joiner: "" });
 
-export function toZaiMessages(messages: BaseMessage[]): ZaiChatMessage[] {
+export function toZaiMessages(
+	messages: BaseMessage[],
+	model?: string,
+): ZaiChatMessage[] {
 	const mapped: ZaiChatMessage[] = [];
-	for (const message of messages) {
+	for (const [index, message] of messages.entries()) {
 		switch (message.role) {
 			case "system":
 			case "user": {
@@ -129,9 +133,23 @@ export function toZaiMessages(messages: BaseMessage[]): ZaiChatMessage[] {
 			case "assistant": {
 				const content = stringifyContentForZai(message.content);
 				const toolCalls = toZaiReplayToolCalls(message.tool_calls);
+				const previous = messages[index - 1];
+				const reasoning = previous?.role === "reasoning" ? previous : undefined;
+				const raw = reasoning?.raw_item;
+				const preserveReasoning =
+					model === "glm-5.4" &&
+					typeof raw === "object" &&
+					raw !== null &&
+					"provider" in raw &&
+					raw.provider === "zai" &&
+					"field" in raw &&
+					raw.field === "reasoning_content";
 				mapped.push({
 					role: "assistant",
 					content: content || null,
+					...(preserveReasoning && reasoning?.content
+						? { reasoning_content: reasoning.content }
+						: {}),
 					...(toolCalls.length ? { tool_calls: toolCalls } : {}),
 				});
 				break;

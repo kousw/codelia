@@ -99,6 +99,28 @@ describe("buildModelRegistry strict fallback", () => {
 		expect(spec?.provider).toBe("openai");
 	});
 
+	test("keeps GLM-5.4 text-only on the native connector when metadata advertises vision", async () => {
+		const model = "glm-5.4";
+		const registry = await buildModelRegistry(buildLlm("zai", model), {
+			metadataService: buildMetadataService({
+				zai: {
+					[model]: {
+						provider: "zai",
+						modelId: model,
+						capabilities: { supportsVision: true },
+					},
+				},
+			}),
+		});
+		expect(resolveModel(registry, model, "zai")).toMatchObject({
+			supportsVision: false,
+			supportsTools: true,
+			supportsReasoning: true,
+			supportsJsonSchema: false,
+		});
+		expect(resolveModel(registry, "default", "zai")?.id).toBe("glm-5.2");
+	});
+
 	test("keeps static Z.ai GLM-5.2 limits when metadata is missing", async () => {
 		const registry = await buildModelRegistry(buildLlm("zai", "glm-5.2"), {
 			strict: true,

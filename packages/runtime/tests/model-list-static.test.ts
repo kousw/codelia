@@ -326,6 +326,7 @@ describe("model.list static providers", () => {
 		});
 
 		expect(result.models).toEqual([
+			"glm-5.4",
 			"glm-5.3",
 			"glm-5.2",
 			"glm-5.1",
@@ -385,6 +386,7 @@ test.each([
 	["xai", "grok-4.7", 500_000, 200_000, undefined],
 	["moonshot", "kimi-k3.1-pro", 1_048_576, 1_048_576, 1_048_576],
 	["moonshot", "kimi-k3.1-pro-highspeed", 1_048_576, 1_048_576, 1_048_576],
+	["zai", "glm-5.4", 1_000_000, 1_000_000, 131_072],
 	["zai", "glm-5.3", 1_000_000, 1_000_000, 131_072],
 ] as const)(
 	"lists %s/%s without external metadata",

@@ -120,9 +120,10 @@ export class ChatZai
 				: reasoningEffort;
 		const tools = toZaiTools(toolDefs);
 		const toolChoiceParam = toZaiToolChoice(toolChoice);
+		const requestModel = model ?? this.model;
 		const request: ZaiChatCompletionRequest = {
-			model: model ?? this.model,
-			messages: toZaiMessages(messages),
+			model: requestModel,
+			messages: toZaiMessages(messages, requestModel),
 			stream: true,
 			thinking: { type: "enabled" },
 			...rest,

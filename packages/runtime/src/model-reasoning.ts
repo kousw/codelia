@@ -530,7 +530,7 @@ export const resolveZaiReasoning = ({
 	model?: string;
 	requested?: CanonicalReasoningLevel;
 }): ZaiReasoningResolution => {
-	if (model === "glm-5.3") {
+	if (model === "glm-5.3" || model === "glm-5.4") {
 		const resolution = resolveReasoningAgainstSupportedLevels({
 			requested,
 			supportedLevels: ["low", "high", "max"],
