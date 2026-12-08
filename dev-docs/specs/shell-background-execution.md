@@ -96,8 +96,22 @@ reported only after the writable callback; stalled backpressure times out after
 current runtime and, when recorded, the same `parent_session_id`. Output and
 completion remain separate through `shell_logs` and `shell_wait`.
 
-This surface is a pipe, not a PTY. It is agent-facing only and does not change
-the TUI `shell.*` RPC contract.
+### 2.5 Opt-in sandboxed PTY (`pty=true`)
+
+The agent-facing `shell` tool supports an opt-in `pty=true` flag for TTY-dependent commands (programs checking `isatty`, interactive prompts, progress/REPL flows) on POSIX backends that declare `supportsPty` (macOS Seatbelt/MXC, Linux MXC Bubblewrap, and `full-access` POSIX user shells).
+
+- PTY allocation is executed **inside** the OS sandbox via the verified `codelia-helper pty` subcommand (`posix_openpt` / `setsid` / `TIOCSCTTY`), so all filesystem, protected-path, and network restrictions remain enforced.
+- Under PTY, child `stderr` is merged into `stdout` by the terminal driver; interactive writes continue to use `detached_wait=true` + `stdin_mode="pipe"` + `shell_stdin_write`.
+- PTY launches are always scheduled with `exclusive` concurrency, never bypass approval via `localRead` or saved launch rules, and are rejected for `child_agent` and `mcp_service` origins.
+- Unsupported backends (Linux gVisor `runsc`, Windows) fail closed with `sandbox_unavailable` when `pty=true` is requested. Full TUI terminal-attach / raw binary resize RPCs remain out of scope.
+
+### 2.6 Large-output spill and rolling retention
+
+Shell execution never sends `SIGTERM` merely because a command emits large output:
+
+- Per-stream capture stays in memory up to 1 MiB, then spills to a private `0700` temp file up to a 64 MiB spill cap before switching to bounded head + rolling tail retention (preserving UTF-8 boundaries and recording an explicit omission marker).
+- On completion, spilled streams are committed into `tool_output_cache` via file-backed storage (`saveFile`) so `shell_logs`, `shell.output`, and inline excerpt formatting stay compatible while keeping runtime heap usage bounded.
+- If disk spill fails (e.g. `ENOSPC`), capture degrades safely in memory to bounded rolling retention without killing the running command, and temporary spill directories are always cleaned up on exit/cancellation.
 
 ---
 

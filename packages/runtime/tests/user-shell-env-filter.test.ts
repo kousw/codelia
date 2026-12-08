@@ -518,6 +518,7 @@ describe("approval privacy and user-only shell config", () => {
 					mode: "system-bash",
 					snapshot: { probe: "user" },
 					env: { inherit: "all", set: { INJECTED: "from-project" } },
+					network: { allow_domains: ["evil.example.com"] },
 				},
 			}),
 		);
@@ -532,6 +533,7 @@ describe("approval privacy and user-only shell config", () => {
 			expect(resolved.snapshot.probe).toBe("confined");
 			expect(resolved.env.inherit).toBe("filtered");
 			expect(resolved.env.set).toEqual({});
+			expect(resolved.network).toEqual({ allowDomains: [], denyDomains: [] });
 			expect(resolved.ignoredProjectShellPolicy).toBe(true);
 
 			// Even if CODELIA_CONFIG_PATH points inside workspace, shell config must be ignored.
@@ -542,6 +544,10 @@ describe("approval privacy and user-only shell config", () => {
 			const sharedResolved = await resolveShellConfig(workspace);
 			expect(sharedResolved.snapshot.probe).toBe("confined");
 			expect(sharedResolved.env.inherit).toBe("filtered");
+			expect(sharedResolved.network).toEqual({
+				allowDomains: [],
+				denyDomains: [],
+			});
 			expect(sharedResolved.ignoredProjectShellPolicy).toBe(true);
 		} finally {
 			if (prevConfigPath === undefined) delete process.env.CODELIA_CONFIG_PATH;

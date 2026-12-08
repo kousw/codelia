@@ -44,6 +44,10 @@ import {
 	probeMxcLauncher,
 	resolveMxcLauncher,
 } from "./mxc-launcher";
+import {
+	buildLoopbackProxyEnv,
+	MANAGED_PROXY_ENV_KEYS,
+} from "./network-egress";
 import { findProtectedAliases, hasReadOnlyAliases } from "./protected-aliases";
 import { resolveReservedTarget, resourceContainsPath } from "./resource-paths";
 import { type ShellInvocation, shellInvocationArgs } from "./shell-analysis";
@@ -120,12 +124,36 @@ export type ShellProtection = Readonly<{
 	snapshotEpochId?: number;
 	/** Identity of system-wide shell rc loaded even under `-f` (e.g. `/etc/zshenv`). */
 	shellConfigIdentity?: string;
+	/** Canonical allowed egress domain patterns for a confined scoped-proxy launch. */
+	networkAllowDomains?: readonly string[];
+	/** Canonical denied egress domain patterns enforced by the scoped proxy. */
+	networkDenyDomains?: readonly string[];
+	/**
+	 * Ephemeral host loopback port (127.0.0.1:<port>) bound at launch time for
+	 * the per-launch scoped egress proxy. Never persisted in rules or requests.
+	 */
+	networkProxyPort?: number;
+	/** Allocate a sandbox-contained pseudo-terminal (merges stderr into stdout). */
+	pty?: boolean;
+	/** Verified `codelia-helper` executable path used when `pty` is true. */
+	ptyHelperFile?: string;
 }>;
 
 export type ProtectedShellBackend = {
 	/** Explicit opt-in to enforcing readOnlyPaths, including their aliases. */
 	supportsReadOnlyPaths?: true;
 	supportsHomeDotProtection?: true;
+	/**
+	 * Opt in only if the backend can block direct outbound network access while
+	 * allowing reachability exclusively to a host loopback HTTP/CONNECT proxy
+	 * port bound by the runtime for this launch.
+	 */
+	supportsNetworkEgressProxy?: true;
+	/**
+	 * Opt in only if the backend can safely run a sandbox-contained PTY helper
+	 * (`codelia-helper pty`) without exposing any host terminal.
+	 */
+	supportsPty?: true;
 	/**
 	 * Opt in only if the backend can deny writes and creation of protected names
 	 * that do not exist yet inside an otherwise writable directory (e.g. Seatbelt
@@ -215,11 +243,14 @@ export const supportsProtectedShell = (
 					: false
 				: backend.supports(protection);
 		return (
+			(!protection.pty || backend.supportsPty === true) &&
 			(protection.profile === "full-access" ||
 				((!protection.readOnlyPaths?.length ||
 					backend.supportsReadOnlyPaths === true) &&
 					(!protection.homeDotDirectory ||
-						backend.supportsHomeDotProtection === true))) &&
+						backend.supportsHomeDotProtection === true) &&
+					(!protection.networkAllowDomains?.length ||
+						backend.supportsNetworkEgressProxy === true))) &&
 			supported === true &&
 			(!invocation ||
 				!backend.supportsInvocation ||
@@ -619,6 +650,44 @@ const pseudoTerminalRules = `(allow pseudo-tty)
   (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 (allow file-ioctl (regex #"^/dev/ttys[0-9]+$"))`;
 
+const DEFAULT_PTY_COLS = "120";
+const DEFAULT_PTY_ROWS = "40";
+
+/**
+ * Wrap a command invocation with the verified `codelia-helper pty` launcher so
+ * the PTY is allocated inside the OS sandbox (never sharing a host terminal).
+ */
+export const wrapPtyLaunch = (
+	executable: string,
+	args: readonly string[],
+	protection: ShellProtection,
+): { executable: string; args: string[] } => {
+	if (!protection.pty) {
+		return { executable, args: [...args] };
+	}
+	const helper = resolveSandboxHelper(protection);
+	if (
+		!helper ||
+		(protection.ptyHelperFile && helper.file !== protection.ptyHelperFile)
+	) {
+		throw new Error("sandbox_pty_unavailable");
+	}
+	return {
+		executable: helper.file,
+		args: [
+			"pty",
+			"--cols",
+			DEFAULT_PTY_COLS,
+			"--rows",
+			DEFAULT_PTY_ROWS,
+			...(protection.stdin === "closed" ? ["--stdin-closed"] : []),
+			"--",
+			executable,
+			...args,
+		],
+	};
+};
+
 const seatbeltProfile = (
 	base: ShellProtection,
 	scratch: string,
@@ -662,6 +731,17 @@ const seatbeltProfile = (
 				? `(allow file-write-unlink ${literal(mutation.source)})`
 				: "",
 		].join("\n");
+	const proxyPort = !mutation ? base.networkProxyPort : undefined;
+	if (
+		proxyPort !== undefined &&
+		(!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535)
+	) {
+		throw new Error("invalid_network_proxy_port");
+	}
+	const networkProxyRule =
+		proxyPort !== undefined
+			? `(allow network-outbound (remote tcp "localhost:${proxyPort}"))`
+			: "";
 	return `
 (version 1)
 (deny default)
@@ -677,6 +757,7 @@ ${fixedWriteRules ?? ""}
   (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write-data (literal "/dev/null"))
 ${mutation ? "" : pseudoTerminalRules}
+${!mutation && base.pty ? '(allow file-read* file-write* file-ioctl (literal "/dev/tty"))' : ""}
 ${homeRule}
 ${approvedHomeDotRoots.length ? `(allow file-write* ${subpaths(approvedHomeDotRoots)})` : ""}
 ${base.protectedPaths.length ? `(deny file-read* file-write* ${subpaths(base.protectedPaths)})` : ""}
@@ -684,6 +765,7 @@ ${base.readOnlyPaths?.length ? `(deny file-write* ${subpaths(base.readOnlyPaths)
 ${ancestors ? `(deny file-write-unlink ${ancestors})` : ""}
 ${absentAncestors ? `(deny file-write-create ${absentAncestors})` : ""}
 (deny network*)
+${networkProxyRule}
 (deny file-write-setugid)
 `;
 };
@@ -718,6 +800,8 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 	readonly supportsHomeDotProtection = true;
 	readonly supportsAbsentPathDenial = true;
 	readonly supportsCommandBinding = true;
+	readonly supportsNetworkEgressProxy = true;
+	readonly supportsPty = true;
 	private available: boolean | undefined;
 	private mxcProbe?: { identity: string; available: boolean };
 
@@ -745,6 +829,15 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 			protection.writeRoots.length !== 0
 		)
 			return false;
+		if (!mutation && protection.pty) {
+			const helper = resolveSandboxHelper(protection);
+			if (
+				!helper ||
+				(protection.ptyHelperFile && helper.file !== protection.ptyHelperFile)
+			) {
+				return false;
+			}
+		}
 		try {
 			if (
 				mutation &&
@@ -901,7 +994,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 		};
 		try {
 			const profile = seatbeltProfile(protection, scratch, mutation);
-			const argv =
+			const baseArgv =
 				!mutation &&
 				invocation.kind === "source" &&
 				protection.snapshotDigest &&
@@ -917,10 +1010,21 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 							}).args,
 						]
 					: shellInvocationArgs(invocation);
+			const wrapped = mutation
+				? { executable: invocation.executable, args: baseArgv }
+				: wrapPtyLaunch(invocation.executable, baseArgv, protection);
 			const envKey = protection.launchEnvId ?? protection.envDigest;
-			const resolvedEnv = envKey
+			const baseResolvedEnv = envKey
 				? resolveRegisteredLaunchEnvironment(envKey)
 				: { LANG: defaultUtf8Locale("darwin") };
+			const resolvedEnv: Record<string, string> = { ...baseResolvedEnv };
+			if (!mutation && protection.networkProxyPort !== undefined) {
+				for (const key of MANAGED_PROXY_ENV_KEYS) delete resolvedEnv[key];
+				Object.assign(
+					resolvedEnv,
+					buildLoopbackProxyEnv(protection.networkProxyPort),
+				);
+			}
 			if (this.launcher === "mxc") {
 				const helper = resolveMxcLauncher(protection);
 				if (!helper || helper.identity !== this.mxcProbe?.identity)
@@ -928,8 +1032,8 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 				const child = launchMxc(
 					helper,
 					{
-						executable: invocation.executable,
-						args: argv,
+						executable: wrapped.executable,
+						args: wrapped.args,
 						cwd: protection.cwd,
 						profile,
 						scratch,
@@ -944,7 +1048,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 			}
 			const child = spawn(
 				sandboxExec,
-				["-p", profile, invocation.executable, ...argv],
+				["-p", profile, wrapped.executable, ...wrapped.args],
 				{
 					cwd: protection.cwd,
 					env: {
@@ -1006,9 +1110,21 @@ export const loginUserEnvironment = (
  */
 export class UserShellBackend implements ProtectedShellBackend {
 	readonly supportsCommandBinding = true;
+	readonly supportsPty = process.platform !== "win32" ? true : undefined;
 
 	supports(protection: ShellProtection): boolean {
-		return protection.profile === "full-access";
+		if (protection.profile !== "full-access") return false;
+		if (protection.pty) {
+			if (process.platform === "win32") return false;
+			const helper = resolveSandboxHelper(protection);
+			if (
+				!helper ||
+				(protection.ptyHelperFile && helper.file !== protection.ptyHelperFile)
+			) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	supportsCached(protection: ShellProtection): boolean {
@@ -1051,7 +1167,8 @@ export class UserShellBackend implements ProtectedShellBackend {
 					}).args,
 				];
 			}
-			const child = spawn(invocation.executable, args, {
+			const wrapped = wrapPtyLaunch(invocation.executable, args, protection);
+			const child = spawn(wrapped.executable, wrapped.args, {
 				cwd: protection.cwd,
 				detached: process.platform !== "win32",
 				shell: false,

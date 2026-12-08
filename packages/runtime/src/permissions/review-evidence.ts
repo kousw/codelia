@@ -132,6 +132,8 @@ const shellRequest = z.object({
 		writeRoots: z.array(z.string()),
 		gitWriteRoots: z.array(z.string()).optional(),
 		protectedPaths: z.array(z.string()).default([]),
+		networkAllowDomains: z.array(z.string()).optional(),
+		pty: z.boolean().optional(),
 	}),
 	analysis: z.object({
 		opaque: z.boolean(),
@@ -472,7 +474,18 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 			? { reviewedDirectory: relative(reviewedDirectory, "reviewed_directory") }
 			: {}),
 		stdin: protection.stdin,
-		network: profile === "full-access" ? "user_account" : "off",
+		...(protection.pty ? { pty: true as const } : {}),
+		network:
+			profile === "full-access"
+				? "user_account"
+				: protection.networkAllowDomains?.length
+					? {
+							mode: "scoped_proxy" as const,
+							allowedDomains: protection.networkAllowDomains.map((domain) =>
+								checkedText(domain, "command_arguments"),
+							),
+						}
+					: "off",
 		writeScope:
 			profile === "full-access"
 				? "user_account"

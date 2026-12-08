@@ -1,0 +1,317 @@
+import dns from "node:dns/promises";
+import net from "node:net";
+import { normalizeShellNetworkDomainPattern } from "@codelia/config";
+
+export const NETWORK_CEILING_ANY = "*";
+
+export const normalizeNetworkDomainPattern = (raw: string): string | null =>
+	normalizeShellNetworkDomainPattern(raw);
+
+/**
+ * Normalize and validate an exact public DNS hostname (no wildcard prefix).
+ */
+export const normalizeNetworkHostname = (raw: string): string | null => {
+	const normalized = normalizeNetworkDomainPattern(raw);
+	if (!normalized || normalized.startsWith("*.")) return null;
+	if (net.isIP(normalized) !== 0) return null;
+	return normalized;
+};
+
+/**
+ * Check whether an allow/deny pattern covers a concrete hostname or narrower
+ * domain pattern. Supports:
+ * - exact match (`registry.npmjs.org` covers `registry.npmjs.org`)
+ * - subdomain wildcard (`*.github.com` covers `api.github.com`, `a.b.github.com`,
+ *   `*.api.github.com`, and `*.github.com`, but NOT `github.com` apex)
+ * - internal ceiling sentinel `"*"` (when `allowCeilingWildcard` is true)
+ */
+export const networkPatternCoversTarget = (
+	pattern: string,
+	target: string,
+	options: { allowCeilingWildcard?: boolean } = {},
+): boolean => {
+	if (options.allowCeilingWildcard && pattern === NETWORK_CEILING_ANY) {
+		return normalizeNetworkDomainPattern(target) !== null;
+	}
+	const normalizedPattern = normalizeNetworkDomainPattern(pattern);
+	const normalizedTarget = normalizeNetworkDomainPattern(target);
+	if (!normalizedPattern || !normalizedTarget) return false;
+	if (normalizedPattern === normalizedTarget) return true;
+	if (!normalizedPattern.startsWith("*.")) return false;
+	const suffix = normalizedPattern.slice(1); // ".example.com"
+	const targetBody = normalizedTarget.startsWith("*.")
+		? normalizedTarget.slice(2)
+		: normalizedTarget;
+	return targetBody.endsWith(suffix) && targetBody.length > suffix.length;
+};
+
+/**
+ * Return true if any deny pattern covers the given target domain or pattern.
+ * When a broader allow pattern (e.g. `*.githubusercontent.com`) coexists with a
+ * narrower deny pattern (e.g. `evil.githubusercontent.com`), the deny pattern
+ * carves out an exception enforced by the egress proxy rather than invalidating
+ * the broader allow pattern.
+ */
+export const networkTargetCoveredByDeny = (
+	target: string,
+	denyPatterns: readonly string[],
+): boolean =>
+	denyPatterns.some((deny) => networkPatternCoversTarget(deny, target));
+
+/**
+ * Return true if a requested domain or pattern overlaps with any deny pattern
+ * in either direction.
+ */
+export const networkTargetConflictsWithDeny = (
+	target: string,
+	denyPatterns: readonly string[],
+): boolean =>
+	denyPatterns.some(
+		(deny) =>
+			networkPatternCoversTarget(deny, target) ||
+			networkPatternCoversTarget(target, deny),
+	);
+
+const parseIpv4Octets = (
+	ip: string,
+): [number, number, number, number] | null => {
+	const parts = ip.split(".");
+	if (parts.length !== 4) return null;
+	const nums: number[] = [];
+	for (const part of parts) {
+		if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+		const value = Number(part);
+		if (!Number.isInteger(value) || value < 0 || value > 255) return null;
+		nums.push(value);
+	}
+	return [nums[0], nums[1], nums[2], nums[3]];
+};
+
+export const isBlockedIpv4 = (ip: string): boolean => {
+	const octets = parseIpv4Octets(ip);
+	if (!octets) return true;
+	const [a, b, c] = octets;
+	// 0.0.0.0/8 (current network / unspecified)
+	if (a === 0) return true;
+	// 10.0.0.0/8 (RFC 1918 private)
+	if (a === 10) return true;
+	// 100.64.0.0/10 (RFC 6598 CGNAT / Tailscale / cloud internal)
+	if (a === 100 && b >= 64 && b <= 127) return true;
+	// 127.0.0.0/8 (loopback)
+	if (a === 127) return true;
+	// 169.254.0.0/16 (link-local + cloud metadata 169.254.169.254)
+	if (a === 169 && b === 254) return true;
+	// 172.16.0.0/12 (RFC 1918 private)
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	// 192.0.0.0/24 (IETF protocol assignments)
+	if (a === 192 && b === 0 && c === 0) return true;
+	// 192.0.2.0/24 (TEST-NET-1)
+	if (a === 192 && b === 0 && c === 2) return true;
+	// 192.88.99.0/24 (6to4 relay anycast, deprecated)
+	if (a === 192 && b === 88 && c === 99) return true;
+	// 192.168.0.0/16 (RFC 1918 private)
+	if (a === 192 && b === 168) return true;
+	// 198.18.0.0/15 (benchmarking)
+	if (a === 198 && (b === 18 || b === 19)) return true;
+	// 198.51.100.0/24 (TEST-NET-2)
+	if (a === 198 && b === 51 && c === 100) return true;
+	// 203.0.113.0/24 (TEST-NET-3)
+	if (a === 203 && b === 0 && c === 113) return true;
+	// 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved + 255.255.255.255)
+	if (a >= 224) return true;
+	return false;
+};
+
+const expandIpv6Groups = (raw: string): number[] | null => {
+	// Strip zone index (e.g. %en0) — link-local with zone is always blocked anyway.
+	const ip = raw.split("%")[0]?.toLowerCase() ?? "";
+	if (!ip || net.isIPv6(ip) === false) return null;
+	// Handle embedded IPv4 tail (e.g. ::ffff:127.0.0.1 or 64:ff9b::169.254.169.254)
+	let normalized = ip;
+	const lastColon = ip.lastIndexOf(":");
+	if (lastColon !== -1 && ip.slice(lastColon + 1).includes(".")) {
+		const ipv4 = parseIpv4Octets(ip.slice(lastColon + 1));
+		if (!ipv4) return null;
+		const hi = ((ipv4[0] << 8) | ipv4[1]).toString(16);
+		const lo = ((ipv4[2] << 8) | ipv4[3]).toString(16);
+		normalized = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+	}
+	const halves = normalized.split("::");
+	if (halves.length > 2) return null;
+	const parsePart = (part: string): number[] | null => {
+		if (!part) return [];
+		const out: number[] = [];
+		for (const segment of part.split(":")) {
+			if (!/^[0-9a-f]{1,4}$/.test(segment)) return null;
+			out.push(Number.parseInt(segment, 16));
+		}
+		return out;
+	};
+	const left = parsePart(halves[0] ?? "");
+	const right = halves.length === 2 ? parsePart(halves[1] ?? "") : [];
+	if (!left || !right) return null;
+	if (halves.length === 1) {
+		return left.length === 8 ? left : null;
+	}
+	const missing = 8 - left.length - right.length;
+	if (missing < 1) return null;
+	return [...left, ...new Array<number>(missing).fill(0), ...right];
+};
+
+const groupsToIpv4 = (hi: number, lo: number): string =>
+	`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+
+export const isBlockedIpv6 = (raw: string): boolean => {
+	// Any scoped IPv6 address (with %zone) is link-local / interface-local.
+	if (raw.includes("%")) return true;
+	const groups = expandIpv6Groups(raw);
+	if (!groups) return true;
+	const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+	// ::/128 (unspecified) and ::1/128 (loopback)
+	if (
+		g0 === 0 &&
+		g1 === 0 &&
+		g2 === 0 &&
+		g3 === 0 &&
+		g4 === 0 &&
+		g5 === 0 &&
+		g6 === 0 &&
+		(g7 === 0 || g7 === 1)
+	) {
+		return true;
+	}
+	// ::ffff:0:0/96 (IPv4-mapped IPv6)
+	if (
+		g0 === 0 &&
+		g1 === 0 &&
+		g2 === 0 &&
+		g3 === 0 &&
+		g4 === 0 &&
+		g5 === 0xffff
+	) {
+		return isBlockedIpv4(groupsToIpv4(g6, g7));
+	}
+	// ::ffff:0:0:0/96 (IPv4-translated)
+	if (
+		g0 === 0 &&
+		g1 === 0 &&
+		g2 === 0 &&
+		g3 === 0 &&
+		g4 === 0xffff &&
+		g5 === 0
+	) {
+		return isBlockedIpv4(groupsToIpv4(g6, g7));
+	}
+	// 64:ff9b::/96 (well-known NAT64) and 64:ff9b:1::/48 (local-use NAT64)
+	if (g0 === 0x0064 && g1 === 0xff9b) {
+		if (g2 === 1) return true;
+		if (g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+			return isBlockedIpv4(groupsToIpv4(g6, g7));
+		}
+	}
+	// 100::/64 (discard-only)
+	if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+	// 2001:db8::/32 (documentation)
+	if (g0 === 0x2001 && g1 === 0x0db8) return true;
+	// 2002::/16 (6to4 — check embedded IPv4)
+	if (g0 === 0x2002) {
+		return isBlockedIpv4(groupsToIpv4(g1, g2));
+	}
+	// fc00::/7 (unique local addresses)
+	if ((g0 & 0xfe00) === 0xfc00) return true;
+	// fe80::/10 (link-local) and fec0::/10 (deprecated site-local)
+	if ((g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0) return true;
+	// ff00::/8 (multicast)
+	if ((g0 & 0xff00) === 0xff00) return true;
+	return false;
+};
+
+/**
+ * Return true if an IP address belongs to loopback, private, link-local,
+ * metadata, CGNAT, multicast, reserved, or unparseable ranges.
+ */
+export const isBlockedIpAddress = (ip: string): boolean => {
+	const trimmed = ip.trim();
+	const version = net.isIP(trimmed.split("%")[0] ?? "");
+	if (version === 4) return isBlockedIpv4(trimmed);
+	if (version === 6) return isBlockedIpv6(trimmed);
+	return true;
+};
+
+export type ResolvedPublicAddress = Readonly<{
+	address: string;
+	family: 4 | 6;
+}>;
+
+export type HostLookupFn = (
+	hostname: string,
+) => Promise<ReadonlyArray<{ address: string; family: number }>>;
+
+const defaultHostLookup: HostLookupFn = async (hostname) =>
+	dns.lookup(hostname, { all: true, verbatim: true });
+
+/**
+ * Resolve a hostname on the host and ensure EVERY returned IP address is
+ * public (not loopback/private/link-local/metadata/reserved). Returning the
+ * validated IP lets the caller connect directly to that IP, preventing DNS
+ * rebinding between validation and TCP connect.
+ */
+export const resolveAndValidatePublicHost = async (
+	hostname: string,
+	options: {
+		lookup?: HostLookupFn;
+		/** Test-only override; never exposed in production configuration. */
+		allowPrivateIpsForTesting?: boolean;
+	} = {},
+): Promise<ResolvedPublicAddress> => {
+	const lookup = options.lookup ?? defaultHostLookup;
+	const records = await lookup(hostname);
+	if (!records || records.length === 0) {
+		throw new Error("dns_resolution_empty");
+	}
+	const validated: ResolvedPublicAddress[] = [];
+	for (const record of records) {
+		const family = record.family === 6 ? 6 : record.family === 4 ? 4 : null;
+		if (!family) throw new Error("dns_invalid_address_family");
+		if (
+			!options.allowPrivateIpsForTesting &&
+			isBlockedIpAddress(record.address)
+		) {
+			throw new Error("blocked_private_ip");
+		}
+		validated.push({ address: record.address, family });
+	}
+	// Prefer IPv4 when both IPv4 and IPv6 are returned, matching typical host routing.
+	const preferred =
+		validated.find((entry) => entry.family === 4) ?? validated[0];
+	if (!preferred) throw new Error("dns_resolution_empty");
+	return preferred;
+};
+
+/** Proxy env keys controlled by the runtime when scoped egress proxy is active. */
+export const MANAGED_PROXY_ENV_KEYS: ReadonlySet<string> = new Set([
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"FTP_PROXY",
+	"NO_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"all_proxy",
+	"ftp_proxy",
+	"no_proxy",
+]);
+
+export const buildLoopbackProxyEnv = (
+	port: number,
+): Readonly<Record<string, string>> => {
+	const url = `http://127.0.0.1:${port}`;
+	return Object.freeze({
+		HTTP_PROXY: url,
+		HTTPS_PROXY: url,
+		ALL_PROXY: url,
+		http_proxy: url,
+		https_proxy: url,
+		all_proxy: url,
+	});
+};

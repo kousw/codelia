@@ -3,15 +3,16 @@ import { performance } from "node:perf_hooks";
 import type { Readable, Writable } from "node:stream";
 import type { ToolOutputCacheStore } from "@codelia/core";
 import type { TaskResult } from "@codelia/storage";
+import { getNetworkEgressProxy } from "../permissions/egress-proxy";
 import { mxcLifecycle } from "../permissions/mxc-launcher";
+import { MAX_EXECUTION_TIMEOUT_SECONDS } from "../tools/bash-utils";
 import {
-	MAX_EXECUTION_TIMEOUT_SECONDS,
-	MAX_OUTPUT_BYTES,
-} from "../tools/bash-utils";
+	DEFAULT_MAX_RETAINED_OUTPUT_BYTES,
+	ShellSpillDirectory,
+	StreamOutputCollector,
+} from "./shell-output-collector";
 import type { TaskExecutionHandle, TaskExecutionResult } from "./types";
 
-const DEFAULT_EXCERPT_LINES = 80;
-const MAX_INLINE_OUTPUT_BYTES = 64 * 1024;
 const FORCE_KILL_DELAY_MS = 2_000;
 export const MAX_STDIN_WRITE_BYTES = 64 * 1024;
 export const DEFAULT_STDIN_WRITE_TIMEOUT_MS = 30_000;
@@ -27,129 +28,6 @@ const elapsedMilliseconds = (
 
 const utf8ByteLength = (value: string): number =>
 	Buffer.byteLength(value, "utf8");
-
-const truncateUtf8Prefix = (value: string, maxBytes: number): string => {
-	if (maxBytes <= 0 || value.length === 0) return "";
-	let bytes = 0;
-	let out = "";
-	for (const ch of value) {
-		const next = utf8ByteLength(ch);
-		if (bytes + next > maxBytes) break;
-		out += ch;
-		bytes += next;
-	}
-	return out;
-};
-
-const truncateUtf8Suffix = (value: string, maxBytes: number): string => {
-	if (maxBytes <= 0 || value.length === 0) return "";
-	let bytes = 0;
-	const chars = Array.from(value);
-	const out: string[] = [];
-	for (let idx = chars.length - 1; idx >= 0; idx -= 1) {
-		const ch = chars[idx];
-		const next = utf8ByteLength(ch);
-		if (bytes + next > maxBytes) break;
-		out.push(ch);
-		bytes += next;
-	}
-	out.reverse();
-	return out.join("");
-};
-
-const excerptByLines = (value: string): string => {
-	const lines = value.split(/\r?\n/);
-	if (lines.length <= DEFAULT_EXCERPT_LINES * 2) return value;
-	const head = lines.slice(0, DEFAULT_EXCERPT_LINES);
-	const tail = lines.slice(lines.length - DEFAULT_EXCERPT_LINES);
-	const omitted = lines.length - head.length - tail.length;
-	return [...head, `...[${omitted} lines omitted]...`, ...tail].join("\n");
-};
-
-const excerptByBytes = (value: string, maxBytes: number): string => {
-	if (utf8ByteLength(value) <= maxBytes) return value;
-	const marker = "\n...[truncated by size]...\n";
-	const markerBytes = utf8ByteLength(marker);
-	if (maxBytes <= markerBytes + 2) {
-		return truncateUtf8Prefix(value, maxBytes);
-	}
-	const budget = maxBytes - markerBytes;
-	const headBytes = Math.floor(budget / 2);
-	const tailBytes = budget - headBytes;
-	return `${truncateUtf8Prefix(value, headBytes)}${marker}${truncateUtf8Suffix(value, tailBytes)}`;
-};
-
-const needsInlineTruncation = (value: string): boolean =>
-	value.split(/\r?\n/).length > DEFAULT_EXCERPT_LINES * 2 ||
-	utf8ByteLength(value) > MAX_INLINE_OUTPUT_BYTES;
-
-const excerptText = (value: string): string =>
-	excerptByBytes(excerptByLines(value), MAX_INLINE_OUTPUT_BYTES);
-
-const buildShellTaskResultBase = (options: {
-	rawStdout: string;
-	rawStderr: string;
-	exitCode: number | null;
-	signal: string | null;
-	durationMs: number;
-}): TaskResult => {
-	const stdoutTruncated = needsInlineTruncation(options.rawStdout);
-	const stderrTruncated = needsInlineTruncation(options.rawStderr);
-	return {
-		stdout: stdoutTruncated
-			? excerptText(options.rawStdout)
-			: options.rawStdout,
-		stderr: stderrTruncated
-			? excerptText(options.rawStderr)
-			: options.rawStderr,
-		exit_code: options.exitCode,
-		signal: options.signal,
-		duration_ms: options.durationMs,
-		truncated: {
-			stdout: stdoutTruncated,
-			stderr: stderrTruncated,
-			combined: stdoutTruncated || stderrTruncated,
-		},
-	};
-};
-
-const buildShellTaskResult = async (
-	outputCache: ToolOutputCacheStore,
-	options: {
-		taskId: string;
-		toolName: string;
-		rawStdout: string;
-		rawStderr: string;
-		exitCode: number | null;
-		signal: string | null;
-		durationMs: number;
-	},
-): Promise<TaskResult> => {
-	const base = buildShellTaskResultBase(options);
-	let stdoutCacheId: string | undefined;
-	let stderrCacheId: string | undefined;
-	if (base.truncated?.stdout && options.rawStdout.length > 0) {
-		const saved = await outputCache.save({
-			tool_call_id: `${options.taskId}_stdout`,
-			tool_name: options.toolName,
-			content: options.rawStdout,
-		});
-		stdoutCacheId = saved.id;
-	}
-	if (base.truncated?.stderr && options.rawStderr.length > 0) {
-		const saved = await outputCache.save({
-			tool_call_id: `${options.taskId}_stderr`,
-			tool_name: options.toolName,
-			content: options.rawStderr,
-		});
-		stderrCacheId = saved.id;
-	}
-	return {
-		...base,
-		...(stdoutCacheId ? { stdout_cache_id: stdoutCacheId } : {}),
-		...(stderrCacheId ? { stderr_cache_id: stderrCacheId } : {}),
-	};
-};
 
 type ShellChildProcess = ChildProcess & {
 	stdin: Writable | null;
@@ -194,7 +72,13 @@ export const startShellTask = (options: {
 	toolName?: string;
 	outputCache: ToolOutputCacheStore;
 	spawnProcess?: ShellTaskChildFactory;
+	/**
+	 * Per-stream retained output cap in bytes before transitioning from disk
+	 * spill to bounded head+tail rolling retention. Never terminates the child.
+	 */
 	maxOutputBytes?: number;
+	/** In-memory threshold in bytes before spilling a stream to a temp file. */
+	spillThresholdBytes?: number;
 	forceKillDelayMs?: number;
 	monotonicNowMs?: () => number;
 	stdinMode?: ShellStdinMode;
@@ -209,7 +93,8 @@ export const startShellTask = (options: {
 			`timeoutSeconds must be ${MAX_EXECUTION_TIMEOUT_SECONDS} or less to fit Node's timer range; omit timeoutSeconds to run without an execution timer.`,
 		);
 	}
-	const maxOutputBytes = options.maxOutputBytes ?? MAX_OUTPUT_BYTES;
+	const maxRetainedBytes =
+		options.maxOutputBytes ?? DEFAULT_MAX_RETAINED_OUTPUT_BYTES;
 	const forceKillDelayMs = options.forceKillDelayMs ?? FORCE_KILL_DELAY_MS;
 	const monotonicNowMs = options.monotonicNowMs ?? defaultMonotonicNowMs;
 	const stdinMode = options.stdinMode ?? "closed";
@@ -220,6 +105,7 @@ export const startShellTask = (options: {
 	if (!start) throw new Error("shell_admission_required");
 	const child = start(options.command, options.cwd, stdinMode);
 	const nativeLifecycle = mxcLifecycle(child);
+	const egressProxy = getNetworkEgressProxy(child);
 	if (stdinMode === "pipe" && child.stdin === null) {
 		throw new Error("stdin_mode=pipe requires a writable child stdin stream");
 	}
@@ -232,9 +118,19 @@ export const startShellTask = (options: {
 					executor_pgid: process.platform === "win32" ? undefined : child.pid,
 				}
 			: {};
-	let stdout = "";
-	let stderr = "";
-	let totalBytes = 0;
+	const spillDir = new ShellSpillDirectory();
+	const stdoutCollector = new StreamOutputCollector({
+		streamName: "stdout",
+		maxRetainedBytes,
+		spillThresholdBytes: options.spillThresholdBytes,
+		ensureSpillDir: () => spillDir.ensure(),
+	});
+	const stderrCollector = new StreamOutputCollector({
+		streamName: "stderr",
+		maxRetainedBytes,
+		spillThresholdBytes: options.spillThresholdBytes,
+		ensureSpillDir: () => spillDir.ensure(),
+	});
 	let settled = false;
 	let cancelRequested = false;
 	let terminationFailure: string | undefined;
@@ -322,25 +218,60 @@ export const startShellTask = (options: {
 				monotonicStartedAt,
 				monotonicNowMs,
 			);
+			const toolName = options.toolName ?? "shell.exec";
 			let result: TaskResult;
 			try {
-				result = await buildShellTaskResult(options.outputCache, {
-					taskId: options.taskId,
-					toolName: options.toolName ?? "shell.exec",
-					rawStdout: stdout,
-					rawStderr: stderr,
-					exitCode: outcome.exitCode,
+				const [stdoutFinal, stderrFinal] = await Promise.all([
+					stdoutCollector.finalize({
+						taskId: options.taskId,
+						toolName,
+						outputCache: options.outputCache,
+					}),
+					stderrCollector.finalize({
+						taskId: options.taskId,
+						toolName,
+						outputCache: options.outputCache,
+					}),
+				]);
+				const blockedHosts = egressProxy
+					? [
+							...new Set(
+								egressProxy
+									.getBlockedAttempts()
+									.map((attempt) => attempt.host)
+									.filter(Boolean),
+							),
+						]
+					: [];
+				result = {
+					stdout: stdoutFinal.inlineText,
+					stderr: stderrFinal.inlineText,
+					exit_code: outcome.exitCode,
 					signal: outcome.signal,
-					durationMs,
-				});
-			} catch {
-				result = buildShellTaskResultBase({
-					rawStdout: stdout,
-					rawStderr: stderr,
-					exitCode: outcome.exitCode,
-					signal: outcome.signal,
-					durationMs,
-				});
+					duration_ms: durationMs,
+					truncated: {
+						stdout: stdoutFinal.truncated,
+						stderr: stderrFinal.truncated,
+						combined: stdoutFinal.truncated || stderrFinal.truncated,
+					},
+					...(stdoutFinal.cacheId
+						? { stdout_cache_id: stdoutFinal.cacheId }
+						: {}),
+					...(stderrFinal.cacheId
+						? { stderr_cache_id: stderrFinal.cacheId }
+						: {}),
+					...(blockedHosts.length > 0
+						? { blocked_network_hosts: blockedHosts }
+						: {}),
+				};
+			} finally {
+				stdoutCollector.cleanup();
+				stderrCollector.cleanup();
+				spillDir.cleanup();
+				if (egressProxy) {
+					// Best-effort cleanup of per-launch egress proxy after settlement.
+					void egressProxy.close().catch(() => undefined);
+				}
 			}
 			resolve({
 				state: outcome.state,
@@ -372,22 +303,12 @@ export const startShellTask = (options: {
 			}
 		};
 
-		const consumeChunk = (chunk: Buffer, stream: "stdout" | "stderr"): void => {
-			if (settled) return;
-			const text = chunk.toString("utf8");
-			totalBytes += Buffer.byteLength(text, "utf8");
-			if (totalBytes > maxOutputBytes) {
-				stopWithFailure(
-					`Command output exceeded max buffer of ${maxOutputBytes} bytes`,
-				);
-				return;
-			}
-			if (stream === "stdout") stdout += text;
-			else stderr += text;
-		};
-
-		child.stdout.on("data", (chunk: Buffer) => consumeChunk(chunk, "stdout"));
-		child.stderr.on("data", (chunk: Buffer) => consumeChunk(chunk, "stderr"));
+		child.stdout.on("data", (chunk: Buffer) => {
+			if (!settled) stdoutCollector.push(chunk);
+		});
+		child.stderr.on("data", (chunk: Buffer) => {
+			if (!settled) stderrCollector.push(chunk);
+		});
 		child.on("error", (error) => {
 			fail(error.message, null);
 		});
@@ -446,7 +367,10 @@ export const startShellTask = (options: {
 	return {
 		metadata,
 		wait,
-		readOutput: async (stream) => (stream === "stdout" ? stdout : stderr),
+		readOutput: async (stream) =>
+			stream === "stdout"
+				? stdoutCollector.readLive()
+				: stderrCollector.readLive(),
 		...(stdinMode === "pipe"
 			? {
 					writeInput: (input: { text: string; close: boolean }) => {

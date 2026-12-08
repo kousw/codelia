@@ -274,31 +274,125 @@ describe("startShellTask", () => {
 		expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
 	});
 
-	test("output overflow keeps force-kill armed until the hung child closes", async () => {
+	test("large output beyond retained cap transitions to rolling retention without killing the child", async () => {
 		const signals: Array<string | number | undefined> = [];
+		const savedContent: string[] = [];
 		const child = createFakeChild({
-			onKill: (signal, current) => {
+			onKill: (signal) => {
 				signals.push(signal);
-				if (signal === "SIGKILL") {
-					current.emit("close", null, "SIGKILL");
-				}
 			},
 		});
 		const task = startShellTask({
-			taskId: "task-overflow-force-kill",
+			taskId: "task-rolling-no-kill",
 			command: "cat huge",
 			cwd: process.cwd(),
-			maxOutputBytes: 4,
-			forceKillDelayMs: 1,
+			maxOutputBytes: 64,
+			spillThresholdBytes: 32,
+			outputCache: {
+				save: async (input) => {
+					savedContent.push(input.content);
+					return {
+						id: "cache-rolling",
+						byte_size: Buffer.byteLength(input.content, "utf8"),
+						line_count: input.content.split(/\r?\n/).length,
+					};
+				},
+			},
+			spawnProcess: () => child as never,
+		});
+
+		(child.stdout as PassThrough).write("HEAD_START\n");
+		(child.stdout as PassThrough).write("M".repeat(200));
+		(child.stdout as PassThrough).end("\nTAIL_END\n");
+		child.emit("close", 0, null);
+
+		const result = await task.wait;
+		expect(signals).toEqual([]);
+		expect(result.state).toBe("completed");
+		expect(result.result?.exit_code).toBe(0);
+		expect(result.result?.signal).toBeNull();
+		expect(result.result?.truncated?.stdout).toBe(true);
+		expect(result.result?.stdout).toContain("HEAD_START");
+		expect(result.result?.stdout).toContain("TAIL_END");
+		expect(result.result?.stdout_cache_id).toBe("cache-rolling");
+		expect(savedContent[0]).toContain("omitted from middle");
+	});
+
+	test("spills verbose output (> 10 MiB) to disk and persists via saveFile without sending SIGTERM", async () => {
+		const signals: Array<string | number | undefined> = [];
+		let savedFileBytes = 0;
+		let savedFilePath = "";
+		const child = createFakeChild({
+			onKill: (signal) => {
+				signals.push(signal);
+			},
+		});
+		const task = startShellTask({
+			taskId: "task-spill-over-10mib",
+			command: "generate 12mib",
+			cwd: process.cwd(),
+			outputCache: {
+				save: async () => {
+					throw new Error("saveFile should be preferred for spilled output");
+				},
+				saveFile: async (record) => {
+					savedFileBytes = record.byte_size;
+					savedFilePath = record.file_path;
+					const text = await Bun.file(record.file_path).text();
+					expect(text.startsWith("FIRST_LINE\n")).toBe(true);
+					expect(text.endsWith("LAST_LINE\n")).toBe(true);
+					return {
+						id: "cache-spilled-12mib",
+						byte_size: record.byte_size,
+						line_count: record.line_count,
+					};
+				},
+			},
+			spawnProcess: () => child as never,
+		});
+
+		const chunk = Buffer.from(`${"x".repeat(1023)}\n`, "utf8");
+		(child.stdout as PassThrough).write(Buffer.from("FIRST_LINE\n", "utf8"));
+		// Emit ~12 MiB (well above the legacy 10 MiB kill threshold).
+		for (let index = 0; index < 12 * 1024; index += 1) {
+			(child.stdout as PassThrough).write(chunk);
+		}
+		(child.stdout as PassThrough).end(Buffer.from("LAST_LINE\n", "utf8"));
+		const liveTail = await task.readOutput?.("stdout");
+		expect(liveTail).toContain("LAST_LINE");
+		child.emit("close", 0, null);
+
+		const result = await task.wait;
+		expect(signals).toEqual([]);
+		expect(result.state).toBe("completed");
+		expect(result.result?.exit_code).toBe(0);
+		expect(result.result?.truncated?.stdout).toBe(true);
+		expect(result.result?.stdout_cache_id).toBe("cache-spilled-12mib");
+		expect(result.result?.stdout).toContain("FIRST_LINE");
+		expect(result.result?.stdout).toContain("LAST_LINE");
+		expect(savedFileBytes).toBeGreaterThan(12 * 1024 * 1024);
+		// Temp spill directory is cleaned up after settlement.
+		expect(await Bun.file(savedFilePath).exists()).toBe(false);
+	});
+
+	test("preserves multi-byte UTF-8 characters split across stdout chunk boundaries", async () => {
+		const child = createFakeChild();
+		const task = startShellTask({
+			taskId: "task-utf8-split",
+			command: "printf utf8",
+			cwd: process.cwd(),
 			outputCache: noopCacheStore,
 			spawnProcess: () => child as never,
 		});
 
-		(child.stdout as PassThrough).write("abcdef");
+		const full = Buffer.from("日本語テスト🚀\n", "utf8");
+		(child.stdout as PassThrough).write(full.subarray(0, 2));
+		(child.stdout as PassThrough).write(full.subarray(2, 7));
+		(child.stdout as PassThrough).end(full.subarray(7));
+		child.emit("close", 0, null);
+
 		const result = await task.wait;
-		expect(result.state).toBe("failed");
-		expect(result.result?.signal).toBe("SIGTERM");
-		await Bun.sleep(10);
-		expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+		expect(result.state).toBe("completed");
+		expect(result.result?.stdout).toBe("日本語テスト🚀\n");
 	});
 });

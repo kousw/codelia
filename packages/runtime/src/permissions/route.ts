@@ -1,4 +1,5 @@
 import path from "node:path";
+import { networkPatternCoversTarget } from "./network-egress";
 export type ApprovalOrigin =
 	| "parent_agent"
 	| "child_agent"
@@ -70,6 +71,11 @@ export const coversApprovalResource = (
 	list.some((entry) => {
 		if (entry.operation !== item.operation) return false;
 		if (entry.target === item.target) return true;
+		if (item.operation === "network") {
+			return networkPatternCoversTarget(entry.target, item.target, {
+				allowCeilingWildcard: true,
+			});
+		}
 		if (
 			entry.scope !== "tree" ||
 			(item.operation !== "read" && item.operation !== "write") ||
@@ -117,6 +123,20 @@ export const routeApproval = (facts: ApprovalFacts): ApprovalRoute => {
 	if (additional.length) {
 		const unsandboxedOnly =
 			additional.length === 1 && isUnsandboxedShellResource(additional[0]);
+		const hasNetworkAdditional = additional.some(
+			(item) => item.operation === "network",
+		);
+		const confinedAdditionalEligible =
+			!additional.some(isUnsandboxedShellResource) &&
+			facts.granted.length > 0 &&
+			additional.every(
+				(item) => item.operation === "write" || item.operation === "network",
+			) &&
+			(!hasNetworkAdditional ||
+				(facts.profile === "development" &&
+					!facts.opaque &&
+					facts.humanOnly !== "destructive" &&
+					facts.humanOnly !== "policy_change"));
 		if (
 			facts.autoReview &&
 			((unsandboxedOnly &&
@@ -124,9 +144,7 @@ export const routeApproval = (facts: ApprovalFacts): ApprovalRoute => {
 				!facts.opaque &&
 				facts.humanOnly !== "destructive" &&
 				facts.humanOnly !== "policy_change") ||
-				(!additional.some(isUnsandboxedShellResource) &&
-					facts.granted.length > 0 &&
-					additional.every((item) => item.operation === "write")))
+				confinedAdditionalEligible)
 		) {
 			if (facts.reviewCategory)
 				return result("review", facts.reviewCategory, additional);

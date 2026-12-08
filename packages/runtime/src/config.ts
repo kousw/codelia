@@ -202,6 +202,10 @@ export type ResolvedShellConfig = {
 		deny: readonly string[];
 		set: Readonly<Record<string, string>>;
 	};
+	network: {
+		allowDomains: readonly string[];
+		denyDomains: readonly string[];
+	};
 	ignoredProjectShellPolicy?: true;
 	untrustedGlobalShellPolicy?: true;
 };
@@ -210,7 +214,8 @@ const hasShellConfig = (config?: ShellConfig): boolean =>
 	config !== undefined &&
 	(config.mode !== undefined ||
 		config.snapshot !== undefined ||
-		config.env !== undefined);
+		config.env !== undefined ||
+		config.network !== undefined);
 
 const normalizeShellConfig = (
 	shell?: ShellConfig,
@@ -229,6 +234,10 @@ const normalizeShellConfig = (
 		allow: Object.freeze([...(shell?.env?.allow ?? [])]),
 		deny: Object.freeze([...(shell?.env?.deny ?? [])]),
 		set: Object.freeze({ ...(shell?.env?.set ?? {}) }),
+	},
+	network: {
+		allowDomains: Object.freeze([...(shell?.network?.allow_domains ?? [])]),
+		denyDomains: Object.freeze([...(shell?.network?.deny_domains ?? [])]),
 	},
 });
 

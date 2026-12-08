@@ -144,6 +144,12 @@ const shellRunSchema = z
 			.describe(
 				"Child stdin: closed (default) or pipe. pipe requires detached_wait=true and shell_stdin_write.",
 			),
+		pty: z
+			.boolean()
+			.optional()
+			.describe(
+				"Allocate a sandbox-contained pseudo-terminal (PTY) for TTY-dependent commands or REPLs. Merges stderr into stdout; combine with detached_wait=true and stdin_mode=pipe for interactive input via shell_stdin_write. Supported on POSIX Seatbelt/MXC/full-access backends; fails closed where unsupported. Default: false.",
+			),
 		additional_write_roots: z
 			.array(z.string().min(1).max(4096))
 			.max(8)
@@ -151,11 +157,18 @@ const shellRunSchema = z
 			.describe(
 				"Extra local directories for this launch. Requires a host ceiling and one-time approval.",
 			),
+		network_allow_domains: z
+			.array(z.string().min(1).max(253))
+			.max(16)
+			.optional()
+			.describe(
+				"Allow outbound HTTP/HTTPS access only to these DNS domains or *.domain patterns via a scoped local proxy while keeping the OS filesystem sandbox active (e.g. ['registry.npmjs.org', 'github.com']). Prefer this over escalation='unsandboxed' for routine network commands. Requires approval unless allowed by config; pair with justification.",
+			),
 		escalation: z
 			.enum(["unsandboxed"])
 			.optional()
 			.describe(
-				"Run this one command outside the sandbox as the user, with full file, environment, credential and network access. Use only when the sandbox blocks the step (e.g. network or login state). Requires approval each time; pair with justification.",
+				"Run this one command outside the sandbox as the user, with full file, environment, credential and network access. Use only when the OS sandbox itself blocks the step (for routine HTTP/HTTPS network access, prefer network_allow_domains). Requires approval each time; pair with justification.",
 			),
 		justification: z
 			.string()
@@ -163,7 +176,7 @@ const shellRunSchema = z
 			.max(300)
 			.optional()
 			.describe(
-				'Short human-readable explanation shown in the approval dialog for why this command needs approval (especially why escalation="unsandboxed" or additional_write_roots is required). Display-only; never grants permission.',
+				'Short human-readable explanation shown in the approval dialog for why this command needs approval (especially why network_allow_domains, additional_write_roots, or escalation="unsandboxed" is required). Display-only; never grants permission.',
 			),
 		include_stderr_on_success: z
 			.boolean()
@@ -183,6 +196,17 @@ const shellRunSchema = z
 				code: z.ZodIssueCode.custom,
 				path: ["stdin_mode"],
 				message: "stdin_mode=pipe requires detached_wait=true.",
+			});
+		}
+		if (
+			input.escalation === "unsandboxed" &&
+			(input.network_allow_domains?.length ?? 0) > 0
+		) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ["network_allow_domains"],
+				message:
+					'network_allow_domains cannot be combined with escalation="unsandboxed".',
 			});
 		}
 		if (input.timeout === undefined) {
@@ -477,13 +501,21 @@ const shellTerminalPayload = (
 			payload.stderr_cache_id = task.result.stderr_cache_id;
 		}
 	}
+	const blockedNetworkHosts = task.result?.blocked_network_hosts;
+	if (blockedNetworkHosts && blockedNetworkHosts.length > 0) {
+		payload.blocked_network_hosts = blockedNetworkHosts;
+	}
 	const exitCode = task.result?.exit_code;
 	if (
 		options.confinedMode &&
 		(task.state === "failed" ||
 			(exitCode !== undefined && exitCode !== null && exitCode !== 0))
 	) {
-		payload.sandbox_note = `Ran in the ${options.confinedMode} sandbox: no direct network or host services, and writes are limited to ${options.confinedMode === "readonly" ? "private scratch" : "the workspace and private scratch (plus local Git metadata where supported)"}. If that caused this failure, retry the step with escalation "unsandboxed" and a short justification explaining why.`;
+		const blockedSuffix =
+			blockedNetworkHosts && blockedNetworkHosts.length > 0
+				? ` Blocked proxy destination(s): ${blockedNetworkHosts.join(", ")}.`
+				: "";
+		payload.sandbox_note = `Ran in the ${options.confinedMode} sandbox: no direct network or host services, and writes are limited to ${options.confinedMode === "readonly" ? "private scratch" : "the workspace and private scratch (plus local Git metadata where supported)"}.${blockedSuffix} For routine HTTP/HTTPS access, retry with network_allow_domains (keeping the filesystem sandbox active) and a short justification; use escalation "unsandboxed" only when OS isolation itself blocks the step.`;
 	}
 	return payload;
 };
@@ -810,7 +842,7 @@ export const createShellTool = (
 	const tool = defineTool({
 		name: "shell",
 		description:
-			"Run a shell command under the selected sandbox mode as a managed child process. It waits with stdin closed by default; use detached_wait for a task key and stdin_mode=pipe only when follow-up shell_stdin_write calls are needed.",
+			"Run a shell command under the selected sandbox mode as a managed child process. It waits with stdin closed by default; use network_allow_domains for scoped HTTP/HTTPS access without dropping the sandbox, pty=true for TTY-dependent commands, and detached_wait=true with stdin_mode=pipe when follow-up shell_stdin_write calls are needed.",
 		input: shellRunSchema,
 		execute: async (input, ctx): Promise<JsonObject> => {
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
@@ -842,7 +874,9 @@ export const createShellTool = (
 					source: command,
 					cwd,
 					stdin: stdinMode,
+					pty: input.pty,
 					additionalWriteRoots: input.additional_write_roots,
+					networkAllowDomains: input.network_allow_domains,
 					escalation: input.escalation,
 					justification: input.justification,
 					timeoutSeconds,
@@ -925,8 +959,10 @@ export const createShellTool = (
 			if (
 				detachedWait ||
 				stdinMode !== "closed" ||
+				input.pty === true ||
 				input.escalation !== undefined ||
-				(input.additional_write_roots?.length ?? 0) > 0
+				(input.additional_write_roots?.length ?? 0) > 0 ||
+				(input.network_allow_domains?.length ?? 0) > 0
 			) {
 				return "exclusive";
 			}
@@ -949,8 +985,10 @@ export const createShellTool = (
 					source: command,
 					cwd,
 					stdin: stdinMode,
+					pty: input.pty,
 					detachedWait,
 					additionalWriteRoots: input.additional_write_roots,
+					networkAllowDomains: input.network_allow_domains,
 					escalation: input.escalation,
 					justification: input.justification,
 					timeoutSeconds,

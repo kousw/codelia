@@ -199,11 +199,17 @@ export type ShellEnvConfig = {
 	set?: Record<string, string>;
 };
 
+export type ShellNetworkConfig = {
+	allow_domains?: string[];
+	deny_domains?: string[];
+};
+
 /** User-only shell execution settings; read from verified global config only. */
 export type ShellConfig = {
 	mode?: ShellMode;
 	snapshot?: ShellSnapshotConfig;
 	env?: ShellEnvConfig;
+	network?: ShellNetworkConfig;
 };
 
 export type CodeliaConfig = {
@@ -853,6 +859,74 @@ function parseShellEnvKeyList(
 	return result;
 }
 
+const SHELL_DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const RESERVED_LOCAL_DOMAIN_SUFFIXES = [".localhost", ".local", ".internal"];
+
+/**
+ * Normalize and strictly validate a domain pattern for confined network egress.
+ * Accepts exact ASCII DNS hostnames (`registry.npmjs.org`) and subdomain
+ * wildcards (`*.githubusercontent.com`), requiring at least two domain labels
+ * and rejecting IP literals, localhost, `.local`, `.internal`, ports, schemes,
+ * and control characters.
+ */
+export const normalizeShellNetworkDomainPattern = (
+	raw: string,
+): string | null => {
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed || trimmed.length > 253) return null;
+	if (/[/?#@:\s\\]/.test(trimmed)) return null;
+	for (const ch of trimmed) {
+		if (ch < " " || ch === "\x7f") return null;
+	}
+	const wildcard = trimmed.startsWith("*.");
+	const body = (wildcard ? trimmed.slice(2) : trimmed).replace(/\.$/, "");
+	if (!body || body.length > 253 || body.includes("*")) return null;
+	if (
+		body === "localhost" ||
+		RESERVED_LOCAL_DOMAIN_SUFFIXES.some((suffix) => body.endsWith(suffix))
+	) {
+		return null;
+	}
+	const labels = body.split(".");
+	// Require at least two labels (e.g. example.com or *.example.com) so bare
+	// wildcards or single-label TLDs cannot be configured.
+	if (labels.length < 2) return null;
+	if (labels.some((label) => !SHELL_DOMAIN_LABEL_PATTERN.test(label))) {
+		return null;
+	}
+	// Reject numeric-only final label (catches decimal/octal IPv4 literals).
+	if (/^\d+$/.test(labels[labels.length - 1] ?? "")) return null;
+	return wildcard ? `*.${body}` : body;
+};
+
+function parseShellNetworkDomainList(
+	value: unknown,
+	field: string,
+	source: string,
+): string[] {
+	if (!Array.isArray(value)) {
+		throw new Error(`${source}: ${field} must be an array of domain patterns`);
+	}
+	const seen = new Set<string>();
+	const result: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string") {
+			throw new Error(`${source}: ${field} entries must be domain strings`);
+		}
+		const normalized = normalizeShellNetworkDomainPattern(entry);
+		if (!normalized) {
+			throw new Error(
+				`${source}: ${field} entry "${entry}" must be a valid public domain or *.domain pattern`,
+			);
+		}
+		if (!seen.has(normalized)) {
+			seen.add(normalized);
+			result.push(normalized);
+		}
+	}
+	return result;
+}
+
 function parseShellConfig(value: unknown, source: string): ShellConfig {
 	if (!isRecord(value)) throw new Error(`${source}: shell must be an object`);
 	const config: ShellConfig = {};
@@ -949,6 +1023,26 @@ function parseShellConfig(value: unknown, source: string): ShellConfig {
 			env.set = set;
 		}
 		config.env = env;
+	}
+	if (value.network !== undefined) {
+		if (!isRecord(value.network))
+			throw new Error(`${source}: shell.network must be an object`);
+		const network: ShellNetworkConfig = {};
+		if (value.network.allow_domains !== undefined) {
+			network.allow_domains = parseShellNetworkDomainList(
+				value.network.allow_domains,
+				"shell.network.allow_domains",
+				source,
+			);
+		}
+		if (value.network.deny_domains !== undefined) {
+			network.deny_domains = parseShellNetworkDomainList(
+				value.network.deny_domains,
+				"shell.network.deny_domains",
+				source,
+			);
+		}
+		config.network = network;
 	}
 	return config;
 }

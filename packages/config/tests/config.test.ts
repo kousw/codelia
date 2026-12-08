@@ -839,4 +839,44 @@ test("parseConfig validates user-only shell config schema", () => {
 			"test.json",
 		),
 	).toThrow("NUL");
+
+	const withNetwork = parseConfig(
+		{
+			version: 1,
+			shell: {
+				network: {
+					allow_domains: [
+						"Registry.NPMJS.org.",
+						"*.GitHubUserContent.com",
+						"registry.npmjs.org",
+					],
+					deny_domains: ["evil.example.com"],
+				},
+			},
+		},
+		"test.json",
+	);
+	expect(withNetwork.shell?.network).toEqual({
+		allow_domains: ["registry.npmjs.org", "*.githubusercontent.com"],
+		deny_domains: ["evil.example.com"],
+	});
+
+	for (const badDomain of [
+		"localhost",
+		"127.0.0.1",
+		"169.254.169.254",
+		"*",
+		"*.com",
+		"https://github.com",
+		"github.com:443",
+		"foo.local",
+		"metadata.google.internal",
+	]) {
+		expect(() =>
+			parseConfig(
+				{ version: 1, shell: { network: { allow_domains: [badDomain] } } },
+				"test.json",
+			),
+		).toThrow("shell.network.allow_domains");
+	}
 });

@@ -180,6 +180,26 @@ Allowed values for `experimental.openai.websocket_mode`:
 - `auto`
 - `on`
 
+### `shell`
+
+Configure confined shell behavior. `shell.network` is read **only from verified user-owned global `config.json`** (project `.codelia/config.json` entries are ignored).
+
+```json
+{
+  "version": 1,
+  "shell": {
+    "network": {
+      "allow_domains": ["registry.npmjs.org", "*.githubusercontent.com"],
+      "deny_domains": ["evil.githubusercontent.com"]
+    }
+  }
+}
+```
+
+`shell.network` fields:
+- `allow_domains`: public ASCII DNS hostnames or subdomain wildcards (`*.example.com`, at least two labels) pre-granted for confined non-investigation shell commands via Codelia's ephemeral loopback HTTP/HTTPS `CONNECT` egress proxy. IP literals, `localhost`, `.local`, `.internal`, ports, and schemes are rejected.
+- `deny_domains`: domain patterns blocked before confirmation and enforced by the proxy ahead of `allow_domains` (can carve out exceptions from broader wildcard allows).
+
 ### `permissions`
 
 Explicit deny rules apply across all sandbox modes (including `full-access`). Shell deny rules match direct commands, transparent wrapper-prefixed invocations (`env`, `timeout`, `time`, `nice`, `nohup`, `command`, `builtin`, `sudo`, etc.), and parsed inline `-c` shell scripts. Save new launch rules through the structured approval screen. Positive entries in old config files are migration data.
