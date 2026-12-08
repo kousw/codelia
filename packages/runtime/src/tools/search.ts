@@ -14,6 +14,46 @@ type SearchResultEntry = {
 export type SearchToolOptions = {
 	defaultBackend: SearchBackend;
 	braveApiKeyEnv: string;
+	timeoutMs?: number;
+};
+
+const DEFAULT_SEARCH_TIMEOUT_MS = 15_000;
+
+const createSearchAbortError = (message = "search aborted"): Error => {
+	const error = new Error(message);
+	error.name = "AbortError";
+	return error;
+};
+
+const createSearchSignal = (
+	parentSignal: AbortSignal | undefined,
+	timeoutMs: number,
+): {
+	signal: AbortSignal;
+	isTimedOut: () => boolean;
+	cleanup: () => void;
+} => {
+	const controller = new AbortController();
+	let timedOut = false;
+	const timeout = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	const onAbort = (): void => {
+		controller.abort(parentSignal?.reason);
+	};
+	parentSignal?.addEventListener("abort", onAbort, { once: true });
+	if (parentSignal?.aborted) {
+		onAbort();
+	}
+	return {
+		signal: controller.signal,
+		isTimedOut: () => timedOut,
+		cleanup: () => {
+			clearTimeout(timeout);
+			parentSignal?.removeEventListener("abort", onAbort);
+		},
+	};
 };
 
 const normalizeDomain = (value: string): string =>
@@ -121,13 +161,14 @@ const runDdgSearch = async (
 	query: string,
 	maxResults: number,
 	allowedDomains: string[],
+	signal?: AbortSignal,
 ): Promise<SearchResultEntry[]> => {
 	const url = new URL("https://api.duckduckgo.com/");
 	url.searchParams.set("q", query);
 	url.searchParams.set("format", "json");
 	url.searchParams.set("no_html", "1");
 	url.searchParams.set("skip_disambig", "1");
-	const response = await fetch(url);
+	const response = await fetch(url, { signal });
 	if (!response.ok) {
 		throw new Error(`ddg request failed: status=${response.status}`);
 	}
@@ -141,11 +182,13 @@ const runBraveSearch = async (
 	maxResults: number,
 	allowedDomains: string[],
 	apiKey: string,
+	signal?: AbortSignal,
 ): Promise<SearchResultEntry[]> => {
 	const url = new URL("https://api.search.brave.com/res/v1/web/search");
 	url.searchParams.set("q", query);
 	url.searchParams.set("count", String(maxResults));
 	const response = await fetch(url, {
+		signal,
 		headers: {
 			Accept: "application/json",
 			"X-Subscription-Token": apiKey,
@@ -181,17 +224,27 @@ export const createSearchTool = (options: SearchToolOptions): Tool =>
 				.optional()
 				.describe("Optional allowlist of domains."),
 		}),
-		execute: async (input) => {
+		execute: async (input, ctx) => {
+			if (ctx.signal?.aborted) {
+				throw createSearchAbortError();
+			}
 			const backend = input.backend ?? options.defaultBackend;
 			const maxResults = input.max_results ?? 5;
 			const allowedDomains =
 				input.allowed_domains
 					?.map((entry) => entry.trim())
 					.filter((entry) => entry.length > 0) ?? [];
+			const timeoutMs = options.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS;
+			const requestSignal = createSearchSignal(ctx.signal, timeoutMs);
 			try {
 				let results: SearchResultEntry[];
 				if (backend === "ddg") {
-					results = await runDdgSearch(input.query, maxResults, allowedDomains);
+					results = await runDdgSearch(
+						input.query,
+						maxResults,
+						allowedDomains,
+						requestSignal.signal,
+					);
 				} else {
 					const apiKey = process.env[options.braveApiKeyEnv]?.trim();
 					if (!apiKey) {
@@ -202,6 +255,7 @@ export const createSearchTool = (options: SearchToolOptions): Tool =>
 						maxResults,
 						allowedDomains,
 						apiKey,
+						requestSignal.signal,
 					);
 				}
 				return {
@@ -211,7 +265,15 @@ export const createSearchTool = (options: SearchToolOptions): Tool =>
 					results,
 				};
 			} catch (error) {
+				if (!requestSignal.isTimedOut() && ctx.signal?.aborted) {
+					throw createSearchAbortError();
+				}
+				if (requestSignal.isTimedOut()) {
+					return `Error running search: timed out after ${timeoutMs}ms`;
+				}
 				return `Error running search: ${String(error)}`;
+			} finally {
+				requestSignal.cleanup();
 			}
 		},
 	});

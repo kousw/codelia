@@ -180,8 +180,8 @@ When validation fails:
 ### 5.4 Duplicate resolution
 
 - Unique key is `path` (canonical absolute)
-- Keep skills with the same name (do not overwrite automatically)
-- When selecting using only `name`, if there are multiple names with the same name, it is treated as ambiguous.
+- Keep skills with the same name in the catalog (do not overwrite automatically; explicit `path` selection can target any entry)
+- When resolving using only `name`, a single `repo`-scoped match takes precedence over `user`-scoped matches; multiple matches within the same winning scope are treated as ambiguous.
 
 ### 5.5 Search algorithm
 
