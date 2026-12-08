@@ -1,14 +1,16 @@
 #[cfg(unix)]
 mod unix_pty_tests {
     use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     fn helper_bin() -> &'static str {
         env!("CARGO_BIN_EXE_codelia-helper")
     }
 
     #[test]
-    fn allocates_controlling_pty_with_requested_dimensions_and_propagates_exit_code() {
+    fn allocates_controlling_pty_with_requested_dimensions_and_closes_stdin_cleanly() {
         let output = Command::new(helper_bin())
             .args([
                 "pty",
@@ -20,7 +22,7 @@ mod unix_pty_tests {
                 "--",
                 "/bin/sh",
                 "-c",
-                "test -t 0 && test -t 1 && test -t 2 && echo tty_ok && echo devtty_ok > /dev/tty && stty size && exit 7",
+                "! test -t 0 && test -t 1 && test -t 2 && ! read -r _ && printf 'git=%s\\n' \"$GIT_TERMINAL_PROMPT\" && echo tty_ok && echo devtty_ok > /dev/tty && stty size < /dev/tty && exit 7",
             ])
             .stdin(Stdio::null())
             .output()
@@ -28,6 +30,10 @@ mod unix_pty_tests {
 
         assert_eq!(output.status.code(), Some(7));
         let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("git=0"),
+            "expected GIT_TERMINAL_PROMPT=0: {stdout:?}"
+        );
         assert!(stdout.contains("tty_ok"), "unexpected stdout: {stdout:?}");
         assert!(
             stdout.contains("devtty_ok"),
@@ -51,7 +57,7 @@ mod unix_pty_tests {
                 "--",
                 "/bin/sh",
                 "-c",
-                "IFS= read -r line; printf 'REPLY:%s\\n' \"$line\"",
+                "test -t 0 && IFS= read -r line; printf 'REPLY:%s\\n' \"$line\"",
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -71,5 +77,44 @@ mod unix_pty_tests {
             stdout.contains("REPLY:hello-pty"),
             "expected echoed reply in stdout: {stdout:?}"
         );
+    }
+
+    #[test]
+    fn escalates_sigterm_to_sigkill_for_stubborn_child_and_propagates_signal() {
+        let mut child = Command::new(helper_bin())
+            .args([
+                "pty",
+                "--stdin-closed",
+                "--",
+                "/bin/sh",
+                "-c",
+                "trap '' TERM; echo ready; sleep 30",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn stubborn pty helper");
+
+        // Wait until child prints `ready` so the trap is installed.
+        let mut stdout = child.stdout.take().expect("stdout pipe");
+        let mut buf = [0u8; 64];
+        let mut seen = String::new();
+        while !seen.contains("ready") {
+            let n = std::io::Read::read(&mut stdout, &mut buf).expect("read stdout");
+            assert!(n > 0, "unexpected EOF before ready");
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+
+        let started = Instant::now();
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+        }
+        let status = child.wait().expect("wait stubborn helper");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "helper did not force-kill stubborn PTY child promptly"
+        );
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 }
