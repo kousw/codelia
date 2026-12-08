@@ -473,4 +473,171 @@ describe("session state normalization", () => {
 			capture.stop();
 		}
 	});
+
+	test("unchanged session resume preserves exact prompt prefix without injecting resume reminder", async () => {
+		const capture = createStdoutCapture();
+		capture.start();
+		try {
+			const state = new RuntimeState();
+			state.systemPrompt = "current startup system";
+			state.runtimeWorkingDir = "/repo/main";
+			state.runtimeSandboxRoot = "/repo/main";
+			state.approvalMode = "full-access";
+			state.currentModelProvider = "anthropic";
+			state.currentModelName = "claude-haiku-5-5";
+			const agent = createRejectDanglingHistoryAgent();
+			const sessionStateStore: SessionStateStore = {
+				load: async (sessionId: string) => {
+					if (sessionId !== "unchanged-resume") return null;
+					return {
+						schema_version: 1,
+						session_id: sessionId,
+						updated_at: "2026-12-07T00:00:00.000Z",
+						run_id: "unchanged-run",
+						meta: {
+							codelia_resume_context: {
+								schema_version: 1,
+								workspace_root: "/repo/main",
+								working_dir: "/repo/main",
+								sandbox_root: "/repo/main",
+								approval_mode: "full-access",
+								model_provider: "anthropic",
+								model_name: "claude-haiku-5-5",
+							},
+						},
+						messages: [
+							{ role: "user", content: "first" },
+							{ role: "assistant", content: "ok" },
+						],
+					};
+				},
+				save: async () => {},
+				list: async () => [],
+			};
+			const handlers = createRuntimeHandlers({
+				state,
+				getAgent: async () => agent,
+				log: () => {},
+				sessionStateStore,
+				runEventStoreFactory: createNoopRunEventStoreFactory(),
+			});
+
+			handlers.processMessage({
+				jsonrpc: "2.0",
+				id: "unchanged-resume-1",
+				method: "run.start",
+				params: {
+					session_id: "unchanged-resume",
+					input: { type: "text", text: "next" },
+				},
+			} satisfies RpcRequest);
+
+			const start = await capture.waitForResponse("unchanged-resume-1");
+			expect(start.error).toBeUndefined();
+			const runId = (start.result as RunStartResult).run_id;
+			await capture.waitForRunStatus(runId, "completed");
+
+			const history = agent.getHistoryMessages();
+			expect(history).toEqual([
+				{ role: "system", content: "current startup system" },
+				{ role: "user", content: "first" },
+				{ role: "assistant", content: "ok" },
+				{ role: "user", content: "next" },
+				{ role: "assistant", content: "ok" },
+			]);
+		} finally {
+			capture.stop();
+		}
+	});
+
+	test("changed session resume appends diff reminder as trailing user message without mutating system prefix", async () => {
+		const capture = createStdoutCapture();
+		capture.start();
+		try {
+			const state = new RuntimeState();
+			state.systemPrompt = "current startup system";
+			state.runtimeWorkingDir = "/repo/other";
+			state.runtimeSandboxRoot = "/repo/other";
+			state.approvalMode = "full-access";
+			state.currentModelProvider = "anthropic";
+			state.currentModelName = "claude-haiku-5-5";
+			const savedStates: SessionState[] = [];
+			const agent = createRejectDanglingHistoryAgent();
+			const sessionStateStore: SessionStateStore = {
+				load: async (sessionId: string) => {
+					if (sessionId !== "changed-resume") return null;
+					return {
+						schema_version: 1,
+						session_id: sessionId,
+						updated_at: "2026-12-07T00:00:00.000Z",
+						run_id: "changed-run",
+						meta: {
+							codelia_resume_context: {
+								schema_version: 1,
+								workspace_root: "/repo/main",
+								working_dir: "/repo/main",
+								sandbox_root: "/repo/main",
+								approval_mode: "full-access",
+								model_provider: "anthropic",
+								model_name: "claude-haiku-5-5",
+							},
+						},
+						messages: [
+							{ role: "user", content: "first" },
+							{ role: "assistant", content: "ok" },
+						],
+					};
+				},
+				save: async (snapshot: SessionState) => {
+					savedStates.push(snapshot);
+				},
+				list: async () => [],
+			};
+			const handlers = createRuntimeHandlers({
+				state,
+				getAgent: async () => agent,
+				log: () => {},
+				sessionStateStore,
+				runEventStoreFactory: createNoopRunEventStoreFactory(),
+			});
+
+			handlers.processMessage({
+				jsonrpc: "2.0",
+				id: "changed-resume-1",
+				method: "run.start",
+				params: {
+					session_id: "changed-resume",
+					input: { type: "text", text: "next" },
+				},
+			} satisfies RpcRequest);
+
+			const start = await capture.waitForResponse("changed-resume-1");
+			expect(start.error).toBeUndefined();
+			const runId = (start.result as RunStartResult).run_id;
+			await capture.waitForRunStatus(runId, "completed");
+
+			const history = agent.getHistoryMessages();
+			expect(history.filter((m) => m.role === "system")).toEqual([
+				{ role: "system", content: "current startup system" },
+			]);
+			expect(history[1]).toEqual({ role: "user", content: "first" });
+			expect(history[2]).toEqual({ role: "assistant", content: "ok" });
+			expect(history[3]?.role).toBe("user");
+			expect(String(history[3]?.content)).toContain("session.resume.diff");
+			expect(String(history[3]?.content)).toContain(
+				"Working directory changed: /repo/main -> /repo/other",
+			);
+			expect(history[4]).toEqual({ role: "user", content: "next" });
+			expect(savedStates.length).toBeGreaterThan(0);
+			for (const snapshot of savedStates) {
+				expect(
+					snapshot.messages.some((m) =>
+						String(m.content).includes("session.resume.diff"),
+					),
+				).toBe(false);
+			}
+		} finally {
+			capture.stop();
+		}
+	});
 });

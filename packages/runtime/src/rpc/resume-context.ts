@@ -126,9 +126,19 @@ const contentToString = (content: BaseMessage["content"]): string => {
 		.join("");
 };
 
-const isResumeDiffSystemMessage = (message: BaseMessage): boolean =>
-	message.role === "system" &&
-	contentToString(message.content).includes(RESUME_DIFF_TAG);
+const isResumeDiffSystemMessage = (message: BaseMessage): boolean => {
+	if (message.role === "system") {
+		return contentToString(message.content).includes(RESUME_DIFF_TAG);
+	}
+	if (message.role === "user") {
+		const trimmed = contentToString(message.content).trim();
+		return (
+			trimmed.startsWith(RESUME_DIFF_TAG) &&
+			trimmed.endsWith("</system-reminder>")
+		);
+	}
+	return false;
+};
 
 const resolveWorkspaceRoot = (state: ResumeContextState): string | undefined =>
 	normalizePath(
@@ -324,18 +334,10 @@ export const injectResumeDiffSystemReminder = (
 ): SessionState["messages"] => {
 	const stripped = stripResumeDiffSystemMessages(messages);
 	const reminder: BaseMessage = {
-		role: "system",
+		role: "user",
 		content: systemReminder,
 	};
-	let insertAt = 0;
-	while (insertAt < stripped.length && stripped[insertAt]?.role === "system") {
-		insertAt += 1;
-	}
-	return [
-		...stripped.slice(0, insertAt),
-		reminder,
-		...stripped.slice(insertAt),
-	];
+	return [...stripped, reminder];
 };
 
 export const mergeResumeContextIntoSessionMeta = (

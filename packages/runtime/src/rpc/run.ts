@@ -367,7 +367,7 @@ export const createRunHandlers = ({
 			state.systemPrompt,
 		);
 		options.runtimeAgent.replaceHistoryMessages(
-			resumeDiff
+			resumeDiff?.changed
 				? injectResumeDiffSystemReminder(
 						restoredWithCurrentStartup,
 						resumeDiff.systemReminder,

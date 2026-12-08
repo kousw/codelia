@@ -80,13 +80,29 @@ describe("resume-context helpers", () => {
 		);
 		expect(injected).toEqual([
 			{ role: "system", content: "current system" },
+			{ role: "user", content: "hello" },
 			{
-				role: "system",
+				role: "user",
 				content:
 					'<system-reminder type="session.resume.diff">new reminder</system-reminder>',
 			},
+		]);
+		expect(stripResumeDiffSystemMessages(injected)).toEqual([
+			{ role: "system", content: "current system" },
 			{ role: "user", content: "hello" },
 		]);
+	});
+
+	test("stripResumeDiffSystemMessages preserves normal user messages that mention the tag", () => {
+		const messages: BaseMessage[] = [
+			{ role: "system", content: "current system" },
+			{
+				role: "user",
+				content:
+					'Please explain <system-reminder type="session.resume.diff"> in docs.',
+			},
+		];
+		expect(stripResumeDiffSystemMessages(messages)).toEqual(messages);
 	});
 
 	test("buildResumeDiff reports current context even when no material changes are detected", async () => {
