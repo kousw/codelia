@@ -167,13 +167,19 @@ pub(super) fn handle_shell_start_response(
         }
     };
     let task_id = task.task_id.as_str();
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::ShellWait);
-    app.active_shell_wait_task_id = Some(task_id.to_string());
-    if let Err(error) = send_shell_wait(tx, &id, task_id) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::ShellWait);
-        app.active_shell_wait_task_id = None;
-        app.push_error_report("send error", error.to_string());
+    match crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::ShellWait,
+        |tx, id| send_shell_wait(tx, id, task_id),
+    ) {
+        Ok(_) => {
+            app.active_shell_wait_task_id = Some(task_id.to_string());
+        }
+        Err(error) => {
+            app.active_shell_wait_task_id = None;
+            app.push_error_report("send error", error.to_string());
+        }
     }
 }
 
@@ -440,9 +446,7 @@ pub(super) fn handle_logout_response(app: &mut AppState, response: RpcResponse) 
         app.runtime_info.attachment_session_epoch += 1;
         app.runtime_info.session_id = None;
         app.bind_remote_session(None);
-        app.runtime_info.last_llm_tps = None;
-        app.context_left_percent = None;
-        app.telemetry.reset_session();
+        app.reset_for_session_change();
     }
 
     let message = match result.provider.as_deref() {

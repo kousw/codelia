@@ -31,19 +31,20 @@ fn open_reasoning_picker(
                 .collect::<Vec<_>>()
         });
     if levels.is_empty() {
-        let id = tx.next_id();
-        app.rpc_pending.insert(id.clone(), PendingRpc::ModelSet);
-        if let Err(error) = send_model_set(
-            tx,
-            &id,
-            provider,
-            &model,
-            None,
-            None,
-            Some(scope.as_str()),
-            false,
-        ) {
-            app.rpc_pending.remove_slot(PendingRpcSlot::ModelSet);
+        if let Err(error) =
+            super::send_tracked_rpc(&mut app.rpc_pending, tx, PendingRpc::ModelSet, |tx, id| {
+                send_model_set(
+                    tx,
+                    id,
+                    provider,
+                    &model,
+                    None,
+                    None,
+                    Some(scope.as_str()),
+                    false,
+                )
+            })
+        {
             app.push_error_report("send error", error.to_string());
         }
         return;
@@ -81,10 +82,12 @@ fn append_skill_mention(app: &mut AppState, skill_name: &str) {
 /// Binds the runtime to `session_id` so a model change before the first
 /// message is saved to that session.
 pub(crate) fn request_session_open(app: &mut AppState, tx: &mut dyn RuntimeTx, session_id: &str) {
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::SessionOpen);
-    if let Err(error) = send_session_open(tx, &id, session_id) {
-        app.rpc_pending.take(&id);
+    if let Err(error) = super::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::SessionOpen,
+        |tx, id| send_session_open(tx, id, session_id),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -94,13 +97,12 @@ pub(crate) fn request_session_history(
     tx: &mut dyn RuntimeTx,
     session_id: &str,
 ) {
-    let id = tx.next_id();
-    app.rpc_pending
-        .insert(id.clone(), PendingRpc::SessionHistory);
-    if let Err(error) =
-        send_session_history(tx, &id, session_id, None, Some(SESSION_HISTORY_MAX_EVENTS))
-    {
-        app.rpc_pending.take(&id);
+    if let Err(error) = super::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::SessionHistory,
+        |tx, id| send_session_history(tx, id, session_id, None, Some(SESSION_HISTORY_MAX_EVENTS)),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -120,15 +122,14 @@ pub(crate) fn request_session_list(
     if app.rpc_pending.has_slot(PendingRpcSlot::SessionList) {
         return;
     }
-    let id = tx.next_id();
-    app.rpc_pending.insert(
-        id.clone(),
+    if let Err(error) = super::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
         PendingRpc::SessionList {
             scope: scope.clone(),
         },
-    );
-    if let Err(error) = send_session_list(tx, &id, Some(50), scope) {
-        app.rpc_pending.take(&id);
+        |tx, id| send_session_list(tx, id, Some(50), scope.clone()),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -298,13 +299,13 @@ pub(crate) fn handle_theme_list_panel_key(
                     app.push_line(LogKind::Status, "Theme update unavailable");
                 } else if app.rpc_pending.has_slot(PendingRpcSlot::ThemeSet) {
                     app.push_line(LogKind::Status, "Theme update request already running");
-                } else {
-                    let id = tx.next_id();
-                    app.rpc_pending.insert(id.clone(), PendingRpc::ThemeSet);
-                    if let Err(error) = send_theme_set(tx, &id, theme.as_str()) {
-                        app.rpc_pending.remove_slot(PendingRpcSlot::ThemeSet);
-                        app.push_error_report("send error", error.to_string());
-                    }
+                } else if let Err(error) = super::send_tracked_rpc(
+                    &mut app.rpc_pending,
+                    tx,
+                    PendingRpc::ThemeSet,
+                    |tx, id| send_theme_set(tx, id, theme.as_str()),
+                ) {
+                    app.push_error_report("send error", error.to_string());
                 }
             }
             needs_redraw = true;
@@ -617,12 +618,13 @@ pub(crate) fn handle_provider_picker_key(
             let scope = picker.scope;
             app.overlays.local_panel = None;
             if let Some(provider) = provider {
-                let id = tx.next_id();
-                app.rpc_pending
-                    .insert(id.clone(), PendingRpc::ModelList { mode, scope });
                 let include_details = matches!(mode, ModelListMode::List);
-                if let Err(error) = send_model_list(tx, &id, Some(&provider), include_details) {
-                    app.rpc_pending.take(&id);
+                if let Err(error) = super::send_tracked_rpc(
+                    &mut app.rpc_pending,
+                    tx,
+                    PendingRpc::ModelList { mode, scope },
+                    |tx, id| send_model_list(tx, id, Some(&provider), include_details),
+                ) {
                     app.push_error_report("send error", error.to_string());
                 }
             }
@@ -706,19 +708,23 @@ pub(crate) fn handle_reasoning_picker_key(
             let reasoning = picker.levels.get(picker.selected).cloned();
             app.overlays.local_panel = None;
             if let Some(reasoning) = reasoning {
-                let id = tx.next_id();
-                app.rpc_pending.insert(id.clone(), PendingRpc::ModelSet);
-                if let Err(error) = send_model_set(
+                if let Err(error) = super::send_tracked_rpc(
+                    &mut app.rpc_pending,
                     tx,
-                    &id,
-                    provider.as_deref(),
-                    &model,
-                    Some(&reasoning),
-                    None,
-                    Some(scope.as_str()),
-                    false,
+                    PendingRpc::ModelSet,
+                    |tx, id| {
+                        send_model_set(
+                            tx,
+                            id,
+                            provider.as_deref(),
+                            &model,
+                            Some(&reasoning),
+                            None,
+                            Some(scope.as_str()),
+                            false,
+                        )
+                    },
                 ) {
-                    app.rpc_pending.remove_slot(PendingRpcSlot::ModelSet);
                     app.push_error_report("send error", error.to_string());
                 }
             }
@@ -732,7 +738,8 @@ pub(crate) fn handle_reasoning_picker_key(
 #[cfg(test)]
 mod reasoning_level_tests {
     use super::{
-        handle_model_picker_key, request_session_history, request_session_list, REASONING_LEVELS,
+        handle_model_picker_key, request_session_history, request_session_list,
+        request_session_open, REASONING_LEVELS,
     };
     use crate::app::runtime::MockRuntimeTx;
     use crate::app::{AppState, LocalPanel, ModelPickerState, PendingRpc, PendingRpcSlot};
@@ -784,6 +791,21 @@ mod reasoning_level_tests {
         assert_eq!(
             app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
             Some("keep")
+        );
+    }
+
+    #[test]
+    fn send_failure_preserves_existing_in_flight_rpc_in_same_slot() {
+        let mut app = AppState::default();
+        app.rpc_pending
+            .insert("inflight-open".into(), PendingRpc::SessionOpen);
+        let mut tx = MockRuntimeTx::default();
+        tx.fail_next = Some(std::io::ErrorKind::BrokenPipe);
+
+        request_session_open(&mut app, &mut tx, "sess-2");
+        assert_eq!(
+            app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
+            Some("inflight-open")
         );
     }
 }

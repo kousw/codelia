@@ -114,19 +114,23 @@ pub(super) fn handle_model_session_command<'a>(
             ) {
                 app.overlays.local_panel = None;
             }
-            let id = tx.next_id();
-            app.rpc_pending.insert(id.clone(), PendingRpc::ModelSet);
-            if let Err(error) = send_model_set(
+            if let Err(error) = crate::app::handlers::send_tracked_rpc(
+                &mut app.rpc_pending,
                 tx,
-                &id,
-                None,
-                "",
-                None,
-                None,
-                Some(ModelSetScope::Session.as_str()),
-                true,
+                PendingRpc::ModelSet,
+                |tx, id| {
+                    send_model_set(
+                        tx,
+                        id,
+                        None,
+                        "",
+                        None,
+                        None,
+                        Some(ModelSetScope::Session.as_str()),
+                        true,
+                    )
+                },
             ) {
-                app.rpc_pending.remove_slot(PendingRpcSlot::ModelSet);
                 app.push_error_report("send error", error.to_string());
             }
             return;
@@ -162,23 +166,27 @@ fn send_model_set_for_scope(
     ) {
         app.overlays.local_panel = None;
     }
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::ModelSet);
     let (provider, name) = model
         .split_once('/')
-        .map(|(provider, name)| (Some(provider), name))
-        .unwrap_or((app.runtime_info.current_provider.as_deref(), model));
-    if let Err(error) = send_model_set(
+        .map(|(provider, name)| (Some(provider.to_string()), name))
+        .unwrap_or_else(|| (app.runtime_info.current_provider.clone(), model));
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
         tx,
-        &id,
-        provider,
-        name,
-        None,
-        None,
-        Some(scope.as_str()),
-        false,
+        PendingRpc::ModelSet,
+        |tx, id| {
+            send_model_set(
+                tx,
+                id,
+                provider.as_deref(),
+                name,
+                None,
+                None,
+                Some(scope.as_str()),
+                false,
+            )
+        },
     ) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::ModelSet);
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -254,24 +262,29 @@ pub(super) fn handle_fast_command<'a>(
     ) {
         app.overlays.local_panel = None;
     }
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::ModelSet);
     let scope = if app.runtime_info.current_model_source.as_deref() == Some("session") {
         ModelSetScope::Session
     } else {
         ModelSetScope::Config
     };
-    if let Err(error) = send_model_set(
+    let provider = app.runtime_info.current_provider.clone();
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
         tx,
-        &id,
-        app.runtime_info.current_provider.as_deref(),
-        &model,
-        None,
-        Some(requested),
-        Some(scope.as_str()),
-        false,
+        PendingRpc::ModelSet,
+        |tx, id| {
+            send_model_set(
+                tx,
+                id,
+                provider.as_deref(),
+                &model,
+                None,
+                Some(requested),
+                Some(scope.as_str()),
+                false,
+            )
+        },
     ) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::ModelSet);
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -298,17 +311,18 @@ pub(super) fn handle_context_command<'a>(
         app.push_line(LogKind::Error, "usage: /context [brief]");
         return;
     }
-    let id = tx.next_id();
-    app.rpc_pending
-        .insert(id.clone(), PendingRpc::ContextInspect);
     if matches!(
         app.overlays.local_panel,
         Some(LocalPanel::SkillsList(_) | LocalPanel::ThemeList(_))
     ) {
         app.overlays.local_panel = None;
     }
-    if let Err(error) = send_context_inspect(tx, &id, include_agents, include_skills) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::ContextInspect);
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::ContextInspect,
+        |tx, id| send_context_inspect(tx, id, include_agents, include_skills),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -506,17 +520,18 @@ pub(super) fn handle_mcp_command<'a>(
         app.push_line(LogKind::Error, "usage: /mcp [server-id]");
         return;
     }
-    let id = tx.next_id();
-    app.rpc_pending
-        .insert(id.clone(), PendingRpc::McpList { detail_id });
     if matches!(
         app.overlays.local_panel,
         Some(LocalPanel::SkillsList(_) | LocalPanel::ThemeList(_))
     ) {
         app.overlays.local_panel = None;
     }
-    if let Err(error) = send_mcp_list(tx, &id, Some("loaded")) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::McpList);
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::McpList { detail_id },
+        |tx, id| send_mcp_list(tx, id, Some("loaded")),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -552,10 +567,12 @@ pub(super) fn handle_tasks_command<'a>(
                 app.push_line(LogKind::Error, TASKS_USAGE_MESSAGE);
                 return;
             }
-            let id = tx.next_id();
-            app.rpc_pending.insert(id.clone(), PendingRpc::TaskList);
-            if let Err(error) = send_task_list(tx, &id) {
-                app.rpc_pending.remove_slot(PendingRpcSlot::TaskList);
+            if let Err(error) = crate::app::handlers::send_tracked_rpc(
+                &mut app.rpc_pending,
+                tx,
+                PendingRpc::TaskList,
+                send_task_list,
+            ) {
                 app.push_error_report("send error", error.to_string());
             }
         }
@@ -568,10 +585,12 @@ pub(super) fn handle_tasks_command<'a>(
                 app.push_line(LogKind::Error, TASKS_USAGE_MESSAGE);
                 return;
             }
-            let id = tx.next_id();
-            app.rpc_pending.insert(id.clone(), PendingRpc::TaskStatus);
-            if let Err(error) = send_task_status(tx, &id, task_id) {
-                app.rpc_pending.remove_slot(PendingRpcSlot::TaskStatus);
+            if let Err(error) = crate::app::handlers::send_tracked_rpc(
+                &mut app.rpc_pending,
+                tx,
+                PendingRpc::TaskStatus,
+                |tx, id| send_task_status(tx, id, task_id),
+            ) {
                 app.push_error_report("send error", error.to_string());
             }
         }
@@ -584,10 +603,12 @@ pub(super) fn handle_tasks_command<'a>(
                 app.push_line(LogKind::Error, TASKS_USAGE_MESSAGE);
                 return;
             }
-            let id = tx.next_id();
-            app.rpc_pending.insert(id.clone(), PendingRpc::TaskCancel);
-            if let Err(error) = send_task_cancel(tx, &id, task_id) {
-                app.rpc_pending.remove_slot(PendingRpcSlot::TaskCancel);
+            if let Err(error) = crate::app::handlers::send_tracked_rpc(
+                &mut app.rpc_pending,
+                tx,
+                PendingRpc::TaskCancel,
+                |tx, id| send_task_cancel(tx, id, task_id),
+            ) {
                 app.push_error_report("send error", error.to_string());
             }
         }
@@ -672,10 +693,12 @@ pub(super) fn handle_logout_command<'a>(
 
     app.input.record_history(trimmed);
     app.push_line(LogKind::User, format!("> {trimmed}"));
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::Logout);
-    if let Err(error) = send_auth_logout(tx, &id, true, provider) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::Logout);
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::Logout,
+        |tx, id| send_auth_logout(tx, id, true, provider),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -721,10 +744,12 @@ pub(super) fn handle_stats_command<'a>(
         crate::app::handlers::runtime_response::telemetry::build_stats_panel(app, can_fetch);
     app.overlays.local_panel = Some(LocalPanel::Context(panel));
     if can_fetch {
-        let id = tx.next_id();
-        app.rpc_pending.insert(id.clone(), PendingRpc::TelemetryGet);
-        if let Err(error) = send_telemetry_get(tx, &id) {
-            app.rpc_pending.remove_slot(PendingRpcSlot::TelemetryGet);
+        if let Err(error) = crate::app::handlers::send_tracked_rpc(
+            &mut app.rpc_pending,
+            tx,
+            PendingRpc::TelemetryGet,
+            send_telemetry_get,
+        ) {
             app.push_error_report("send error", error.to_string());
         }
     }

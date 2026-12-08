@@ -35,3 +35,18 @@ pub(crate) fn handle_enter(
 pub(crate) fn can_dispatch_prompt_now(app: &AppState) -> bool {
     command::can_dispatch_prompt_now(app)
 }
+
+/// Sends a runtime RPC synchronously and registers it in `PendingRpcs` only
+/// after `send` succeeds, so an I/O failure never evicts an already in-flight
+/// request occupying the same singleton slot.
+pub(crate) fn send_tracked_rpc<E>(
+    pending_rpcs: &mut crate::app::app_state::PendingRpcs,
+    tx: &mut dyn RuntimeTx,
+    rpc: crate::app::PendingRpc,
+    send: impl FnOnce(&mut dyn RuntimeTx, &str) -> Result<(), E>,
+) -> Result<String, E> {
+    let id = tx.next_id();
+    send(tx, &id)?;
+    pending_rpcs.insert(id.clone(), rpc);
+    Ok(id)
+}
