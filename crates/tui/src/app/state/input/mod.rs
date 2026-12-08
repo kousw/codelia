@@ -102,12 +102,15 @@ impl InputState {
     }
 
     pub fn move_home(&mut self) {
-        self.cursor = 0;
+        let cursor = self.cursor.min(self.buffer.len());
+        self.cursor = self.line_start(cursor);
         self.preferred_column = None;
     }
 
     pub fn move_end(&mut self) {
-        self.cursor = self.buffer.len();
+        let len = self.buffer.len();
+        let cursor = self.cursor.min(len);
+        self.cursor = self.find_next_newline(cursor).unwrap_or(len);
         self.preferred_column = None;
     }
 
@@ -151,12 +154,27 @@ impl InputState {
     }
 
     pub fn kill_line(&mut self) {
-        self.clear();
+        let cursor = self.cursor.min(self.buffer.len());
+        let start = self.line_start(cursor);
+        if start < cursor {
+            self.buffer.drain(start..cursor);
+            self.cursor = start;
+            self.preferred_column = None;
+            self.reset_history_nav();
+        }
     }
 
     pub fn kill_to_end(&mut self) {
-        if self.cursor < self.buffer.len() {
-            self.buffer.truncate(self.cursor);
+        let len = self.buffer.len();
+        let cursor = self.cursor.min(len);
+        if cursor >= len {
+            return;
+        }
+        let line_end = self.find_next_newline(cursor).unwrap_or(len);
+        if line_end == cursor {
+            self.buffer.remove(cursor);
+        } else {
+            self.buffer.drain(cursor..line_end);
         }
         self.preferred_column = None;
         self.reset_history_nav();
@@ -300,5 +318,35 @@ mod tests {
 
         assert_eq!(masked.current(), "**\n**");
         assert_eq!(masked.cursor, 4);
+    }
+
+    #[test]
+    fn multiline_home_end_and_kill_operate_on_current_line() {
+        let mut input = InputState::default();
+        input.set_from("first\nsecond line\nthird");
+        // Put cursor inside "second line" (after "sec")
+        input.cursor = 9;
+
+        input.move_home();
+        assert_eq!(input.cursor, 6);
+
+        input.move_end();
+        assert_eq!(input.cursor, 17);
+
+        // Kill to start of current line (Ctrl+U) from middle of line 2
+        input.cursor = 12; // right after "second"
+        input.kill_line();
+        assert_eq!(input.current(), "first\n line\nthird");
+        assert_eq!(input.cursor, 6);
+
+        // Kill to end of current line (Ctrl+K) preserves line 3
+        input.kill_to_end();
+        assert_eq!(input.current(), "first\n\nthird");
+        assert_eq!(input.cursor, 6);
+
+        // Ctrl+K at the newline itself joins the next line
+        input.kill_to_end();
+        assert_eq!(input.current(), "first\nthird");
+        assert_eq!(input.cursor, 6);
     }
 }

@@ -724,7 +724,9 @@ pub(crate) fn handle_non_main_key(
             }
         }
         Some(LocalPanel::Context(_)) => panels::handle_context_panel_key(app, key),
-        Some(LocalPanel::SkillsList(_)) => panels::handle_skills_list_panel_key(app, key),
+        Some(LocalPanel::SkillsList(_)) => {
+            panels::handle_skills_list_panel_key(app, key, modifiers)
+        }
         Some(LocalPanel::ThemeList(_)) => panels::handle_theme_list_panel_key(app, key, tx),
         Some(LocalPanel::ModelList { .. }) => panels::handle_model_list_panel_key(app, key, tx),
         Some(LocalPanel::ProviderPicker(_)) => panels::handle_provider_picker_key(app, key, tx),
