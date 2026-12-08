@@ -84,12 +84,16 @@ const DISALLOWED_MODEL_WILDCARD_BASES: ReadonlySet<string> = new Set([
 	"com.tw",
 	"com.hk",
 	"com.sg",
+	"com.mx",
+	"co.nz",
 	// Multi-tenant shared hosting / tunneling / object storage bases
 	"github.io",
+	"gitlab.io",
 	"amazonaws.com",
 	"s3.amazonaws.com",
 	"cloudfront.net",
 	"azurewebsites.net",
+	"azurefd.net",
 	"blob.core.windows.net",
 	"herokuapp.com",
 	"vercel.app",
@@ -98,16 +102,21 @@ const DISALLOWED_MODEL_WILDCARD_BASES: ReadonlySet<string> = new Set([
 	"workers.dev",
 	"r2.dev",
 	"appspot.com",
+	"cloudfunctions.net",
 	"web.app",
 	"firebaseapp.com",
 	"run.app",
 	"fly.dev",
+	"deno.dev",
+	"surge.sh",
+	"blogspot.com",
 	"onrender.com",
 	"railway.app",
 	"ngrok.io",
 	"ngrok.app",
 	"ngrok-free.app",
 	"ngrok-free.dev",
+	"loca.lt",
 	"trycloudflare.com",
 ]);
 
@@ -119,7 +128,10 @@ export const isDisallowedModelWildcard = (pattern: string): boolean => {
 	const normalized = normalizeNetworkDomainPattern(pattern);
 	if (!normalized?.startsWith("*.")) return false;
 	const base = normalized.slice(2);
-	return DISALLOWED_MODEL_WILDCARD_BASES.has(base);
+	if (DISALLOWED_MODEL_WILDCARD_BASES.has(base)) return true;
+	// Regional AWS S3 / service endpoints (e.g. `*.s3.us-east-1.amazonaws.com`).
+	if (base.endsWith(".amazonaws.com")) return true;
+	return false;
 };
 
 export type ShellNetworkPolicyEvaluation = Readonly<{
@@ -357,17 +369,8 @@ export const isBlockedIpv6 = (raw: string): boolean => {
 	const groups = expandIpv6Groups(raw);
 	if (!groups) return true;
 	const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
-	// ::/128 (unspecified) and ::1/128 (loopback)
-	if (
-		g0 === 0 &&
-		g1 === 0 &&
-		g2 === 0 &&
-		g3 === 0 &&
-		g4 === 0 &&
-		g5 === 0 &&
-		g6 === 0 &&
-		(g7 === 0 || g7 === 1)
-	) {
+	// ::/96 (deprecated IPv4-compatible IPv6, including ::/128 and ::1/128)
+	if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
 		return true;
 	}
 	// ::ffff:0:0/96 (IPv4-mapped IPv6)
@@ -401,8 +404,13 @@ export const isBlockedIpv6 = (raw: string): boolean => {
 	}
 	// 100::/64 (discard-only)
 	if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
-	// 2001:db8::/32 (documentation)
-	if (g0 === 0x2001 && g1 === 0x0db8) return true;
+	// 2001::/32 (Teredo), 2001:10::/28 (ORCHID), and 2001:db8::/32 (documentation)
+	if (
+		g0 === 0x2001 &&
+		(g1 === 0x0000 || (g1 & 0xfff0) === 0x0010 || g1 === 0x0db8)
+	) {
+		return true;
+	}
 	// 2002::/16 (6to4 — check embedded IPv4)
 	if (g0 === 0x2002) {
 		return isBlockedIpv4(groupsToIpv4(g1, g2));

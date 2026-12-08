@@ -118,6 +118,9 @@ mod unix_pty {
     /// its setsid child process group before the runtime escalates to SIGKILL.
     const CHILD_FORCE_KILL_GRACE: Duration = Duration::from_millis(800);
     const MAX_PENDING_STDIN_BYTES: usize = 128 * 1024;
+    /// Cap per-tick PTY drain so continuous child output (e.g. `yes`) cannot
+    /// starve signal forwarding, parent-death checks, or the SIGKILL deadline.
+    const MAX_DRAIN_BYTES_PER_TICK: usize = 64 * 1024;
     const POLL_TIMEOUT_MS: libc::c_int = 50;
 
     static FORWARD_SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -177,12 +180,14 @@ mod unix_pty {
     }
 
     fn drain_master_to_stdout(master: libc::c_int, buf: &mut [u8]) -> DrainOutcome {
-        loop {
+        let mut drained: usize = 0;
+        while drained < MAX_DRAIN_BYTES_PER_TICK {
             let count = unsafe { libc::read(master, buf.as_mut_ptr().cast(), buf.len()) };
             if count > 0 {
                 if write_all_stdout(&buf[..count as usize]).is_err() {
                     return DrainOutcome::StdoutBroken;
                 }
+                drained += count as usize;
                 continue;
             }
             if count == 0 {
@@ -198,6 +203,7 @@ mod unix_pty {
                 _ => return DrainOutcome::MasterEof,
             }
         }
+        DrainOutcome::More
     }
 
     fn flush_outbound_to_master(

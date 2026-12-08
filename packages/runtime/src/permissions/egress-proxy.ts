@@ -437,7 +437,6 @@ export async function startNetworkEgressProxy(
 						headers: stripHopByHopHeaders(req.headers, {
 							hostHeader: canonicalHostHeader,
 						}),
-						timeout: connectTimeoutMs,
 					},
 					(upstreamRes) => {
 						// Never follow 3xx redirects internally and strip hop-by-hop headers.
@@ -691,6 +690,7 @@ export async function startNetworkEgressProxy(
 			socket.destroy();
 		}
 		activeSockets.clear();
+		server.closeAllConnections?.();
 		closePromise = new Promise<void>((resolve) => {
 			server.close(() => resolve());
 		});

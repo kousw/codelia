@@ -127,6 +127,6 @@ The design draws on Codex's sandbox-first launches and destination checks, and C
 
 - Uncommitted and untracked content can be lost. A prior commit, `readonly` or a separate worktree changes the user's exposure. Snapshot rollback is future work. [Worktree management](./worktree.md)
 - Editable scripts, makefiles, `.envrc`, CI configurations and editor tasks can run later outside the sandbox.
-- A destination-limited proxy cannot inspect encrypted HTTPS content. A process allowed to fetch dependencies could send an upload to the same endpoint, potentially using credentials readable in the sandbox. Operators can designate private paths.
+- A destination-limited proxy verifies TLS ClientHello SNI on `CONNECT`, but cannot inspect encrypted HTTPS content or inner HTTP `Host` headers (so shared-CDN inner-Host fronting remains a residual risk of non-MITM tunneling). A process allowed to fetch dependencies could also send an upload to the same endpoint, potentially using credentials readable in the sandbox. Operators can designate private paths.
 - An existing writable hard-link alias may expose changes outside the workspace. The macOS shared-clone exception also applies to Git objects. [Current protections](./command-approval-and-auto-review.md#what-the-sandbox-protects)
 - A mistaken review can cause external effects within the destination and one-use scope actually granted.

@@ -447,4 +447,32 @@ describe("startShellTask", () => {
 		expect(savedContent).toContain("output exceeded retained cap");
 		expect(savedContent.endsWith("TAIL_MARKER\n")).toBe(true);
 	});
+
+	test("keeps live snapshot line counts consistent across trailing newline and non-omitted spilled tails", async () => {
+		const child = createFakeChild();
+		const task = startShellTask({
+			taskId: "task-live-lines-newline",
+			command: "emit 100 lines",
+			cwd: process.cwd(),
+			spillThresholdBytes: 128,
+			maxOutputBytes: 64 * 1024,
+			outputCache: noopCacheStore,
+			spawnProcess: () => child as never,
+		});
+
+		const lines = Array.from({ length: 100 }, (_, i) => `L${i + 1}\n`).join("");
+		(child.stdout as PassThrough).write(Buffer.from(lines, "utf8"));
+		const snapTrailing = await task.readOutputSnapshot?.("stdout");
+		expect(snapTrailing?.totalLines).toBe(100);
+		expect(snapTrailing?.omittedBytes).toBe(0);
+		expect(snapTrailing?.omittedLines).toBe(0);
+
+		(child.stdout as PassThrough).end(Buffer.from("FINAL_NO_NEWLINE", "utf8"));
+		const snapNoTrailing = await task.readOutputSnapshot?.("stdout");
+		expect(snapNoTrailing?.totalLines).toBe(101);
+		expect(snapNoTrailing?.omittedLines).toBe(0);
+
+		child.emit("close", 0, null);
+		await task.wait;
+	});
 });

@@ -202,6 +202,7 @@ export class StreamOutputCollector {
 	private chunks: string[] = [];
 	private totalBytes = 0;
 	private totalNewlines = 0;
+	private endsWithNewline = false;
 	private headSnapshot = "";
 	private headSnapshotBytes = 0;
 	private spillPath: string | undefined;
@@ -256,8 +257,13 @@ export class StreamOutputCollector {
 		return this.readLiveSnapshot().text;
 	}
 
+	private totalDisplayLines(): number {
+		if (this.totalBytes === 0) return 0;
+		return this.endsWithNewline ? this.totalNewlines : this.totalNewlines + 1;
+	}
+
 	readLiveSnapshot(): LiveOutputSnapshot {
-		const totalLines = this.totalBytes === 0 ? 0 : this.totalNewlines + 1;
+		const totalLines = this.totalDisplayLines();
 		if (this.mode === "memory") {
 			return {
 				text: this.chunks.join(""),
@@ -269,12 +275,22 @@ export class StreamOutputCollector {
 		}
 		const text = this.tailQueue.read(LIVE_TAIL_BUFFER_BYTES);
 		const textBytes = utf8ByteLength(text);
+		const omittedBytes = Math.max(0, this.totalBytes - textBytes);
+		if (omittedBytes === 0) {
+			return {
+				text,
+				totalBytes: this.totalBytes,
+				totalLines,
+				omittedBytes: 0,
+				omittedLines: 0,
+			};
+		}
 		const textLines = countDisplayLines(text);
 		return {
 			text,
 			totalBytes: this.totalBytes,
 			totalLines,
-			omittedBytes: Math.max(0, this.totalBytes - textBytes),
+			omittedBytes,
 			omittedLines: Math.max(0, totalLines - textLines),
 		};
 	}
@@ -372,6 +388,9 @@ export class StreamOutputCollector {
 		const bytes = utf8ByteLength(text);
 		this.totalBytes += bytes;
 		this.totalNewlines += countNewlines(text);
+		if (text.length > 0) {
+			this.endsWithNewline = text.charCodeAt(text.length - 1) === 10;
+		}
 
 		if (this.mode === "memory") {
 			if (this.totalBytes <= this.spillThresholdBytes) {
@@ -483,7 +502,7 @@ export class StreamOutputCollector {
 			this.closeSpillFd();
 		}
 
-		const totalLines = this.totalBytes === 0 ? 0 : this.totalNewlines + 1;
+		const totalLines = this.totalDisplayLines();
 		const toolCallId = `${options.taskId}_${this.streamName}`;
 
 		if (this.mode === "memory") {

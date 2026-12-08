@@ -147,9 +147,18 @@ function parseClientHelloBody(body: Buffer): TlsSniParseResult {
 				listPos += 3;
 				if (listPos + nameLen > listEnd) return { status: "invalid" };
 				if (nameType === TLS_SNI_HOST_NAME_TYPE && nameLen > 0) {
+					const rawName = body.subarray(listPos, listPos + nameLen);
+					// Reject non-ASCII or control bytes explicitly; Buffer.toString("ascii")
+					// strips the high bit and could alias bytes >= 0x80 onto valid hostnames.
+					for (let i = 0; i < rawName.length; i += 1) {
+						const byte = rawName[i];
+						if (byte < 0x21 || byte > 0x7e) {
+							return { status: "invalid" };
+						}
+					}
 					return {
 						status: "complete",
-						sni: body.subarray(listPos, listPos + nameLen).toString("ascii"),
+						sni: rawName.toString("ascii"),
 					};
 				}
 				listPos += nameLen;

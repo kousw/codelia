@@ -117,4 +117,49 @@ mod unix_pty_tests {
         );
         assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
+
+    #[test]
+    fn terminates_continuous_output_stubborn_child_without_starving_signal_loop() {
+        let mut child = Command::new(helper_bin())
+            .args([
+                "pty",
+                "--stdin-closed",
+                "--",
+                "/bin/sh",
+                "-c",
+                "trap '' TERM; while true; do echo continuous-pty-output-line; done",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn noisy pty helper");
+
+        let mut stdout = child.stdout.take().expect("stdout pipe");
+        let mut first = [0u8; 64];
+        let n = std::io::Read::read(&mut stdout, &mut first).expect("read first bytes");
+        assert!(n > 0);
+
+        // Keep draining stdout on a background thread while signaling SIGTERM.
+        let drain_thread = std::thread::spawn(move || {
+            let mut sink = [0u8; 8192];
+            while let Ok(read) = std::io::Read::read(&mut stdout, &mut sink) {
+                if read == 0 {
+                    break;
+                }
+            }
+        });
+
+        let started = Instant::now();
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+        }
+        let status = child.wait().expect("wait noisy helper");
+        let _ = drain_thread.join();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "continuous PTY output starved SIGTERM/SIGKILL handling"
+        );
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
 }
