@@ -1,5 +1,11 @@
 export { parseSandboxMode } from "@codelia/shared-types";
 export type { AttachmentStore, StoredAttachment } from "@codelia/storage";
+export {
+	type AcpServer,
+	type AcpServerOptions,
+	createAcpServer,
+	startAcpServer,
+} from "./acp";
 export type { AttachmentUploadPolicy } from "./attachments/service";
 export { type ResolvedWorktreeConfig, resolveWorktreeConfig } from "./config";
 export {
