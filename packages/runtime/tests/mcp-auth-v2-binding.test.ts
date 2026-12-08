@@ -46,6 +46,34 @@ describe("MCP auth v2 endpoint/issuer binding and legacy migration", () => {
 		await fs.rm(root, { recursive: true, force: true });
 	});
 
+	test("save/load roundtrip preserves bound v2 MCP credentials", async () => {
+		const store = new McpAuthStore();
+		const payload = {
+			version: 2 as const,
+			servers: {
+				remote: {
+					binding: {
+						resource_uri: "https://mcp.example.test/rpc",
+						issuer: "https://auth.example.test",
+						token_endpoint: "https://auth.example.test/token",
+						client_id: "client-a",
+					},
+					tokens: {
+						access_token: "token-a",
+						refresh_token: "refresh-a",
+						expires_at: 1760000000000,
+						token_type: "Bearer",
+						scope: "files:read",
+						client_id: "client-a",
+						client_secret: "secret-a",
+					},
+				},
+			},
+		};
+		await store.save(payload);
+		expect(await store.load()).toEqual(payload);
+	});
+
 	test("does not prepare credential storage for disabled MCP servers", async () => {
 		await Bun.write(
 			path.join(root, ".codelia", "config.json"),
