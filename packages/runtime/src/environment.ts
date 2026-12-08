@@ -188,6 +188,10 @@ export type RuntimeOptions = {
 	sandboxMode?: SandboxMode;
 	/** Supplied by the CLI when it has already parsed the startup settings. */
 	sandboxModeSource?: "cli";
+	/** Pre-bound session ID for fresh host-owned sessions (e.g. ACP session/new). */
+	initialSessionId?: string;
+	/** Whether startRuntime registers SIGINT/SIGTERM/SIGHUP handlers (default: true). */
+	registerProcessSignalHandlers?: boolean;
 	/** TUI launch context used to select the user-shell snapshot source. */
 	shellSnapshotEnvOrigin?: "terminal" | "headless";
 	environment?: RuntimeEnvironmentInput;

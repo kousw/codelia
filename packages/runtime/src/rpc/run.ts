@@ -35,7 +35,10 @@ import {
 } from "../permissions/approval-history";
 import { reviewIntentText } from "../permissions/review-evidence";
 import { isSecuredRuntimeTool } from "../permissions/tool-approval";
-import { normalizeRunFailure } from "../provider-errors";
+import {
+	normalizeRunFailure,
+	RunBudgetExceededError,
+} from "../provider-errors";
 import type { PendingRunSteer, RuntimeState } from "../runtime-state";
 import { createClientToolAdapters } from "../tools/client";
 import {
@@ -455,6 +458,28 @@ export const createRunHandlers = ({
 				});
 				return;
 			}
+			const maxSteps = params.max_steps;
+			if (
+				maxSteps !== undefined &&
+				(!Number.isInteger(maxSteps) || maxSteps < 1)
+			) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: "max_steps must be a positive integer",
+				});
+				return;
+			}
+			const maxBudgetUsd = params.max_budget_usd;
+			if (
+				maxBudgetUsd !== undefined &&
+				(!Number.isFinite(maxBudgetUsd) || maxBudgetUsd <= 0)
+			) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: "max_budget_usd must be a positive finite number",
+				});
+				return;
+			}
 
 			if (beforeRunStart) {
 				try {
@@ -734,6 +759,7 @@ export const createRunHandlers = ({
 			admittedRunId = runId;
 			const runAbortController = new AbortController();
 			state.activeRunSignal = runAbortController.signal;
+			let budgetExceededError: RunBudgetExceededError | null = null;
 			activeRunAbort = {
 				runId,
 				controller: runAbortController,
@@ -843,6 +869,16 @@ export const createRunHandlers = ({
 							...metrics,
 							session: state.telemetry.getSessionSummary(),
 						});
+						if (maxBudgetUsd !== undefined && !budgetExceededError) {
+							const spentUsd = state.telemetry.getRunSummary()?.total_cost_usd;
+							if (typeof spentUsd === "number" && spentUsd >= maxBudgetUsd) {
+								budgetExceededError = new RunBudgetExceededError(
+									spentUsd,
+									maxBudgetUsd,
+								);
+								runAbortController.abort(budgetExceededError);
+							}
+						}
 					}
 				} catch (error) {
 					log(`run metrics build/emit failed: ${String(error)}`);
@@ -1167,6 +1203,7 @@ export const createRunHandlers = ({
 								}
 							: {}),
 						toolChoice: params.tool_choice as ToolChoice | undefined,
+						...(maxSteps !== undefined ? { maxSteps } : {}),
 						...(streamDeltas ? { streamDeltas: true } : {}),
 					})) {
 						if (state.cancelRequested) {
@@ -1292,6 +1329,9 @@ export const createRunHandlers = ({
 						}
 						maybeDebouncedSessionSave();
 					}
+					if (budgetExceededError) {
+						throw budgetExceededError;
+					}
 					state.closeRunSteers(runId);
 					deltaCoalescer?.dispose();
 					if (state.cancelRequested) {
@@ -1311,8 +1351,13 @@ export const createRunHandlers = ({
 				} catch (error) {
 					state.closeRunSteers(runId);
 					deltaCoalescer?.dispose();
-					const err = error instanceof Error ? error : new Error(String(error));
-					if (state.cancelRequested || isAbortLikeError(err)) {
+					const err =
+						budgetExceededError ??
+						(error instanceof Error ? error : new Error(String(error)));
+					if (
+						!budgetExceededError &&
+						(state.cancelRequested || isAbortLikeError(err))
+					) {
 						outcome = "cancelled";
 						normalizeRuntimeAgentHistory(`run.cancel ${runId}`, runtimeAgent);
 						await queueSessionSave("cancelled");

@@ -78,6 +78,10 @@ export const RunStartParamsSchema = z
 		/** Client-provided tools for this run (`client.tool.call`). */
 		tools: z.array(ClientToolDefinitionSchema).optional(),
 		tool_choice: ClientToolChoiceSchema.optional(),
+		/** Per-run cap on model step iterations (positive integer). */
+		max_steps: wireInt().optional(),
+		/** Per-run USD cost cap; stops the run once observed run cost reaches this amount. */
+		max_budget_usd: z.number().optional(),
 		ui_context: UiContextSnapshotSchema.optional(),
 		/** Open extension object. */
 		meta: z.record(z.string(), z.unknown()).optional(),

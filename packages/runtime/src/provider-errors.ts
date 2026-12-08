@@ -31,7 +31,42 @@ const nextStep = (kind?: string): string => {
 	}
 };
 
+export class RunBudgetExceededError extends Error {
+	readonly code = "budget_exceeded";
+	readonly spentUsd: number;
+	readonly limitUsd: number;
+
+	constructor(spentUsd: number, limitUsd: number) {
+		super(
+			`Run exceeded max_budget_usd limit ($${spentUsd.toFixed(4)} >= $${limitUsd.toFixed(4)})`,
+		);
+		this.name = "BudgetExceededError";
+		this.spentUsd = spentUsd;
+		this.limitUsd = limitUsd;
+	}
+}
+
 export const normalizeRunFailure = (error: Error): SafeRunFailure => {
+	if (error instanceof RunBudgetExceededError) {
+		const statusError: RunErrorInfo = {
+			name: error.name,
+			message: error.message,
+			kind: "budget",
+			code: error.code,
+			hint: "Increase --max-budget-usd or narrow the task scope.",
+		};
+		return {
+			statusMessage: error.message,
+			statusError,
+			error: {
+				name: error.name,
+				message: error.message,
+				code: error.code,
+				hint: statusError.hint,
+			},
+			debugMessage: `${error.name}: ${error.message}`,
+		};
+	}
 	if (!isProviderFailureError(error)) {
 		const statusError: RunErrorInfo = {
 			name: error.name,

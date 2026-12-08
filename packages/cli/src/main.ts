@@ -1,12 +1,10 @@
-import {
-	hasHarborShellApprovalFlag,
-	resolvePromptModeSandbox,
-	resolvePromptText,
-	resolveTopLevelAction,
-	TOP_LEVEL_HELP_TEXT,
-	validatePromptText,
-} from "./basic-options";
+import { resolveTopLevelAction, TOP_LEVEL_HELP_TEXT } from "./basic-options";
 import { resolveLoadedCliPackageRoot } from "./package-root";
+import {
+	combinePromptAndStdin,
+	parsePromptCliArgs,
+	readPipedStdin,
+} from "./prompt-options";
 import { parseRemoteLaunchArgs } from "./tui/remote-options";
 import { parseWorktreeLaunchArgs } from "./tui/worktree-options";
 import { CLI_VERSION, CLI_VERSION_DISPLAY } from "./version";
@@ -19,6 +17,11 @@ export const runCli = async (args: string[]): Promise<void> => {
 		case "version":
 			console.log(CLI_VERSION_DISPLAY);
 			return;
+		case "acp": {
+			const { runAcpCommand } = await import("./commands/acp");
+			process.exitCode = await runAcpCommand(args.slice(1));
+			return;
+		}
 		case "auth": {
 			const { runAuthCommand } = await import("./commands/auth");
 			process.exitCode = await runAuthCommand(args.slice(1));
@@ -53,13 +56,23 @@ export const runCli = async (args: string[]): Promise<void> => {
 		case "prompt": {
 			parseRemoteLaunchArgs(args);
 			parseWorktreeLaunchArgs(args);
-			const prompt = validatePromptText(resolvePromptText(args));
-			const sandboxMode = resolvePromptModeSandbox(args);
+			const parsed = parsePromptCliArgs(args);
+			const stdinText = await readPipedStdin();
+			const prompt = combinePromptAndStdin(parsed.inlinePrompt, stdinText);
 			const { runPromptMode } = await import("./prompt-mode");
 			process.exitCode = await runPromptMode({
 				prompt,
-				sandboxMode,
-				harborShellApproval: hasHarborShellApprovalFlag(args),
+				sandboxMode: parsed.sandboxMode,
+				harborShellApproval: parsed.harborShellApproval,
+				outputFormat: parsed.outputFormat,
+				model: parsed.model,
+				reasoning: parsed.reasoning,
+				cwd: parsed.cwd,
+				resumeSessionId: parsed.resumeSessionId,
+				maxTurns: parsed.maxTurns,
+				maxBudgetUsd: parsed.maxBudgetUsd,
+				jsonSchemaRaw: parsed.jsonSchemaRaw,
+				approvalPolicy: parsed.approvalPolicy,
 			});
 			return;
 		}

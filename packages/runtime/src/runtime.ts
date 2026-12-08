@@ -75,6 +75,13 @@ export const startRuntime = async (
 	);
 	const state = new RuntimeState(connection);
 	state.setRuntimeEnvironment(options);
+	if (options.initialSessionId !== undefined) {
+		const initialSessionId = options.initialSessionId.trim();
+		if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(initialSessionId)) {
+			throw new Error("Invalid initialSessionId");
+		}
+		state.sessionId = initialSessionId;
+	}
 	const environment = state.effectiveEnvironment;
 	if (environment.sourcePreset === "tui-local") {
 		state.shellSnapshotEnvOrigin =
@@ -339,8 +346,12 @@ export const startRuntime = async (
 		}
 	};
 
-	const shutdownSignals: NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
-	if (environment.sourcePreset === "tui-local") shutdownSignals.push("SIGHUP");
+	const registerSignals = options.registerProcessSignalHandlers !== false;
+	const shutdownSignals: NodeJS.Signals[] = registerSignals
+		? ["SIGINT", "SIGTERM"]
+		: [];
+	if (registerSignals && environment.sourcePreset === "tui-local")
+		shutdownSignals.push("SIGHUP");
 	const handleShutdownSignal = (signal: NodeJS.Signals): void => {
 		removeSignalListeners();
 		void shutdownResources(signal).then(
