@@ -10,8 +10,8 @@ Codelia では、**実行後にどこまで触れるか**をサンドボック�
 
 | サンドボックス (`/sandbox`) | シェルの OS 隔離 | 組み込み編集 (`write`/`edit`/`apply_patch`) | 承認の動き (`/auto-approve`) | 子エージェント (`task_spawn`) |
 | --- | --- | --- | --- | --- |
-| `readonly` | 読取可・一時領域のみ書込・直接通信遮断 | 不可 | **Ask**（既定）: 未許可コマンド・外部ツールを確認。<br>**Auto**: 隔離内の親シェルを確認・モデル呼び出しゼロで起動。 | `readonly` のまま |
-| `workspace-write` *（既定）* | 作業ツリー＋一時領域に書込（macOS はローカル Git 可）・直接通信遮断 | 作業ツリー内を許可（保護パスは読取専用） | **Ask**（既定）: 未許可コマンド・外部ツールを確認。<br>**Auto**: 隔離内の親シェルを確認・モデル呼び出しゼロで起動。昇格・外部書込のみ審査モデルへ。 | `workspace-write`（または `readonly`） |
+| `readonly` | 読取可・一時領域のみ書込・直接通信遮断（`network_allow_domains` で宛先限定プロキシ可） | 不可 | **Ask**（既定）: 未許可コマンド・外部ツールを確認。<br>**Auto**: 隔離内の親シェルを確認・モデル呼び出しゼロで起動（明示 `network_allow_domains` はグローバル事前許可対象を除き人へ確認）。 | `readonly` のまま |
+| `workspace-write` *（既定）* | 作業ツリー＋一時領域に書込（macOS はローカル Git 可）・直接通信遮断（`network_allow_domains` で宛先限定プロキシ可） | 作業ツリー内を許可（保護パスは読取専用） | **Ask**（既定）: 未許可コマンド・外部ツールを確認。<br>**Auto**: 隔離内の親シェルを確認・モデル呼び出しゼロで起動。昇格・外部書込・非ワイルドカード通信許可は審査モデルへ。 | `workspace-write`（または `readonly`） |
 | `full-access` | **なし**（ログインユーザーのファイル・通信権限） | 作業ツリー外も含め通常ファイルを編集可（Codelia 認証・明示 `protected_paths` のみ保護） | シェル・組み込みツール・MCP とも **明示 `deny` とハード上限以外は確認なし**。**Auto approve 設定は無効。** | 共有作業ツリーの子は `full-access` 継承（確認なし）。隔離 worktree・`readonly` の子は隔離範囲を保ったまま確認なし。 |
 
 ### 審査モデル（Review model）が実際に呼ばれる場面
@@ -21,6 +21,7 @@ Codelia では、**実行後にどこまで触れるか**をサンドボック�
 | 隔離モード + **Auto** での通常コマンド（`bun test`、`cargo build` 等） | **呼ばない** | 確認画面も LLM 呼び出しもゼロでそのまま起動する |
 | **`full-access`** でのすべてのコマンド・ツール | **呼ばない** | 明示 `permissions.deny` とハード上限に当たらない限り即実行する |
 | `additional_write_roots`（作業外や `~/.*` の既存ディレクトリへの追加書込） | **呼ぶ**（Auto + 審査モデル有効時） | グローバル審査モデルが審査し、拒否・保留・Off 時は人へ確認 |
+| `network_allow_domains`（隔離シェルでの宛先限定 HTTP/HTTPS 通信） | **呼ぶ**（`workspace-write` + Auto + 審査モデル有効・解析済み非破壊・非ワイルドカード・グローバル事前許可外） | 起動ごとのループバック HTTP/HTTPS `CONNECT` プロキシ経由で通信（ファイル・認証隔離は維持）。`readonly`・破壊的・ワイルドカード・拒否時は人へ確認 |
 | `workspace-write` からの単発 `escalation: "unsandboxed"` | **呼ぶ**（Auto + 審査モデル有効・非破壊・`protected_paths` なし時） | グローバル審査モデルが審査（作業内の読み取り検査可）。拒否・保留・エラー時は人へ確認 |
 | 確認画面の **Always allow…** | **呼ぶ**（審査モデルが Off でないとき） | 再利用ルールの候補を提案し、人の確認後に保存 |
 
@@ -38,15 +39,23 @@ codelia --sandbox-mode workspace-write
 codelia --sandbox-mode full-access
 ```
 
+### サンドボックス内で宛先を絞って HTTP/HTTPS 通信する
+
+`curl` やパッケージレジストリ・API 呼び出しなど、ファイルシステム・認証情報・`protected_paths` の隔離を保ったまま特定の公開ドメインへ HTTP/HTTPS 通信したいだけのコマンドでは、`escalation: "unsandboxed"` の代わりに親シェルから `network_allow_domains` を指定できる。
+
+- **起動ごとのループバックプロキシ**: オフラインのコマンドにはプロキシを起動せず、グローバル設定を暗黙付与もしない。対応バックエンド（macOS Seatbelt / MXC、および `slirp4netns` とファイアウォール基盤が使える Linux MXC Bubblewrap。Linux gVisor と Windows は安全側で拒否）で `network_allow_domains` が明示要求・承認された場合だけ、その実行限りのループバック HTTP/HTTPS `CONNECT` プロキシを起動し、直接通信は遮断したままにする。
+- **防御ルール**: 完全一致またはサブドメインワイルドカード（`*.example.com`）と `shell.network.deny_domains` を照合し、プライベート／ループバック／リンクローカル／メタデータ IP への接続拒否、DNS 解決結果の IP ピニング、HTTPS `CONNECT` 時の TLS ClientHello SNI 検証、ホップバイホップヘッダ除去を行い、プロキシ内部で `3xx` リダイレクトを自動追従しない（リダイレクト先も許可リストに含まれる必要がある）。IP リテラル・ローカル／内部ホスト名・共有ホスティングの広域ワイルドカード（`*.github.io`、`*.amazonaws.com` 等）・子エージェントからの要求・`escalation: "unsandboxed"` との併用は確認前に拒否する。
+- **承認とグローバル設定**: 検証済みのユーザー所有グローバル [`shell.network`](./reference/config.md#shell)（`allow_domains` / `deny_domains`。リポジトリの `.codelia/config.json` では無視される）は、解析済み・非破壊・非ワイルドカードの明示要求を事前許可できる。それ以外は、許可済み `workspace-write` の解析済み非破壊・非ワイルドカード要求を Auto Review（有効時）へ送り、`readonly`・破壊的コマンド・ワイルドカード・明示確認モードでは人の確認を求める。
+
 ### 1 コマンドだけサンドボックスの外で実行する
 
-`readonly` と `workspace-write` の隔離シェルは直接通信できず、認証エージェントなどホストのサービスにも接続できず、作業ツリーの外（対応環境で検証済みの linked worktree Git メタデータを除く）には書き込めない。そのため `gh` のように通信やログイン状態が必要なコマンドは隔離内では失敗する。そのような失敗のあと、エージェントは同じ手順を `escalation: "unsandboxed"` 付きで依頼できる。承認されると、そのコマンドと子孫だけがログインユーザーとして、ユーザーのファイル・認証情報・環境変数・通信を使って動く。次のコマンドには元のサンドボックスが適用される。
+`readonly` と `workspace-write` の隔離シェルは直接通信できず、認証エージェントなどホストのサービスにも接続できず、作業ツリーの外（対応環境で検証済みの linked worktree Git メタデータを除く）には書き込めない。そのため `gh` のようにログイン状態・認証ソケットや非 HTTP 通信、作業外への書き込みが必要なコマンドは隔離内（および宛先限定 HTTP/HTTPS プロキシ）では完結できない。そのような失敗のあと、エージェントは同じ手順を `escalation: "unsandboxed"` 付きで依頼できる。承認されると、そのコマンドと子孫だけがログインユーザーとして、ユーザーのファイル・認証情報・環境変数・通信を使って動く。次のコマンドには元のサンドボックスが適用される。
 
 昇格は毎回その場で判断し、保存しない。保存済みのコマンド許可、手書きの許可、ワークスペースの Auto approve による隔離自動起動のどれでも通らない。Auto approve がオフのとき、`readonly` モード、ユーザー設定の `protected_paths` があるとき、破壊的または解析不能なコマンドでは、毎回人が **Run shell without sandbox?** ダイアログの **Run once without sandbox** で判断する。`workspace-write` で Auto approve の審査モデルが有効（かつユーザー `protected_paths` なし）のとき、解析済みで非破壊的な昇格要求は Auto Review へ送られる。審査モデルは必要に応じてプロセス内の読み取り専用ツール（非公開パスと認証情報を保護し、起動直前に TOCTOU 再検証を行う `read_file` / `list_dir` / `grep`）でワークスペース内のスクリプト等を確認でき、拒否・判定保留・失敗時は人の確認ダイアログへフォールバックする。拒否ルールは先に適用する。子エージェント、対話的な stdin、`additional_write_roots` との併用、独自のシェル基盤・承認アダプターや運用者の非公開パスを持つ SDK ホストからは昇格できない。昇格が使える環境では、隔離内で失敗したコマンドの結果に実行したサンドボックスが示され、エージェントが昇格の要否を判断できる。
 
 作業ツリーはライブ編集される。テストが途中で失敗しても、それまでに書いた変更は残り得る。`workspace-write` で既存の通常ファイルのハードリンクを直接編集すると、ツリー外の別名からも変更が見える。読み取り専用モードでソースの変更を要求した場合は、ユーザーがコマンドを承認しても、そのモードの書き込み制限が適用される。
 
-組み込みの編集ツールからは、作業ツリーの Git 管理データと `.codelia/` を読み取り専用にする。隔離シェルでは `.codelia/` は読み取り専用のまま、ローカル TUI ホストで未作成パスの拒否を強制できるバックエンド（現在は macOS Seatbelt / MXC）の `workspace-write` 開発用コマンドに限り、ワークスペース直下に `.git` を持つリポジトリに対する通常のローカル Git 操作（`git add`、`commit`、`switch`、`stash` など）ができる。Git ディレクトリ（逆参照を検証済みの linked worktree ではそのメタデータと作業ツリー外の共通ディレクトリ）が書き込み可能になり、親リポジトリやサブディレクトリ内の `.git` ポインタは読み取り専用のまま残る。さらに、後でサンドボックス外の Git に別の場所を参照させたりコードを実行させたりできる項目は、まだ存在しないもの・多段シンボリックリンクの中間リンクと実体・既存設定の `include.path` / `includeIf.*.path` / `core.hooksPath` の参照先も含めて読み取り専用のまま残す。対象は `config`、`config.worktree`、`hooks/`、`commondir`、`gitdir`、`objects/info/alternates`、`remotes/`、`branches/`、`modules/`、`rebase-merge/`、`rebase-apply/`、`sequencer/`、既存の linked worktree の参照ファイル・リベース状態、linked worktree 自身の `.git` ファイル。設定の構文を安全に解釈できない場合やシンボリックリンク循環がある場合は安全側へ倒し `.git` 全体を読み取り専用に保つ。これら保護項目への書き込みが必要な操作（設定変更、`git rebase`、`git push -u`、上流ブランチの設定、サブモジュール）、通信を伴う Git 操作、エージェントのソケットを使うコミット署名には昇格が要る。ブランチや履歴は対象バックエンドではサンドボックスで守られず、隔離内のコマンドでも ref を移動・削除できる。明示 opt-in のない SDK ホストや未作成パスの拒否を持たないバックエンド（現在の Linux MXC Bubblewrap / Linux gVisor）では `.git` 全体を読み取り専用のまま維持するため、ローカルのコミットにも昇格を使う。隔離シェルは TTY が必要なテスト向けに疑似端末を確保できる。macOS では隔離内で作った端末だけを読み書きでき、既存の端末には制御呼び出しだけを許す。隔離シェルの HOME はログインユーザーのもの（既存の許可の外は読み取り専用）で、`TMPDIR` と `XDG_CACHE_HOME` は専用の一時領域。Codelia 本体は管理操作に必要な状態を保存できる。
+組み込みの編集ツールからは、作業ツリーの Git 管理データと `.codelia/` を読み取り専用にする。隔離シェルでは `.codelia/` は読み取り専用のまま、ローカル TUI ホストで未作成パスの拒否を強制できるバックエンド（現在は macOS Seatbelt / MXC）の `workspace-write` 開発用コマンドに限り、ワークスペース直下に `.git` を持つリポジトリに対する通常のローカル Git 操作（`git add`、`commit`、`switch`、`stash` など）ができる。Git ディレクトリ（逆参照を検証済みの linked worktree ではそのメタデータと作業ツリー外の共通ディレクトリ）が書き込み可能になり、親リポジトリやサブディレクトリ内の `.git` ポインタは読み取り専用のまま残る。さらに、後でサンドボックス外の Git に別の場所を参照させたりコードを実行させたりできる項目は、まだ存在しないもの・多段シンボリックリンクの中間リンクと実体・既存設定の `include.path` / `includeIf.*.path` / `core.hooksPath` の参照先も含めて読み取り専用のまま残す。対象は `config`、`config.worktree`、`hooks/`、`commondir`、`gitdir`、`objects/info/alternates`、`remotes/`、`branches/`、`modules/`、`rebase-merge/`、`rebase-apply/`、`sequencer/`、既存の linked worktree の参照ファイル・リベース状態、linked worktree 自身の `.git` ファイル。設定の構文を安全に解釈できない場合やシンボリックリンク循環がある場合は安全側へ倒し `.git` 全体を読み取り専用に保つ。これら保護項目への書き込みが必要な操作（設定変更、`git rebase`、`git push -u`、上流ブランチの設定、サブモジュール）、通信を伴う Git 操作、エージェントのソケットを使うコミット署名には昇格が要る。ブランチや履歴は対象バックエンドではサンドボックスで守られず、隔離内のコマンドでも ref を移動・削除できる。明示 opt-in のない SDK ホストや未作成パスの拒否を持たないバックエンド（現在の Linux MXC Bubblewrap / Linux gVisor）では `.git` 全体を読み取り専用のまま維持するため、ローカルのコミットにも昇格を使う。隔離シェルは TTY が必要なテストやツール向けに疑似端末を確保できる（隔離内での直接確保に加え、エージェントから `pty: true` を指定すると macOS Seatbelt / MXC および POSIX `full-access` でサンドボックス内部の `codelia-helper pty` 経由で割り当て、ファイル・通信制限を保ったまま `stderr` を `stdout` に統合する。Linux 隔離バックエンドと Windows は安全側で拒否）。macOS では隔離内で作った端末だけを読み書きでき、既存の端末には制御呼び出しだけを許す。隔離シェルの HOME はログインユーザーのもの（既存の許可の外は読み取り専用）で、`TMPDIR` と `XDG_CACHE_HOME` は専用の一時領域。Codelia 本体は管理操作に必要な状態を保存できる。
 
 ### 読ませたくないファイルを指定する
 
@@ -102,7 +111,7 @@ Auto approve の既定はグローバルで **Ask** であり、ワークスペ�
 
 検証済み linked worktree は親ワークスペースの設定を継承し、ローカルで上書き可能。`/auto-approve status` で自動起動・適用元・審査モデルの状態を確認でき、`/auto-approve auto`（ホームディレクトリ以外）や `/auto-approve ask`（または `/auto-approve off`）でも直接切り替えられる。サンドボックスモード自体は TUI の `/sandbox [status|readonly|workspace-write|full-access]` で確認・切替でき、Auto approve は隔離サンドボックス（`readonly` / `workspace-write`）にのみ適用される（`full-access` では明示的な `deny` ルール以外を確認なしで実行するため、Auto approve 設定は隔離モードへ戻すまで効果がない）。
 
-`readonly` と `workspace-write` の隔離内で、明示 deny とホスト上限を評価して起動する（シェルの `permissions.deny` は直接コマンド・`env`/`timeout`/`nice`/`nohup`/`command`/`builtin`/`sudo` 等の透過ラッパー・解析済み `-c` スクリプトを照合するベストエフォート判定）。通信制限は起動後も適用する。ワークスペース外やホーム直下のドットディレクトリに対する `additional_write_roots` 要求（Codelia の設定・認証ディレクトリ、実行中のインストールや MXC ランチャーと重なる範囲を除く）は、Auto approve の審査モデルが有効なら審査を経由し、無効または判定保留時は人への確認へフォールバックする。
+`readonly` と `workspace-write` の隔離内で、明示 deny とホスト上限を評価して起動する（シェルの `permissions.deny` は直接コマンド・`env`/`timeout`/`nice`/`nohup`/`command`/`builtin`/`sudo` 等の透過ラッパー・解析済み `-c` スクリプトを照合するベストエフォート判定）。通信制限は起動後も適用し、`network_allow_domains` が明示要求された場合のみ検証済みグローバル `shell.network.allow_domains`（条件を満たす非ワイルドカード要求の事前許可）、`workspace-write` の Auto Review（非破壊・非ワイルドカード）、または人の確認を経て一時プロキシを接続する。ワークスペース外やホーム直下のドットディレクトリに対する `additional_write_roots` 要求（Codelia の設定・認証ディレクトリ、実行中のインストールや MXC ランチャーと重なる範囲を除く）は、Auto approve の審査モデルが有効なら審査を経由し、無効または判定保留時は人への確認へフォールバックする。
 
 ローカル TUI の `workspace-write` では、組み込み `apply_patch` の全対象が独立した通常の追加・更新で、既存の書き込み許可に収まれば、パッチを確認なしで適用できる。削除や移動を含む場合はパッチ全体を確認する。`dry_run` は読み取り権限でプレビューする。
 

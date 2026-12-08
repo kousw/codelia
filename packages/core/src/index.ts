@@ -61,6 +61,7 @@ export * from "./models";
 export { getDefaultSystemPrompt, getDefaultSystemPromptPath } from "./prompts";
 export type {
 	ToolOutputCacheConfig,
+	ToolOutputCacheFileRecord,
 	ToolOutputCacheReadOptions,
 	ToolOutputCacheRecord,
 	ToolOutputCacheSearchOptions,

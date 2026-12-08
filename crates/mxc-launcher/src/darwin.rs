@@ -46,5 +46,10 @@ pub fn probe_request(_extra_arg: Option<String>) -> LaunchRequest {
         ),
         filesystem: None,
         bwrap_path: None,
+        network_proxy_port: None,
     }
+}
+
+pub fn probe_proxy_support(_extra_arg: Option<String>) -> io::Result<()> {
+    Ok(())
 }

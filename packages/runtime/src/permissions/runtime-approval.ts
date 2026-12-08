@@ -32,6 +32,7 @@ import {
 	protectsAdditionalWritePaths,
 	standaloneInstallPaths,
 } from "./local-shell-installation";
+import { NETWORK_CEILING_ANY } from "./network-egress";
 import { shellPolicySnapshot, shellPolicyVersion } from "./policy-index";
 import { reviewDiagnosticText } from "./review-failure";
 import { isUnsandboxedShellResource } from "./route";
@@ -474,7 +475,9 @@ export const authorizeRuntimeShell = (
 			child &&
 			boundCwd &&
 			(input.escalation ||
+				input.pty ||
 				input.additionalWriteRoots?.length ||
+				input.networkAllowDomains?.length ||
 				!isWithin(child.root, boundCwd.resolved))
 		)
 			throw new Error("Delegated shell permission denied");
@@ -604,6 +607,7 @@ export const authorizeRuntimeShell = (
 				? {
 						...defaultShellAuthority,
 						extraWriteCeiling: [path.parse(workspace).root],
+						networkEgressCeiling: [NETWORK_CEILING_ANY],
 					}
 				: defaultShellAuthority);
 		const authority = {
@@ -640,6 +644,7 @@ export const authorizeRuntimeShell = (
 			sandboxMode,
 			shellPath: adapters.shellPath,
 			shellEnvPolicy: shellConfig?.env,
+			shellNetworkPolicy: shellConfig?.network,
 			shellEpoch: shellResolver?.getEpoch(),
 			allowSharedGitObjects:
 				!child?.isolated &&
@@ -749,8 +754,10 @@ export const authorizeRuntimeShell = (
 			input.signal?.aborted ||
 			input.detachedWait === true ||
 			(input.stdin ?? "closed") !== "closed" ||
+			input.pty === true ||
 			input.escalation !== undefined ||
 			(input.additionalWriteRoots?.length ?? 0) > 0 ||
+			(input.networkAllowDomains?.length ?? 0) > 0 ||
 			input.mcpServiceEnvironment !== undefined
 		) {
 			return "exclusive";

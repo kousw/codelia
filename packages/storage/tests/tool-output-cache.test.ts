@@ -171,4 +171,29 @@ describe("@codelia/storage ToolOutputCacheStoreImpl", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	test("saveFile persists a spilled output file directly into the cache store", async () => {
+		const root = await mkdtemp(path.join(os.tmpdir(), "codelia-cache-"));
+		try {
+			const paths = resolveStoragePaths({ rootOverride: root });
+			const store = new ToolOutputCacheStoreImpl({ paths });
+			const spillFile = path.join(root, "spill.txt");
+			await Bun.write(spillFile, "alpha\nbeta\ngamma\n");
+			const ref = await store.saveFile({
+				tool_call_id: "call_spill_1",
+				tool_name: "shell",
+				file_path: spillFile,
+				byte_size: 17,
+				line_count: 4,
+			});
+			expect(ref).toEqual({
+				id: "call_spill_1",
+				byte_size: 17,
+				line_count: 4,
+			});
+			expect(await store.read(ref.id)).toContain("    2  beta");
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });

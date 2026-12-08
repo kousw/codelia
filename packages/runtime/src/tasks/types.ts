@@ -66,6 +66,14 @@ export type TaskExecutionResult = {
 	cleanup_reason?: string;
 };
 
+export type TaskLiveOutputSnapshot = Readonly<{
+	text: string;
+	totalBytes: number;
+	totalLines: number;
+	omittedBytes: number;
+	omittedLines: number;
+}>;
+
 export type TaskExecutionHandle = {
 	metadata?:
 		| TaskExecutionMetadata
@@ -73,6 +81,9 @@ export type TaskExecutionHandle = {
 		| null;
 	wait: Promise<TaskExecutionResult>;
 	readOutput?: (stream: TaskExecutionOutputStream) => string | Promise<string>;
+	readOutputSnapshot?: (
+		stream: TaskExecutionOutputStream,
+	) => TaskLiveOutputSnapshot | Promise<TaskLiveOutputSnapshot>;
 	writeInput?: (
 		input: TaskExecutionInput,
 	) => TaskExecutionInputResult | Promise<TaskExecutionInputResult>;

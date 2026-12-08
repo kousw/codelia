@@ -289,6 +289,22 @@ export const probeMxcLauncher = (
 		},
 	).status === 0;
 
+export const probeMxcProxySupport = (
+	launcher: TrustedLauncher,
+	options?: { bwrapPath?: string },
+): boolean =>
+	spawnSync(
+		launcher.file,
+		["--probe-proxy-v4", ...(options?.bwrapPath ? [options.bwrapPath] : [])],
+		{
+			cwd: helperCwd(),
+			env: {},
+			stdio: "ignore",
+			timeout: process.platform === "linux" ? 6000 : 2500,
+			killSignal: "SIGKILL",
+		},
+	).status === 0;
+
 export type MxcFilesystemSpec = {
 	readwrite_paths: string[];
 	readonly_paths: string[];
@@ -305,7 +321,11 @@ type LaunchRequest = {
 	env?: Record<string, string>;
 } & (
 	| { profile: string }
-	| { filesystem: MxcFilesystemSpec; bwrap_path?: string }
+	| {
+			filesystem: MxcFilesystemSpec;
+			bwrap_path?: string;
+			network_proxy_port?: number;
+	  }
 );
 
 type Completion = "clean" | "unconfirmed";

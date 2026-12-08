@@ -26,10 +26,27 @@ export type ToolOutputCacheSearchOptions = {
 	max_matches?: number;
 };
 
+export type ToolOutputCacheFileRecord = {
+	tool_call_id: string;
+	tool_name: string;
+	file_path: string;
+	byte_size: number;
+	line_count: number;
+	is_error?: boolean;
+};
+
 export type ToolOutputCacheStore = {
 	save: (
 		record: ToolOutputCacheRecord,
 	) => Promise<ToolOutputRef> | ToolOutputRef;
+	saveFile?: (
+		record: ToolOutputCacheFileRecord,
+	) => Promise<ToolOutputRef> | ToolOutputRef;
+	/**
+	 * Optional directory on the same filesystem as the cache store where callers
+	 * can stage private spill files for atomic same-FS `saveFile` rename.
+	 */
+	getSpillParentDir?: () => string;
 	read?: (
 		refId: string,
 		options?: ToolOutputCacheReadOptions,

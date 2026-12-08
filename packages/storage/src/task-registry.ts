@@ -51,6 +51,7 @@ export type TaskResult = {
 	signal?: string | null;
 	duration_ms?: number;
 	truncated?: TaskTruncatedOutput;
+	blocked_network_hosts?: string[];
 	artifacts?: TaskArtifact[];
 };
 
@@ -258,6 +259,9 @@ const isTaskResult = (value: unknown): value is TaskResult => {
 		(result.duration_ms === undefined || isNumber(result.duration_ms)) &&
 		(result.truncated === undefined ||
 			isTaskTruncatedOutput(result.truncated)) &&
+		(result.blocked_network_hosts === undefined ||
+			(Array.isArray(result.blocked_network_hosts) &&
+				result.blocked_network_hosts.every(isString))) &&
 		(result.artifacts === undefined ||
 			(Array.isArray(result.artifacts) &&
 				result.artifacts.every(isTaskArtifact)))

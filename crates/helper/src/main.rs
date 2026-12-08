@@ -1,6 +1,7 @@
 mod file_mutation;
 mod image_model_view;
 mod mcp_env;
+mod pty;
 
 use std::env;
 use std::ffi::OsStr;
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
             }
         },
         Some("mcp-env") => mcp_env::run(args),
+        Some("pty") => pty::run(args),
         Some("image-model-view") => match image_model_view::convert(io::stdin().lock()) {
             Ok(None) => 2,
             Ok(Some(jpeg)) => {
@@ -46,7 +48,9 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!("Usage: codelia-helper <file-mutation|mcp-env|image-model-view|--version>");
+            eprintln!(
+                "Usage: codelia-helper <file-mutation|mcp-env|pty|image-model-view|--version>"
+            );
             1
         }
     };

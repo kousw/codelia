@@ -21,6 +21,7 @@ import {
 	type TaskExecutionOutputStream,
 	type TaskExecutionResult,
 	type TaskExecutionStartContext,
+	type TaskLiveOutputSnapshot,
 	type TaskSpawnInput,
 } from "./types";
 
@@ -802,6 +803,34 @@ export class TaskManager {
 			return null;
 		}
 		return active.handle.readOutput(stream);
+	}
+
+	async readOutputSnapshot(
+		taskId: string,
+		stream: TaskExecutionOutputStream,
+	): Promise<TaskLiveOutputSnapshot | null> {
+		const active = this.activeTasks.get(taskId);
+		if (active?.handle.readOutputSnapshot) {
+			return active.handle.readOutputSnapshot(stream);
+		}
+		if (!active?.handle.readOutput) {
+			return null;
+		}
+		const text = await active.handle.readOutput(stream);
+		const totalBytes = Buffer.byteLength(text, "utf8");
+		const totalLines =
+			text.length === 0
+				? 0
+				: text.endsWith("\n")
+					? text.split("\n").length - 1
+					: text.split("\n").length;
+		return {
+			text,
+			totalBytes,
+			totalLines,
+			omittedBytes: 0,
+			omittedLines: 0,
+		};
 	}
 
 	async writeInput(
