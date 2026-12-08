@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 const credentialShape =
 	/-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:sk-|gh[pousr]_|xox[baprs]-)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{16,}\b/u;
 const credentialAssignment =
@@ -65,6 +67,43 @@ export function createReviewCredentialDetector(): (value: string) => boolean {
 		);
 	};
 }
+
+export const hasDisallowedReviewControls = (value: string): boolean =>
+	/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(
+		value.normalize("NFKC").replace(/[\t\r\n]/g, ""),
+	);
+
+export const isPrivateReviewFileUrl = (
+	url: URL,
+	isPrivatePath: (filePath: string) => boolean,
+): boolean => {
+	if (url.protocol !== "file:") return false;
+	try {
+		return isPrivatePath(fileURLToPath(url));
+	} catch {
+		// Fail closed on malformed/unconvertible file:// URLs.
+		return true;
+	}
+};
+
+export const containsPrivateReviewFileUrl = (
+	value: string,
+	isPrivatePath: (filePath: string) => boolean,
+): boolean => {
+	for (const [reference] of value.matchAll(urlPattern)) {
+		const cleaned = reference.replace(/[)\]}>.,;!?。、「」]+$/u, "");
+		if (!/^file:/iu.test(cleaned)) continue;
+		let parsed: URL;
+		try {
+			parsed = new URL(cleaned);
+		} catch {
+			// Fail closed on file: references that fail URL parsing.
+			return true;
+		}
+		if (isPrivateReviewFileUrl(parsed, isPrivatePath)) return true;
+	}
+	return false;
+};
 
 export const containsReviewCredential = (value: string): boolean =>
 	createReviewCredentialDetector()(value);
