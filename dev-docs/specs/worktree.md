@@ -2,7 +2,7 @@
 
 **Status**
 
-- **Phase 1 — Implemented.** The runtime worktree service, policy inheritance, setup, user RPCs, CLI and TUI entry points, and repository-scoped session discovery are available. The [legacy lane design](../archive/lane-multiplexer.md) is historical.
+- **Phase 1 — Implemented.** The runtime worktree service, policy inheritance, setup, user RPCs, CLI and TUI entry points, and repository-scoped session discovery are available. The legacy `lane` design has been retired.
 - **Phase 2 subagent worktrees — Implemented.** Subagents can request `workspace_mode: "worktree"` for a separate Git checkout.
 - **Phase 2 Desktop GPUI — Planned.** Desktop will consume the same operator RPCs.
 
@@ -10,7 +10,7 @@
 
 ## 1. Motivation & Goals
 
-The [retired lane design](../archive/lane-multiplexer.md) coupled the Git worktree lifecycle to `tmux` and maintained a separate registry for its model-callable tools. The migration addressed several limitations:
+The retired `lane` design coupled the Git worktree lifecycle to `tmux` and maintained a separate registry for its model-callable tools. The migration addressed several limitations:
 
 - **Superseded autonomous execution**: `packages/runtime/src/subagents/` now provides structured child execution, mailbox messaging, parent-mediated approvals, and typed terminal reasons, making shell-injected `tmux` lanes redundant and weaker.
 - **Cross-client & cross-OS mismatch**: `tmux` coupling leaves `zellij` unimplemented, cannot serve native Windows shells cleanly, and does not fit [`crates/desktop` / GPUI](./desktop/gpui-shell.md) (proposed).
@@ -159,7 +159,7 @@ Switching requires a verified local launch with resolvable executable and entry 
 Pre-existing `~/.codelia/lanes/` and `~/.codelia/worktrees/` directories remain on disk.
 
 - The runtime lane registry and tools, their protocol fixtures, and the TUI's multiplexer command are retired. `--initial-message` remains a public launch option.
-- The [environment registry](../environment-variables.md) records the retired launch override. The [multiplexer spec](../archive/lane-multiplexer.md) and [interactive command spec](../archive/tui-lane-command-interactive.md) are historical records.
+- The [environment registry](../environment-variables.md) records the retired launch override.
 
 ### 6.3 Phase 2 — Subagent `workspace_mode: "worktree"` & Desktop GPUI integration
 

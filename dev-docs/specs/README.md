@@ -85,7 +85,6 @@ Provider-specific transport, serialization, and error contracts live together in
 | [Command approval and local execution](./command-approval-and-auto-review.md) · [Illustrated guide](./command-approval-implementation.html) · [Illustrated guide (Japanese)](./command-approval-implementation.ja.html) · [Engineering notes and test evidence (Japanese)](./command-approval-reference.ja.md) | Implemented | Current local admission, OS protections, saved rules, migration and platform coverage |
 | [`user-shell-and-confined-sandbox.md`](./user-shell-and-confined-sandbox.md) | Partial | Language-agnostic user-shell snapshot, confined env delivery (`mxc-launcher` v4), `shell.snapshot.*` RPCs, and manifest deny-taint / Auto Review contracts (POSIX implemented; Windows follow-ups tracked) |
 | [`permission-model.md`](./permission-model.md) | Partial | Permission model for sandbox-first Auto approve: the sandbox mode as the delegated scope, OS-enforced boundaries for everything outside it, one-time permission requests reviewed at that boundary, deny handling, evaluation gates, and residual risks |
-| [`sandbox-isolation.md`](./sandbox-isolation.md) | Proposed | Worker isolation design and platform constraints |
 | [`windows-mxc-qualification.md`](./windows-mxc-qualification.md) | Partial | Pinned Windows ProcessContainer qualification harness, observed ACL/IPC scope, and outstanding native acceptance |
 
 ## Runtime, sessions, and observability
@@ -95,12 +94,10 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`auth.md`](./auth.md) | Mixed | Implemented auth flows and planned work |
 | [`session-store.md`](./session-store.md) | Implemented | Original messages, active context, event compression, opt-in dumps and independent usage |
 | [`conversation-archive.md`](./conversation-archive.md) | Implemented | Original-message journal, active checkpoints and autonomous retrieval |
-| [`run-visibility.md`](./run-visibility.md) | Unstated | Run/tool progress projection |
 | [`llm-call-diagnostics.md`](./llm-call-diagnostics.md) | Implemented | Always-on `run.metrics`/`run.summary`, `telemetry.get`, `Alt+H`/`Alt+P`/`/stats` telemetry UI, and `--diagnostics` transcript expansion |
 | [`langfuse-observability.md`](./langfuse-observability.md) | Proposed | Optional Langfuse tracing |
 | [`startup-execution-environment-meta.md`](./startup-execution-environment-meta.md) | Implemented | Startup environment metadata |
 | [`shell-background-execution.md`](./shell-background-execution.md) | Implemented | Background shell task behavior |
-| [`agentic-web.md`](./agentic-web.md) | Proposed | Durable-lite multi-instance web execution |
 | [`managed-agent-architecture.md`](./managed-agent-architecture.md) | Proposed | Durable-lite Loop Worker / Sandbox Worker split runtime for hosted managed agents |
 | [`terminal-bench.md`](./terminal-bench.md) | Partial | Core benchmark support plus deferred hardening |
 
@@ -114,14 +111,11 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`tui-image-preview.md`](./tui-image-preview.md) | Implemented | Local file/composer-image preview, bounded worker, query-free halfblocks, opt-in alternate Kitty, and manual native visual gates |
 | [`tui-terminal-mode.md`](./tui-terminal-mode.md) | Mixed | Implemented startup mode selection plus deferred live switching and split-footer work |
 | [`tui-owned-text-selection.md`](./tui-owned-text-selection.md) | Partial | Implemented visible-log drag selection/native+WSL copy, with OSC 52 and auto-scroll deferred |
-| [`tui-render-state-machine.md`](./tui-render-state-machine.md) | Mixed | Rendering state and migration target |
-| [`tui-log-component-projection.md`](./tui-log-component-projection.md) | Unstated | Log component projection design |
+| [`tui-render-state-machine.md`](./tui-render-state-machine.md) | Mixed | Rendering state, inline scrollback validation boundary, and migration target |
 | [`tui-distribution.md`](./tui-distribution.md) | Mixed | Current and planned TUI packaging |
 | [`self-update.md`](./self-update.md) | Implemented | Background npm dist-tag checks, in-place global npm self-update, `codelia update [--check]`, and TUI startup notices |
 | [`tui-bang-shell-mode.md`](./tui-bang-shell-mode.md) | Partial | Implemented phase-1 bang shell mode |
-| [`tui-clipboard-image-paste.md`](./tui-clipboard-image-paste.md) | Unstated | Clipboard image input behavior |
 | [`input-attachments.md`](./input-attachments.md) | Partial | Clipboard file import, transfer, session-owned originals and bounded reads. Native platform acceptance and format-specific readers remain open |
-| [`tui-inline-scrollback-validation.md`](./tui-inline-scrollback-validation.md) | Implemented | Inline scrollback validation record |
 | [`tui-input-queueing.md`](./tui-input-queueing.md) | Implemented | Local in-memory prompt FIFO and queue commands |
 | [`tui-run-steer.md`](./tui-run-steer.md) | Implemented | Mid-run steer injection at safe step boundaries with queue fallback |
 | [`tui-remote-runtime-ssh.md`](./tui-remote-runtime-ssh.md) | Partial | Remote runtime over SSH (Stage 0 + Stage 1 implemented; Stage 2+ resident attach/resync planned) |
@@ -145,17 +139,16 @@ contracts unless a document explicitly records implemented behavior.
 | [`desktop/mvp.md`](./desktop/mvp.md) | Proposed | First delivery subset |
 | [`desktop/gpui-shell.md`](./desktop/gpui-shell.md) | Partial | GPUI desktop shell implementation strategy and prototype record |
 
-## Planning, deferred work, and archive
+## Planning and deferred work
 
 | Document | Status | Purpose |
 | --- | --- | --- |
 | [`backlog.md`](./backlog.md) | Backlog | Canonical deferred work inventory |
-| [`../archive/README.md`](../archive/README.md) | Historical | Retired lane specs, superseded bootstrap architecture, and implementation plans |
 
 ## Placement rule
 
 - Put stable behavior and target contracts under the relevant subsystem here; keep specs compact and contract-focused rather than duplicating code-owned model tables or step-by-step implementation diaries.
-- Move superseded or completed bootstrap planning documents into `dev-docs/archive/`.
+- Remove superseded or completed bootstrap planning documents once their durable contracts are captured in active specs or code/tests (history remains in Git).
 - Put temporary execution checklists in ignored `plan/`, not in this directory.
 - Put operator procedures in `dev-docs/` runbooks, not in specs.
 - Put audit evidence in `dev-docs/audits/`.

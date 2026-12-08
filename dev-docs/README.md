@@ -18,4 +18,3 @@ Start here:
 - cross-agent implementation comparisons (sandbox, subagents): [`comparisons/README.md`](./comparisons/README.md)
 - npm publish runbook: [`npm-publish.md`](./npm-publish.md)
 - architecture review & optional refactor candidates (non-mandatory): [`audits/2026-11-28-architecture-refactor-candidates.md`](./audits/2026-11-28-architecture-refactor-candidates.md)
-- historical / superseded developer docs: [`archive/README.md`](./archive/README.md)

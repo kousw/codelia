@@ -8,11 +8,7 @@ agent loops run concurrently with durable suspend/resume—rather than only as a
 single-session local TUI coding agent.
 
 Nothing in this document describes implemented server behavior yet. It builds on
-and connects three existing specs:
-
-- [`runtime-environment-contract.md`](./runtime-environment-contract.md) — host-owned authority and adapter boundaries
-- [`agentic-web.md`](./agentic-web.md) — Postgres durable-lite (`runs`, `run_events`, leases, cooperative cancel)
-- [`sandbox-isolation.md`](./sandbox-isolation.md) — OS/container isolation and threat model for worker execution
+[`runtime-environment-contract.md`](./runtime-environment-contract.md) (host-owned authority and adapter boundaries) and [`permission-model.md`](./permission-model.md) (sandbox and permission boundaries).
 
 ---
 
@@ -93,8 +89,7 @@ flowchart TB
 
 Heavy external workflow engines (such as Temporal) introduce high operational
 complexity and determinism constraints that are disproportionate for coarse
-agent steps. This architecture extends the Postgres durable-lite model from
-[`agentic-web.md`](./agentic-web.md):
+agent steps. This architecture uses a Postgres durable-lite execution model:
 
 - **State machine in Postgres**: `runs`, step checkpoints, `tool_calls`, and
   append-only `run_events`.
@@ -215,8 +210,8 @@ practical constraints must be handled explicitly:
   `HistoryAdapter`, `CompactionService`, `ToolOutputCacheService`,
   `TokenUsageService`, `AgentServices`) are clean abstractions suitable as the
   core of a Loop Worker.
-- **Contracts & specs**: `RuntimeEnvironmentContract` and the durable-lite
-  Postgres schema in `agentic-web.md` already outline the host-owned boundary.
+- **Contracts & specs**: `RuntimeEnvironmentContract` already outlines the
+  host-owned boundary for durable-lite Postgres execution.
 
 ### 6.2 Gaps to close for Managed Agent execution
 

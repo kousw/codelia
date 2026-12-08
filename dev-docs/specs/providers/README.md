@@ -8,7 +8,7 @@ Implementation status (as of 2026-11-28):
 - Configured named HTTP Responses endpoints: [Named Responses endpoints](./responses-endpoints.md).
 - DeepSeek uses stateless Responses with API-key auth; only Flash and V4-Pro are registered. See [DeepSeek provider](./deepseek-provider.md).
 - Google Interactions chat/function calling and custom image adapters are fixture-tested and partially live verified; see [Google provider contract](./google-provider.md).
-- OpenRouter behavior details: [OpenRouter provider](./openrouter.md) (archived connector split notes in [`../../archive/openrouter-core-connector.md`](../../archive/openrouter-core-connector.md)).
+- OpenRouter behavior details: [OpenRouter provider](./openrouter.md).
 - Anthropic Sonnet/Haiku 5.5 contracts and signed replay: [Anthropic provider](./anthropic-provider.md).
 - Moonshot implementation details: [Moonshot provider](./moonshot-provider.md).
 - Z.ai implementation details: [Z.ai provider](./zai-provider.md).

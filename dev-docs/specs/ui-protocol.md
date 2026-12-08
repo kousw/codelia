@@ -524,7 +524,7 @@ type ReasoningDeltaEvent = { type: "reasoning.delta"; delta: string; stream_id: 
   delivers outside delta events (e.g. initial content in a Google `step.start`)
   is not streamed; a step with no deltas is valid.
 
-See `dev-docs/specs/run-visibility.md` for UI rendering guidelines based on these events.
+See `dev-docs/specs/tui-operation-reference.md` and `dev-docs/specs/llm-call-diagnostics.md` for TUI rendering and telemetry behavior based on these events.
 
 ### 5.3 `run.cancel` (recommended)
 

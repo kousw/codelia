@@ -110,5 +110,4 @@ Guardrails:
 
 - `dev-docs/specs/tui-render-state-machine.md`
 - `dev-docs/specs/tui-terminal-mode.md`
-- `dev-docs/specs/tui-inline-scrollback-validation.md`
 - `dev-docs/specs/backlog.md` (B-028)

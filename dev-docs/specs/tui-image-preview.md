@@ -140,7 +140,7 @@ manual.
 The `inline_native_scrollback_ansi_capture` fixture also runs with a preview open
 while appending bulk/chunked/streamed logs. The existing headless-xterm verifier
 compares the entire resulting buffer, styles, composer, and cursor after close,
-not just history markers. See [scrollback validation](tui-inline-scrollback-validation.md).
+not just history markers. See [native scrollback compatibility](tui-render-state-machine.md#6-viewport-and-scrollback-rules).
 
 **UNVERIFIED:** actual native pixels and visual cleanup in the user's terminal,
 font-zoom changes after startup, and native terminal implementations other than
