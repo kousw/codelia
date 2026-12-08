@@ -403,15 +403,21 @@ export class Agent {
 			yield startEvent;
 
 			const invokeContext = this.buildInvokeContext(options.session);
-			const { compacted, compactedMessages, usage } =
-				await this.compactionService.compact(
-					this.llm,
-					this.history.getViewMessages(),
-					{
-						...(signal ? { signal } : {}),
-						...(invokeContext ? { invokeContext } : {}),
-					},
-				);
+			const compactionService = this.compactionService;
+			const { compacted, compactedMessages, usage } = yield* withProviderStatus(
+				(emit, progressSignal) =>
+					compactionService.compactStream(
+						this.llm,
+						this.history.getViewMessages(),
+						{
+							...(progressSignal ? { signal: progressSignal } : {}),
+							invokeContext: { ...invokeContext, onProviderStatus: emit },
+							retryPolicy: this.llmRetryPolicy,
+							retryDependencies: this.llmRetryDependencies,
+						},
+					),
+				signal,
+			);
 			// Update cumulative billing totals without overwriting active conversation lastUsage
 			this.usageService.updateUsageSummary(usage, undefined, {
 				updateLastUsage: false,
@@ -1009,7 +1015,7 @@ export class Agent {
 		}
 
 		if (signal?.aborted) throw createAbortError();
-		const finalResponse = await this.generateFinalResponse(
+		const finalResponse = yield* this.generateFinalResponse(
 			session,
 			signal,
 			turnKey,
@@ -1025,14 +1031,14 @@ export class Agent {
 		return;
 	}
 
-	private async generateFinalResponse(
+	private async *generateFinalResponse(
 		session?: AgentSession,
 		signal?: AbortSignal,
 		turnKey?: string,
 		observer?: ModelCallObserver,
 		withRunContext: (input: ChatInvokeInput) => ChatInvokeInput = (input) =>
 			input,
-	): Promise<string> {
+	): AsyncGenerator<AgentEvent, string> {
 		const summaryMessage: UserMessage = {
 			role: "user",
 			content: `You are generating the final response for the user after the agent reached max iterations. Summarize what was completed, what is pending, and any blockers. Be concise, user-facing, and do not mention internal agent mechanics. If there is a clear next step, suggest it as a short list.`,
@@ -1046,31 +1052,13 @@ export class Agent {
 			});
 			const invokeContext = this.buildInvokeContext(session, turnKey);
 			const seq = this.recordLlmRequest(session, input, invokeContext);
-			validateImagePayload(
-				estimateImageContext(
-					input,
-					this.llm,
-					Boolean(this.services.resolveImage),
-					Boolean(this.attachmentImageResolver),
-				),
-				this.llm,
-			);
-			const messages = await materializeImageReferences(
-				input.messages,
-				this.services.resolveImage,
-				signal,
-				this.attachmentImageResolver,
-			);
-			if (seq !== null && observer) {
-				throwIfAborted(signal);
-				await observer.started(seq);
-			}
-			const summary = await this.llm.ainvoke(
-				{ ...input, messages, ...(signal ? { signal } : {}) },
+			const summary = yield* this.invokeModelWithRetry(
+				input,
 				invokeContext,
+				signal,
+				false,
+				seq !== null && observer ? { seq, observer } : undefined,
 			);
-			if (seq !== null && observer)
-				await observer.completed(seq, summary.usage, false);
 			// Update usage summary before emitting llm.response so runtime metrics
 			// read this call's context usage instead of lagging by one call.
 			this.usageService.updateUsageSummary(summary.usage);
@@ -1083,6 +1071,9 @@ export class Agent {
 		} catch (error) {
 			if (error instanceof ConversationPersistenceError || observer)
 				throw error;
+			if (isAbortError(error)) {
+				throw error;
+			}
 			if (signal?.aborted) {
 				throw createAbortError();
 			}

@@ -130,11 +130,13 @@ const toTextBlock = (text: string): TextBlockParam => ({
 
 const toContentBlocks = (
 	content: string | ContentPart[] | null,
+	options?: { allowDocument?: boolean },
 ): ToolResultContentBlockParam[] => {
 	if (content == null) return [];
 	if (typeof content === "string") {
 		return content ? [toTextBlock(content)] : [];
 	}
+	const allowDocument = options?.allowDocument ?? true;
 	return content.map((part) => {
 		switch (part.type) {
 			case "text":
@@ -170,8 +172,33 @@ const toContentBlocks = (
 				}
 				return toTextBlock(part.image_url.url);
 			}
-			case "document":
-				return toTextBlock("[document]");
+			case "document": {
+				if (!allowDocument) {
+					throw new Error(
+						"Anthropic document blocks are only supported in user and tool messages",
+					);
+				}
+				const rawData = part.source.data.trim();
+				const parsedDataUrl = parseDataUrl(rawData);
+				const mediaType = parsedDataUrl?.mediaType ?? part.source.media_type;
+				const base64Data = (parsedDataUrl?.data ?? rawData).trim();
+				if (mediaType !== "application/pdf") {
+					throw new Error(
+						`Unsupported Anthropic document media_type: ${mediaType}`,
+					);
+				}
+				if (!base64Data) {
+					throw new Error("Anthropic document source data must be non-empty");
+				}
+				return {
+					type: "document",
+					source: {
+						type: "base64",
+						media_type: "application/pdf",
+						data: base64Data,
+					},
+				} satisfies DocumentBlockParam;
+			}
 			case "other":
 				if (
 					part.provider === "anthropic" &&
@@ -436,7 +463,9 @@ export const toAnthropicMessages = (
 					) {
 						blocks.push(part.payload as unknown as AnthropicContentBlockParam);
 					} else {
-						blocks.push(...toContentBlocks(message.content));
+						blocks.push(
+							...toContentBlocks(message.content, { allowDocument: false }),
+						);
 					}
 				}
 				if (message.tool_calls?.length) {
