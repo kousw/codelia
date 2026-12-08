@@ -26,9 +26,21 @@ export type ToolOutputCacheSearchOptions = {
 	max_matches?: number;
 };
 
+export type ToolOutputCacheFileRecord = {
+	tool_call_id: string;
+	tool_name: string;
+	file_path: string;
+	byte_size: number;
+	line_count: number;
+	is_error?: boolean;
+};
+
 export type ToolOutputCacheStore = {
 	save: (
 		record: ToolOutputCacheRecord,
+	) => Promise<ToolOutputRef> | ToolOutputRef;
+	saveFile?: (
+		record: ToolOutputCacheFileRecord,
 	) => Promise<ToolOutputRef> | ToolOutputRef;
 	read?: (
 		refId: string,

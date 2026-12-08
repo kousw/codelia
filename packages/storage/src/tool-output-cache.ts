@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {
 	StoragePaths,
+	ToolOutputCacheFileRecord,
 	ToolOutputCacheReadOptions,
 	ToolOutputCacheRecord,
 	ToolOutputCacheSearchOptions,
@@ -163,6 +164,28 @@ export class ToolOutputCacheStoreImpl implements ToolOutputCacheStore {
 		const byteSize = Buffer.byteLength(record.content, "utf8");
 		const lineCount = record.content.split(/\r?\n/).length;
 		return { id: refId, byte_size: byteSize, line_count: lineCount };
+	}
+
+	async saveFile(record: ToolOutputCacheFileRecord): Promise<ToolOutputRef> {
+		const refId = normalizeRefId(record.tool_call_id);
+		const targetPath = this.resolvePath(refId);
+		await fs.mkdir(this.baseDir, { recursive: true });
+		try {
+			await fs.rename(record.file_path, targetPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
+				throw error;
+			}
+			await fs.copyFile(record.file_path, targetPath);
+			await fs.unlink(record.file_path).catch(() => {
+				// Best-effort cleanup of temp spill source after cross-device copy.
+			});
+		}
+		return {
+			id: refId,
+			byte_size: record.byte_size,
+			line_count: record.line_count,
+		};
 	}
 
 	async read(
