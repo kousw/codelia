@@ -1,0 +1,103 @@
+{
+	"targets": [
+		{
+			"id": "openai",
+			"provider": "openai",
+			"model": "gpt-6.1-terra",
+			"reasoning": "medium",
+			"replay_policy": "preserve",
+			"expect_reasoning": true,
+			"api_key_envs": ["OPENAI_API_KEY"],
+			"default_enabled": true,
+			"notes": "Balanced GPT-6 Responses tier with encrypted reasoning and prompt_cache_key"
+		},
+		{
+			"id": "anthropic",
+			"provider": "anthropic",
+			"model": "claude-haiku-5-5",
+			"reasoning": "medium",
+			"replay_policy": "preserve",
+			"expect_reasoning": true,
+			"api_key_envs": ["ANTHROPIC_API_KEY"],
+			"default_enabled": true,
+			"notes": "Latest 5.5 Haiku with adaptive thinking (medium to exercise thinking replay), prefix-bound replay, and automatic ephemeral cache"
+		},
+		{
+			"id": "anthropic-legacy",
+			"provider": "anthropic",
+			"model": "claude-haiku-4-5",
+			"reasoning": "medium",
+			"replay_policy": "strip",
+			"expect_reasoning": false,
+			"api_key_envs": ["ANTHROPIC_API_KEY"],
+			"default_enabled": false,
+			"notes": "Optional non-bound Anthropic path (usesBoundThinking=false; strips reasoning across turns)"
+		},
+		{
+			"id": "google",
+			"provider": "google",
+			"model": "gemini-4-hydrogen",
+			"reasoning": "medium",
+			"replay_policy": "preserve",
+			"expect_reasoning": true,
+			"api_key_envs": ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
+			"default_enabled": true,
+			"notes": "Gemini 4 fast everyday coding model via stateless Interactions API with signed thought replay"
+		},
+		{
+			"id": "deepseek",
+			"provider": "deepseek",
+			"model": "deepseek-flash",
+			"reasoning": "medium",
+			"replay_policy": "preserve",
+			"expect_reasoning": true,
+			"api_key_envs": ["DEEPSEEK_API_KEY"],
+			"default_enabled": true,
+			"notes": "DeepSeek-V4.1-Flash via stateless Responses API (medium maps to applied high)"
+		},
+		{
+			"id": "moonshot",
+			"provider": "moonshot",
+			"model": "kimi-k3.1-pro",
+			"reasoning": "medium",
+			"replay_policy": "preserve",
+			"expect_reasoning": true,
+			"api_key_envs": ["MOONSHOT_API_KEY"],
+			"default_enabled": true,
+			"notes": "Kimi K3.1 Pro via Chat Completions with reasoning_content replay"
+		},
+		{
+			"id": "zai",
+			"provider": "zai",
+			"model": "glm-5.3",
+			"reasoning": "medium",
+			"replay_policy": "strip",
+			"expect_reasoning": false,
+			"api_key_envs": ["ZAI_API_KEY"],
+			"default_enabled": true,
+			"notes": "GLM 5.3 via native Chat Completions (current serializer strips reasoning_content on replay)"
+		},
+		{
+			"id": "xai",
+			"provider": "xai",
+			"model": "grok-4.7",
+			"reasoning": "medium",
+			"replay_policy": "preserve",
+			"expect_reasoning": true,
+			"api_key_envs": ["XAI_API_KEY"],
+			"default_enabled": true,
+			"notes": "Grok 4.7 via Responses API with encrypted reasoning and prompt_cache_key"
+		},
+		{
+			"id": "openrouter",
+			"provider": "openrouter",
+			"model": "openai/gpt-6-luna",
+			"reasoning": "medium",
+			"replay_policy": "strip",
+			"expect_reasoning": false,
+			"api_key_envs": ["OPENROUTER_API_KEY"],
+			"default_enabled": true,
+			"notes": "OpenRouter Responses baseline (current serializer strips reasoning items; override model with --model openrouter=anthropic/claude-haiku-5-5)"
+		}
+	]
+}

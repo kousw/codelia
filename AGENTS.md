@@ -17,9 +17,10 @@ Always use `bun run <script>` for project scripts (`test`, `lint`, `fmt`, `check
   - `bun run test:js` — builds `codelia-helper`, then runs JS tests (`packages/*/tests` and `tools/protocol-codegen`). For direct `bun test` runs that exercise the helper, run `bun run helper:build` first.
   - `bun run test:standalone` — archive, installer, and compiled SQLite tests. `bun run smoke:standalone --require-mxc` — installed binary end-to-end checks.
   - `bun run test:terminal-bench` — Terminal-Bench JS tests
-  - `bun run test` — full local suite (`test:js`, `test:deps`, `test:docs`, `test:terminal-bench`, `crates/protocol`, `crates/runtime-client`, `crates/tui`, `crates/helper`)
+  - `bun run test:cache-audit` — Prompt cache audit analyzer & runner tests (`tools/prompt-cache-audit/scripts`)
+  - `bun run test` — full local suite (`test:js`, `test:deps`, `test:docs`, `test:terminal-bench`, `test:cache-audit`, `crates/protocol`, `crates/runtime-client`, `crates/tui`, `crates/helper`)
   - Root `bunfig.toml` preloads `scripts/test-preload.ts` (`CODELIA_AUTH_STORAGE=file`, real Keychain disabled, `CODELIA_TEST_PROTOCOL_ASSERT=1`). Live Keychain tests require `CODELIA_TEST_LIVE_KEYCHAIN=1`; live provider API tests require `INTEGRATION=1` (off in CI).
-- **CI (`.github/workflows/ci.yml`)**: Runs `lint`, `@codelia/core` build, `typecheck`, `check:deps`, `test:deps`, `check:docs`, `test:docs`, `check:versions`, `check:protocol`, `test:js`, `test:terminal-bench`, Rust crate tests, and Linux sandbox and standalone checks. The shared protocol and runtime client use minimum Rust `1.93.1`.
+- **CI (`.github/workflows/ci.yml`)**: Runs `lint`, `@codelia/core` build, `typecheck`, `check:deps`, `test:deps`, `check:docs`, `test:docs`, `check:versions`, `check:protocol`, `test:js`, `test:terminal-bench`, `test:cache-audit`, Rust crate tests, and Linux sandbox and standalone checks. The shared protocol and runtime client use minimum Rust `1.93.1`.
 - **`bun.lock` rule**: After modifying or regenerating `bun.lock`, invalidate prior lint results — run `bun install --frozen-lockfile`, then re-run `bun run lint` on the final tree before push or merge.
 - **Release & packaging**:
   - Every publishable npm package must declare `"license": "MIT"` and carry a package-local `LICENSE`.

@@ -54,6 +54,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | --- | --- | --- |
 | [`providers/README.md`](./providers/README.md) | Implemented | Common provider interface (`BaseChatModel`, eight built-in connectors + named Responses endpoints, shared usage/timing and `ProviderFailure` boundary) |
 | [`providers/retry-and-failures.md`](./providers/retry-and-failures.md) | Partial | Implemented common classification/retry/redaction policy plus remaining transport watchdogs |
+| [`providers/prompt-caching.md`](./providers/prompt-caching.md) | Mixed | Per-provider turn structure, thinking/tool-call replay, assumed cache contracts, and live calibration log |
 | [`providers/anthropic-provider.md`](./providers/anthropic-provider.md) | Implemented | Native Claude Messages; Sonnet/Haiku 5.5 effort, admission and durable signed thinking replay |
 | [`providers/openrouter.md`](./providers/openrouter.md) | Implemented | OpenRouter provider behavior with planned extensions |
 | [`providers/openai-websocket-mode-experimental.md`](./providers/openai-websocket-mode-experimental.md) | Experimental | Opt-in OpenAI Responses WebSocket transport |

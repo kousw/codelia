@@ -1,0 +1,10 @@
+services:
+  prompt-cache-audit:
+    build:
+      context: ../..
+      dockerfile: tools/prompt-cache-audit/docker/Dockerfile
+    working_dir: /workspace
+    volumes:
+      - ../../tmp/prompt-cache-audit:/artifacts
+    environment:
+      CODELIA_LAYOUT: xdg
