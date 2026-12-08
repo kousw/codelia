@@ -161,16 +161,15 @@ pub(crate) fn build_initial_app(
 }
 
 pub(crate) fn request_initial_model_list(app: &mut AppState, tx: &mut dyn RuntimeTx) {
-    let id = tx.next_id();
-    app.rpc_pending.insert(
-        id.clone(),
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
         PendingRpc::ModelList {
             mode: ModelListMode::Silent,
             scope: ModelSetScope::Config,
         },
-    );
-    if let Err(error) = send_model_list(tx, &id, None, false) {
-        app.rpc_pending.take(&id);
+        |tx, id| send_model_list(tx, id, None, false),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }

@@ -65,41 +65,38 @@ pub(super) fn handle(app: &mut AppState, tx: &mut dyn RuntimeTx, args: &str, art
             }
         }
     };
-    let id = tx.next_id();
-    if artifact {
-        app.rpc_pending.insert(
-            id.clone(),
-            PendingRpc::ImageArtifact {
-                artifact_id: args.to_string(),
-                preview_revision: app.image_preview.revision(),
-            },
-        );
-    } else if method == "image.model.get" {
-        app.rpc_pending
-            .insert(id.clone(), PendingRpc::ImageModelGet);
-    } else {
-        app.rpc_pending
-            .insert(id.clone(), PendingRpc::ImageModelConfigure);
-    }
-    let sent = match method {
-        "image.artifact.get" => send_request::<methods::ImageArtifactGet>(
-            tx,
-            &id,
-            &ImageArtifactGetParams {
-                artifact_id: args.to_string(),
-            },
-        ),
-        "image.model.get" => {
-            send_request::<methods::ImageModelGet>(tx, &id, &ImageModelGetParams::default())
+    let pending = if artifact {
+        PendingRpc::ImageArtifact {
+            artifact_id: args.to_string(),
+            preview_revision: app.image_preview.revision(),
         }
-        _ => wire_value::<ImageModelConfigureParams>("image.model.configure", "params", params)
-            .and_then(|params| send_request::<methods::ImageModelConfigure>(tx, &id, &params)),
+    } else if method == "image.model.get" {
+        PendingRpc::ImageModelGet
+    } else {
+        PendingRpc::ImageModelConfigure
     };
+    let sent =
+        crate::app::handlers::send_tracked_rpc(&mut app.rpc_pending, tx, pending, |tx, id| {
+            match method {
+                "image.artifact.get" => send_request::<methods::ImageArtifactGet>(
+                    tx,
+                    id,
+                    &ImageArtifactGetParams {
+                        artifact_id: args.to_string(),
+                    },
+                ),
+                "image.model.get" => {
+                    send_request::<methods::ImageModelGet>(tx, id, &ImageModelGetParams::default())
+                }
+                _ => wire_value::<ImageModelConfigureParams>(
+                    "image.model.configure",
+                    "params",
+                    params,
+                )
+                .and_then(|params| send_request::<methods::ImageModelConfigure>(tx, id, &params)),
+            }
+        });
     if let Err(error) = sent {
-        app.rpc_pending.remove_slot(PendingRpcSlot::ImageArtifact);
-        app.rpc_pending.remove_slot(PendingRpcSlot::ImageModelGet);
-        app.rpc_pending
-            .remove_slot(PendingRpcSlot::ImageModelConfigure);
         app.push_error_report("send image request", error.to_string());
     }
 }

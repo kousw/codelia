@@ -44,7 +44,7 @@ pub(super) fn handle_session_open_response(
         match decode_result::<methods::SessionOpen>(result) {
             Ok(opened) => {
                 app.bind_remote_session(Some(opened.session_id));
-                app.telemetry.reset_session();
+                app.reset_for_session_change();
             }
             Err(error) => {
                 super::push_protocol_mismatch(app, &error);
@@ -60,16 +60,15 @@ pub(super) fn handle_session_open_response(
     ) {
         return;
     }
-    let id = tx.next_id();
-    app.rpc_pending.insert(
-        id.clone(),
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
         PendingRpc::ModelList {
             mode: ModelListMode::Silent,
             scope: ModelSetScope::Config,
         },
-    );
-    if let Err(error) = send_model_list(tx, &id, None, false) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::ModelList);
+        |tx, id| send_model_list(tx, id, None, false),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -275,6 +274,20 @@ mod tests {
             .log
             .iter()
             .any(|line| line.plain_text().contains("session.open error")));
+    }
+
+    #[test]
+    fn session_open_resets_tps_context_left_and_pending_telemetry() {
+        let mut app = AppState::default();
+        app.runtime_info.last_llm_tps = Some(42.5);
+        app.context_left_percent = Some(77);
+        app.rpc_pending
+            .insert("old-telemetry".into(), PendingRpc::TelemetryGet);
+
+        let _ = run_open_response(&mut app, response(Some(json!({"session_id": "s-2"})), None));
+        assert_eq!(app.runtime_info.last_llm_tps, None);
+        assert_eq!(app.context_left_percent, None);
+        assert!(!app.rpc_pending.has_slot(PendingRpcSlot::TelemetryGet));
     }
 }
 

@@ -7,13 +7,13 @@ use crate::protocol::{
 };
 
 pub(super) fn request_checkout(app: &mut AppState, tx: &mut dyn RuntimeTx) {
-    let id = tx.next_id();
-    app.rpc_pending
-        .insert(id.clone(), PendingRpc::WorktreeCheckout);
     // The checkout badge is advisory. A failed send must not interfere with startup.
-    if send_worktree_list(tx, &id).is_err() {
-        app.rpc_pending.take(&id);
-    }
+    let _ = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::WorktreeCheckout,
+        send_worktree_list,
+    );
 }
 
 pub(super) fn handle_checkout(app: &mut AppState, response: RpcResponse) {
