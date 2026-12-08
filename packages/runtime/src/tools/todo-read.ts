@@ -11,6 +11,7 @@ import {
 	getTodoStats,
 	getTodosForSession,
 	pickNextTodo,
+	type TodoStore,
 } from "./todo-store";
 
 const statusSymbol: Record<"pending" | "in_progress" | "completed", string> = {
@@ -22,6 +23,7 @@ const statusSymbol: Record<"pending" | "in_progress" | "completed", string> = {
 export const createTodoReadTool = (
 	sandboxKey: DependencyKey<SandboxContext>,
 	sessionContextKey?: DependencyKey<ToolSessionContext>,
+	store?: TodoStore,
 ): Tool =>
 	defineTool({
 		name: "todo_read",
@@ -37,7 +39,7 @@ export const createTodoReadTool = (
 				sessionContext?.sessionId && sessionContext.sessionId.length > 0
 					? sessionContext.sessionId
 					: sandbox.sessionId;
-			const todos = getTodosForSession(todoSessionId);
+			const todos = getTodosForSession(todoSessionId, store);
 			if (!todos.length) return "Todo list is empty";
 			const displayedTodos = [...todos];
 			const lines: string[] = ["Todo plan:"];

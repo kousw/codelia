@@ -45,25 +45,30 @@ export const createAuthLogoutHandler =
 				state.sessionModelOverride?.provider ??
 				config?.provider ??
 				(hostAuth ? undefined : "openai");
+			const sessionBeforeConfirm = state.sessionId;
+			const providerBeforeConfirm = currentProvider;
+			let waitedForConfirm = false;
 			const affectsCurrent =
 				provider === undefined || provider === currentProvider;
 			const clearSession = (params?.clear_session ?? true) && affectsCurrent;
 			if (hostAuth) {
 				const credentials =
 					state.effectiveEnvironment.adapters.credentialProvider;
-				if (
-					provider ? !credentials?.clearProviderAuth : !credentials?.clearAuth
-				) {
+				if (provider) {
+					if (!credentials?.clearProviderAuth) {
+						sendError(id, {
+							code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+							message: "host auth provider does not support scoped logout",
+						});
+						return;
+					}
+				} else if (!credentials?.clearAuth) {
 					sendError(id, {
 						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-						message: provider
-							? "host auth provider does not support scoped logout"
-							: "host auth provider does not support logout",
+						message: "host auth provider does not support logout",
 					});
 					return;
 				}
-				if (provider) await credentials?.clearProviderAuth?.(provider);
-				else await credentials?.clearAuth?.();
 			} else {
 				const store = new AuthStore();
 				if (provider) {
@@ -88,19 +93,23 @@ export const createAuthLogoutHandler =
 					});
 					return;
 				}
-				const confirm = preconfirmed
-					? { ok: true }
-					: await requestUiConfirm(state, {
-							title: provider ? `Log out of ${provider}` : "Confirm logout",
-							message: provider
-								? `This clears saved credentials for ${provider} only.${clearSession ? " The current session will be reset." : " The current session will be kept."} Continue?`
-								: `This clears all local auth credentials.${clearSession ? " The current session will be reset." : " The current session will be kept."} Continue?`,
-							confirm_label: "Yes",
-							cancel_label: "No",
-							danger_level: "danger",
-							allow_remember: false,
-							allow_reason: false,
-						});
+				let confirm: { ok: boolean } | null;
+				if (preconfirmed) {
+					confirm = { ok: true };
+				} else {
+					waitedForConfirm = true;
+					confirm = await requestUiConfirm(state, {
+						title: provider ? `Log out of ${provider}` : "Confirm logout",
+						message: provider
+							? `This clears saved credentials for ${provider} only.${clearSession ? " The current session will be reset." : " The current session will be kept."} Continue?`
+							: `This clears all local auth credentials.${clearSession ? " The current session will be reset." : " The current session will be kept."} Continue?`,
+						confirm_label: "Yes",
+						cancel_label: "No",
+						danger_level: "danger",
+						allow_remember: false,
+						allow_reason: false,
+					});
+				}
 				if (!confirm?.ok) {
 					sendRequestResult("auth.logout", id, {
 						ok: false,
@@ -111,33 +120,68 @@ export const createAuthLogoutHandler =
 					} satisfies AuthLogoutResult);
 					return;
 				}
-				// Reload after confirmation so unrelated credentials added while waiting survive.
-				if (provider) {
-					await store.updateV2((auth) => {
-						clearProviderEntry(auth, provider);
+			}
+			await state.withAdmissionLock(async () => {
+				if (state.activeRunId) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.RUNTIME_BUSY,
+						message: "runtime busy",
 					});
-				} else await store.clearAll();
-			}
-			runtimeLocalAutoReview(state).revokeAuth(provider);
-			if (
-				affectsCurrent ||
-				(provider && state.cachedAuthProviders.has(provider))
-			) {
-				state.invalidateAgentCache();
-			}
-			if (clearSession) {
-				state.attachments?.discardDraft();
-				state.sessionId = null;
-				state.sessionMeta = null;
-				state.sessionAppend = null;
-				state.sessionModelOverride = null;
-			}
-			sendRequestResult("auth.logout", id, {
-				ok: true,
-				auth_cleared: true,
-				session_cleared: clearSession,
-				...(provider ? { provider } : {}),
-			} satisfies AuthLogoutResult);
+					return;
+				}
+				if (waitedForConfirm) {
+					const currentProviderNow =
+						state.currentModelProvider ??
+						state.sessionModelOverride?.provider ??
+						config?.provider ??
+						(hostAuth ? undefined : "openai");
+					if (
+						state.sessionId !== sessionBeforeConfirm ||
+						currentProviderNow !== providerBeforeConfirm
+					) {
+						sendError(id, {
+							code: RPC_ERROR_CODE.RUNTIME_BUSY,
+							message:
+								"session or model changed while awaiting logout confirmation; please retry",
+						});
+						return;
+					}
+				}
+				if (hostAuth) {
+					const credentials =
+						state.effectiveEnvironment.adapters.credentialProvider;
+					if (provider) await credentials?.clearProviderAuth?.(provider);
+					else await credentials?.clearAuth?.();
+				} else {
+					const store = new AuthStore();
+					// Reload after confirmation so unrelated credentials added while waiting survive.
+					if (provider) {
+						await store.updateV2((auth) => {
+							clearProviderEntry(auth, provider);
+						});
+					} else await store.clearAll();
+				}
+				runtimeLocalAutoReview(state).revokeAuth(provider);
+				if (
+					affectsCurrent ||
+					(provider && state.cachedAuthProviders.has(provider))
+				) {
+					state.invalidateAgentCache();
+				}
+				if (clearSession) {
+					await state.attachments?.discardDraft();
+					state.sessionId = null;
+					state.sessionMeta = null;
+					state.sessionAppend = null;
+					state.sessionModelOverride = null;
+				}
+				sendRequestResult("auth.logout", id, {
+					ok: true,
+					auth_cleared: true,
+					session_cleared: clearSession,
+					...(provider ? { provider } : {}),
+				} satisfies AuthLogoutResult);
+			});
 			log(
 				`auth.logout provider=${provider ?? "all"} session_cleared=${clearSession}`,
 			);

@@ -12,7 +12,8 @@ export const createSessionUpdateHandler =
 		cleanup?: (sessionId: string) => Promise<void>;
 	}) =>
 	async (id: string, raw: unknown): Promise<void> => {
-		if (!options.sessions.updateMetadata) {
+		const updateMetadata = options.sessions.updateMetadata;
+		if (!updateMetadata) {
 			sendError(id, {
 				code: RPC_ERROR_CODE.INVALID_PARAMS,
 				message: "Session lifecycle updates are unavailable",
@@ -32,35 +33,41 @@ export const createSessionUpdateHandler =
 			});
 			return;
 		}
-		if (
-			params.archived &&
-			options.state.activeRunId &&
-			options.state.sessionId === params.session_id
-		) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.RUNTIME_BUSY,
-				message: "Wait for the active run before archiving this session",
-			});
-			return;
-		}
-		try {
-			const session = await options.sessions.updateMetadata(params.session_id, {
-				pinned: params.pinned,
-				archived: params.archived,
-			});
-			if (options.cleanup && !session.pinned) {
-				try {
-					await options.cleanup(params.session_id);
-				} catch (error) {
-					options.log(`session log cleanup failed: ${String(error)}`);
-				}
+		await options.state.withAdmissionLock(async () => {
+			if (
+				params.archived &&
+				options.state.activeRunId &&
+				options.state.sessionId === params.session_id
+			) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.RUNTIME_BUSY,
+					message: "Wait for the active run before archiving this session",
+				});
+				return;
 			}
-			const result: SessionUpdateResult = { session };
-			sendRequestResult("session.update", id, result);
-		} catch (error) {
-			sendError(id, {
-				code: RPC_ERROR_CODE.INVALID_PARAMS,
-				message: `Session update failed: ${String(error)}`,
-			});
-		}
+			try {
+				const session = await updateMetadata.call(
+					options.sessions,
+					params.session_id,
+					{
+						pinned: params.pinned,
+						archived: params.archived,
+					},
+				);
+				if (options.cleanup && !session.pinned) {
+					try {
+						await options.cleanup(params.session_id);
+					} catch (error) {
+						options.log(`session log cleanup failed: ${String(error)}`);
+					}
+				}
+				const result: SessionUpdateResult = { session };
+				sendRequestResult("session.update", id, result);
+			} catch (error) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: `Session update failed: ${String(error)}`,
+				});
+			}
+		});
 	};

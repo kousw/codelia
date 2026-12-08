@@ -17,6 +17,7 @@ import {
 	setTodosForSession,
 	type TodoItem,
 	type TodoItemInput,
+	type TodoStore,
 } from "./todo-store";
 
 const todoStatusSchema = z.enum(["pending", "in_progress", "completed"]);
@@ -202,8 +203,9 @@ const applyTodoMutation = (
 		| { mode: "patch"; updates: ReadonlyArray<TodoPatchItemInput> }
 		| { mode: "clear" },
 	outputMode: "new" | "append" | "patch" | "clear",
+	store?: TodoStore,
 ): string => {
-	const currentTodos = getTodosForSession(sessionId);
+	const currentTodos = getTodosForSession(sessionId, store);
 	let nextTodos: TodoItem[] = [];
 
 	if (input.mode === "patch") {
@@ -227,9 +229,9 @@ const applyTodoMutation = (
 	}
 
 	if (nextTodos.length === 0) {
-		clearTodosForSession(sessionId);
+		clearTodosForSession(sessionId, store);
 	} else {
-		setTodosForSession(sessionId, nextTodos);
+		setTodosForSession(sessionId, nextTodos, store);
 	}
 	return formatSuccess(outputMode, nextTodos);
 };
@@ -259,13 +261,19 @@ const createTodoMutationTool = <TInput>(
 export const createTodoNewTool = (
 	sandboxKey: DependencyKey<SandboxContext>,
 	sessionContextKey?: DependencyKey<ToolSessionContext>,
+	store?: TodoStore,
 ): Tool =>
 	createTodoMutationTool(
 		"todo_new",
 		"Start or replace the in-session todo plan with a full task list.",
 		todoNewInputSchema,
 		(sessionId, input) =>
-			applyTodoMutation(sessionId, { mode: "new", todos: input.todos }, "new"),
+			applyTodoMutation(
+				sessionId,
+				{ mode: "new", todos: input.todos },
+				"new",
+				store,
+			),
 		sandboxKey,
 		sessionContextKey,
 	);
@@ -273,6 +281,7 @@ export const createTodoNewTool = (
 export const createTodoAppendTool = (
 	sandboxKey: DependencyKey<SandboxContext>,
 	sessionContextKey?: DependencyKey<ToolSessionContext>,
+	store?: TodoStore,
 ): Tool =>
 	createTodoMutationTool(
 		"todo_append",
@@ -283,6 +292,7 @@ export const createTodoAppendTool = (
 				sessionId,
 				{ mode: "append", todos: input.todos },
 				"append",
+				store,
 			),
 		sandboxKey,
 		sessionContextKey,
@@ -291,6 +301,7 @@ export const createTodoAppendTool = (
 export const createTodoPatchTool = (
 	sandboxKey: DependencyKey<SandboxContext>,
 	sessionContextKey?: DependencyKey<ToolSessionContext>,
+	store?: TodoStore,
 ): Tool =>
 	createTodoMutationTool(
 		"todo_patch",
@@ -301,6 +312,7 @@ export const createTodoPatchTool = (
 				sessionId,
 				{ mode: "patch", updates: input.updates },
 				"patch",
+				store,
 			),
 		sandboxKey,
 		sessionContextKey,
@@ -309,12 +321,14 @@ export const createTodoPatchTool = (
 export const createTodoClearTool = (
 	sandboxKey: DependencyKey<SandboxContext>,
 	sessionContextKey?: DependencyKey<ToolSessionContext>,
+	store?: TodoStore,
 ): Tool =>
 	createTodoMutationTool(
 		"todo_clear",
 		"Clear the in-session todo plan.",
 		todoClearInputSchema,
-		(sessionId) => applyTodoMutation(sessionId, { mode: "clear" }, "clear"),
+		(sessionId) =>
+			applyTodoMutation(sessionId, { mode: "clear" }, "clear", store),
 		sandboxKey,
 		sessionContextKey,
 	);

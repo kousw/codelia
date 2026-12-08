@@ -91,20 +91,28 @@ export const normalizeTodoItems = (
 	});
 };
 
+export type TodoStore = Map<string, TodoItem[]>;
+
 export const setTodosForSession = (
 	sessionId: string,
 	todos: ReadonlyArray<TodoItemInput | TodoItem>,
+	store: TodoStore = todoStore,
 ): TodoItem[] => {
 	const normalized = normalizeTodoItems(todos);
-	todoStore.set(sessionId, normalized);
+	store.set(sessionId, normalized);
 	return normalized;
 };
 
-export const getTodosForSession = (sessionId: string): TodoItem[] =>
-	normalizeTodoItems(todoStore.get(sessionId) ?? []);
+export const getTodosForSession = (
+	sessionId: string,
+	store: TodoStore = todoStore,
+): TodoItem[] => normalizeTodoItems(store.get(sessionId) ?? []);
 
-export const clearTodosForSession = (sessionId: string): void => {
-	todoStore.delete(sessionId);
+export const clearTodosForSession = (
+	sessionId: string,
+	store: TodoStore = todoStore,
+): void => {
+	store.delete(sessionId);
 };
 
 export const readTodosFromSessionMeta = (

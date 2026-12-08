@@ -311,9 +311,15 @@ export class RuntimeState {
 	}
 
 	cachedAuthProviders: ReadonlySet<string> = new Set();
+	/** Incremented on every cache invalidation to guard in-flight singleflight builds. */
+	agentCacheEpoch = 0;
 	/** Set when a cache invalidation was requested during a run; applied at finishRun. */
 	pendingAgentInvalidation = false;
 	private admissionQueue: Promise<void> = Promise.resolve();
+	readonly todoStore = new Map<
+		string,
+		import("./tools/todo-store").TodoItem[]
+	>();
 	prepareRunImages?: (
 		input: string | ContentPart[],
 	) => Promise<string | ContentPart[]>;
@@ -477,6 +483,7 @@ export class RuntimeState {
 
 	/** Drops the cached agent/tools; the next run rebuilds them and restores the session. */
 	invalidateAgentCache(scope: ApprovalScope = "workspace"): void {
+		this.agentCacheEpoch += 1;
 		this.reviseApprovalAuthority(scope);
 		this.agent = null;
 		this.subagentSpawn = undefined;
@@ -552,10 +559,13 @@ export class RuntimeState {
 			catalog: SkillCatalog;
 			loaded_versions: Array<{ path: string; mtime_ms: number }>;
 		},
+		options?: { updateLoadedVersions?: boolean },
 	): void {
 		this.skillsCatalogByCwd.set(cwd, snapshot.catalog);
-		this.loadedSkillVersions = new Map(
-			snapshot.loaded_versions.map((entry) => [entry.path, entry.mtime_ms]),
-		);
+		if (options?.updateLoadedVersions !== false) {
+			this.loadedSkillVersions = new Map(
+				snapshot.loaded_versions.map((entry) => [entry.path, entry.mtime_ms]),
+			);
+		}
 	}
 }

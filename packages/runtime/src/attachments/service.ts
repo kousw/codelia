@@ -35,8 +35,6 @@ export type AttachmentUploadPolicy = typeof DEFAULT_LIMITS;
 
 export class AttachmentUploadError extends Error {}
 
-let processStagedBytes = 0;
-
 const SHA256 = /^[a-f0-9]{64}$/;
 const UPLOAD_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const digest = (buffer: Buffer): string =>
@@ -109,7 +107,11 @@ export class AttachmentTransferService {
 		}
 		this.expirationTimer = setInterval(
 			() => {
-				if (!this.operationActive) this.sweep();
+				if (!this.operationActive && !this.closed) {
+					// Route periodic expiration through serial() so sweep never races with active mutations.
+					// Ignore rejection if close() races with the scheduled sweep.
+					void this.serial(() => undefined).catch(() => undefined);
+				}
 			},
 			Math.min(this.limits.lease_ms, 60_000),
 		);
@@ -137,16 +139,26 @@ export class AttachmentTransferService {
 		return this.store.resolveImage?.bind(this.store);
 	}
 
-	bindDraft(sessionId: string): void {
+	private bindDraftUnlocked(sessionId: string): void {
 		for (const upload of this.uploads.values()) {
 			upload.sessionId ??= sessionId;
 		}
 	}
 
-	discardDraft(): void {
-		for (const upload of this.uploads.values()) {
-			if (upload.sessionId === null && !upload.pins) this.discard(upload);
-		}
+	async bindDraft(sessionId: string): Promise<void> {
+		if (this.closed) return;
+		await this.serial(() => {
+			this.bindDraftUnlocked(sessionId);
+		});
+	}
+
+	async discardDraft(): Promise<void> {
+		if (this.closed) return;
+		await this.serial(() => {
+			for (const upload of this.uploads.values()) {
+				if (upload.sessionId === null && !upload.pins) this.discard(upload);
+			}
+		});
 	}
 
 	async close(): Promise<void> {
@@ -205,8 +217,7 @@ export class AttachmentTransferService {
 			if (
 				inProgress >= this.limits.max_concurrent_uploads ||
 				staged.length >= this.limits.max_staged_uploads ||
-				this.stagedBytes + params.byte_size > this.limits.max_staged_bytes ||
-				processStagedBytes + params.byte_size > DEFAULT_LIMITS.max_staged_bytes
+				this.stagedBytes + params.byte_size > this.limits.max_staged_bytes
 			) {
 				throw new AttachmentUploadError(
 					"Attachment upload staging is full; retry or cancel an unused upload",
@@ -227,7 +238,6 @@ export class AttachmentTransferService {
 			};
 			this.uploads.set(id, upload);
 			this.stagedBytes += upload.size;
-			processStagedBytes += upload.size;
 			return { upload_id: id, offset: 0 };
 		});
 	}
@@ -392,7 +402,7 @@ export class AttachmentTransferService {
 				);
 			}
 			if (pending.some((upload) => upload.sessionId === null))
-				this.bindDraft(sessionId);
+				this.bindDraftUnlocked(sessionId);
 			for (const upload of pending) {
 				upload.sessionId = sessionId;
 				this.releaseBytes(upload);
@@ -415,10 +425,16 @@ export class AttachmentTransferService {
 			}
 			for (const upload of pinned) upload.pins++;
 			return () => {
-				for (const upload of pinned.splice(0)) {
-					upload.pins--;
-					this.touch(upload);
-				}
+				const toRelease = pinned.splice(0);
+				if (toRelease.length === 0) return;
+				const releasedAt = this.now();
+				// Route unpin through serial() to avoid racing with sweep()/claim(); ignore if closed.
+				void this.serial(() => {
+					for (const upload of toRelease) {
+						upload.pins = Math.max(0, upload.pins - 1);
+						upload.expires = releasedAt + this.limits.lease_ms;
+					}
+				}).catch(() => undefined);
 			};
 		});
 	}
@@ -541,7 +557,6 @@ export class AttachmentTransferService {
 	private releaseBytes(upload: Upload): void {
 		if (!upload.bytes) return;
 		this.stagedBytes -= upload.size;
-		processStagedBytes -= upload.size;
 		upload.bytes = null;
 	}
 

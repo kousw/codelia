@@ -182,8 +182,8 @@ const buildAgent = async (
 	const sandboxKey = createSandboxKey(sandbox);
 	const sessionContextKey = createToolSessionContextKey(() => state.sessionId);
 	const tools = [
-		createTodoNewTool(sandboxKey, sessionContextKey),
-		createTodoReadTool(sandboxKey, sessionContextKey),
+		createTodoNewTool(sandboxKey, sessionContextKey, state.todoStore),
+		createTodoReadTool(sandboxKey, sessionContextKey, state.todoStore),
 	];
 	return new CoreAgent({
 		llm: new ScriptedChatModel(script),

@@ -426,47 +426,11 @@ export const createRunHandlers = ({
 			return true;
 		};
 		if (rejectIfShuttingDown()) return Promise.resolve();
-		const run = async (): Promise<void> => {
-			if (rejectIfShuttingDown()) return;
-			let offer: GoalOffer | undefined;
-			if (continuation !== undefined && goals) {
-				try {
-					offer = goals.validateOffer(continuation);
-				} catch (error) {
-					goals.reject(id, error);
-					return;
-				}
-			}
-			let initialInput: UnresolvedRunInput;
-			try {
-				initialInput = normalizeRunInput(params.input);
-			} catch (error) {
-				sendError(id, {
-					code: RPC_ERROR_CODE.INVALID_PARAMS,
-					message: String(error),
-				});
-				return;
-			}
-			const attachmentIds = runAttachmentIds(initialInput);
-			if (params.force_compaction && attachmentIds.length > 0) {
-				sendError(id, {
-					code: RPC_ERROR_CODE.INVALID_PARAMS,
-					message: "A compaction run cannot admit new attachments",
-				});
-				return;
-			}
-
-			if (beforeRunStart) {
-				try {
-					await beforeRunStart();
-				} catch (error) {
-					sendError(id, {
-						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
-						message: `startup onboarding failed: ${String(error)}`,
-					});
-					return;
-				}
-			}
+		const run = async (
+			offer: GoalOffer | undefined,
+			initialInput: UnresolvedRunInput,
+			attachmentIds: string[],
+		): Promise<void> => {
 			if (rejectIfShuttingDown()) return;
 
 			if (state.activeRunId) {
@@ -615,7 +579,7 @@ export const createRunHandlers = ({
 					sessionId: requestedSessionId,
 				});
 				sessionId = requestedSessionId;
-				state.attachments?.discardDraft();
+				await state.attachments?.discardDraft();
 				state.sessionId = sessionId;
 				loadedSessionState = true;
 			} else if (
@@ -631,7 +595,7 @@ export const createRunHandlers = ({
 					loadedSessionState = true;
 				}
 			} else if (!state.sessionId) {
-				state.attachments?.bindDraft(sessionId);
+				await state.attachments?.bindDraft(sessionId);
 				state.sessionId = sessionId;
 			}
 			const switchedSession = previousSessionId !== sessionId;
@@ -639,13 +603,13 @@ export const createRunHandlers = ({
 			if (loadedSessionState && resumeState) {
 				const restoredTodos = readTodosFromSessionMeta(resumeState.meta);
 				if (restoredTodos.length > 0) {
-					setTodosForSession(sessionId, restoredTodos);
+					setTodosForSession(sessionId, restoredTodos, state.todoStore);
 				} else {
-					clearTodosForSession(sessionId);
+					clearTodosForSession(sessionId, state.todoStore);
 				}
 				state.sessionMeta = toMetaObject(resumeState.meta) ?? null;
 			} else if (switchedSession) {
-				clearTodosForSession(sessionId);
+				clearTodosForSession(sessionId, state.todoStore);
 				state.sessionMeta = null;
 			}
 			const runMeta = toMetaObject(params.meta);
@@ -1046,7 +1010,7 @@ export const createRunHandlers = ({
 							}
 							const sessionMeta = mergeTodosIntoSessionMeta(
 								state.sessionMeta ?? undefined,
-								getTodosForSession(sessionId),
+								getTodosForSession(sessionId, state.todoStore),
 							);
 							const sessionMetaWithModelOverride =
 								mergeSessionModelOverrideIntoMeta(
@@ -1383,35 +1347,79 @@ export const createRunHandlers = ({
 				state.finishRun(runId);
 			});
 		};
-		// Admission shares the state lock with idle-only management writes.
-		return serializeAdmission(async () => {
-			try {
-				await run();
-				return;
-			} catch (error) {
-				if (goals && admittedGoal) {
-					await goals
-						.finish(admittedGoal, "error", true)
-						.catch((cleanupError: unknown) => {
-							goals.disarm();
-							log(`goal admission cleanup failed: ${String(cleanupError)}`);
-						});
+		// Validate input and await startup onboarding BEFORE acquiring the
+		// admission lock so onboarding (which calls model.set under the same lock)
+		// cannot deadlock against an early run.start.
+		return (async () => {
+			let offer: GoalOffer | undefined;
+			if (continuation !== undefined && goals) {
+				try {
+					offer = goals.validateOffer(continuation);
+				} catch (error) {
+					goals.reject(id, error);
+					return;
 				}
-				if (admittedRunId) {
-					const runId = admittedRunId;
-					if (activeRunAbort?.runId === runId) activeRunAbort = null;
-					state.finishRun(runId);
-					if (responseSent) {
-						try {
-							sendRunStatus(state, runId, "error", "runtime start failed");
-						} catch {
-							// The transport may already be unavailable.
+			}
+			let initialInput: UnresolvedRunInput;
+			try {
+				initialInput = normalizeRunInput(params.input);
+			} catch (error) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: String(error),
+				});
+				return;
+			}
+			const attachmentIds = runAttachmentIds(initialInput);
+			if (params.force_compaction && attachmentIds.length > 0) {
+				sendError(id, {
+					code: RPC_ERROR_CODE.INVALID_PARAMS,
+					message: "A compaction run cannot admit new attachments",
+				});
+				return;
+			}
+			if (beforeRunStart) {
+				try {
+					await beforeRunStart();
+				} catch (error) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+						message: `startup onboarding failed: ${String(error)}`,
+					});
+					return;
+				}
+			}
+			if (rejectIfShuttingDown()) return;
+			// Admission shares the state lock with idle-only management writes.
+			await serializeAdmission(async () => {
+				try {
+					await run(offer, initialInput, attachmentIds);
+					return;
+				} catch (error) {
+					if (goals && admittedGoal) {
+						await goals
+							.finish(admittedGoal, "error", true)
+							.catch((cleanupError: unknown) => {
+								goals.disarm();
+								log(`goal admission cleanup failed: ${String(cleanupError)}`);
+							});
+					}
+					if (admittedRunId) {
+						const runId = admittedRunId;
+						if (activeRunAbort?.runId === runId) activeRunAbort = null;
+						state.finishRun(runId);
+						if (responseSent) {
+							try {
+								sendRunStatus(state, runId, "error", "runtime start failed");
+							} catch {
+								// The transport may already be unavailable.
+							}
 						}
 					}
+					throw error;
 				}
-				throw error;
-			}
-		});
+			});
+		})();
 	};
 
 	const handleRunSteer = (
@@ -1667,26 +1675,22 @@ export const createRunHandlers = ({
 				});
 				return;
 			}
-			state.attachments?.discardDraft();
+			await state.attachments?.discardDraft();
 			goals?.disarm();
 			state.sessionId = sessionId;
 			state.sessionMeta = toMetaObject(opened.meta) ?? null;
 			state.sessionAppend = null;
 			applySessionModelOverrideFromMeta(state, opened.meta);
-			// Drop any previous session's history and model; the next run.start
-			// restores this session's history into a fresh Agent.
-			state.agent = null;
+			// Drop any previous session's history and model; preserve workspace-scoped
+			// approvals (such as project MCP startup approval) across session switches.
+			state.invalidateAgentCache("session");
 			sendRequestResult("session.open", id, {
 				session_id: sessionId,
 			} satisfies SessionOpenResult);
 			log(`session.open ${sessionId}`);
 		};
-		const queued = runStartQueue.then(open, open);
-		runStartQueue = queued.then(
-			() => undefined,
-			() => undefined,
-		);
-		sessionOpenSettled = runStartQueue;
+		const queued = serializeAdmission(open);
+		sessionOpenSettled = queued.catch(() => undefined);
 		return queued;
 	};
 
