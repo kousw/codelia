@@ -1,6 +1,6 @@
-import type { BaseChatModel, ProviderName } from "../../llm/base";
+import type { BaseChatModel } from "../../llm/base";
 import type { ModelRegistry } from "../../models/registry";
-import { resolveModel } from "../../models/registry";
+import { parseQualifiedModelId, resolveModel } from "../../models/registry";
 import type {
 	BaseMessage,
 	ContentPart,
@@ -149,26 +149,33 @@ export class ToolOutputCacheService {
 		}
 		if (total <= budget) return { messages, trimmed: false };
 
-		const updated = messages.map((message) => ({ ...message }));
-		let trimmedAny = false;
-		for (const message of updated) {
+		let updated: BaseMessage[] | null = null;
+		for (let i = 0; i < messages.length; i++) {
+			const message = messages[i];
 			if (message.role !== "tool") continue;
 			if (total <= budget) break;
-			const toolMessage = message as ToolMessage;
-			const contentText = contentToText(toolMessage.content);
-			const refId = toolMessage.output_ref?.id ?? null;
+			if (message.trimmed || hasNonTextParts(message.content)) continue;
+			const contentText = contentToText(message.content);
+			const refId = message.output_ref?.id ?? null;
 			const placeholder = refId
 				? `[tool output trimmed; ref=${refId}]`
 				: "[tool output trimmed]";
 			const tokens = estimateTokens(contentText);
 			const placeholderTokens = estimateTokens(placeholder);
-			toolMessage.content = placeholder;
-			toolMessage.trimmed = true;
+			if (contentText === placeholder || tokens <= placeholderTokens) continue;
+			if (!updated) {
+				updated = messages.slice();
+			}
+			updated[i] = {
+				...message,
+				content: placeholder,
+				trimmed: true,
+			};
 			total = Math.max(0, total - tokens + placeholderTokens);
-			trimmedAny = true;
 		}
 
-		return { messages: updated, trimmed: trimmedAny };
+		if (!updated) return { messages, trimmed: false };
+		return { messages: updated, trimmed: true };
 	}
 
 	private async persistToolOutput(
@@ -232,30 +239,4 @@ const resolveModelWithQualifiedFallback = (
 			qualified.provider,
 		)
 	);
-};
-
-const parseQualifiedModelId = (
-	modelId: string,
-): { provider: ProviderName; modelId: string } | null => {
-	const sep = modelId.indexOf("/");
-	if (sep <= 0 || sep >= modelId.length - 1) {
-		return null;
-	}
-	const providerRaw = modelId.slice(0, sep);
-	const rest = modelId.slice(sep + 1);
-	if (!rest) {
-		return null;
-	}
-	if (
-		providerRaw !== "openai" &&
-		providerRaw !== "anthropic" &&
-		providerRaw !== "openrouter" &&
-		providerRaw !== "google" &&
-		providerRaw !== "moonshot" &&
-		providerRaw !== "zai" &&
-		providerRaw !== "xai"
-	) {
-		return null;
-	}
-	return { provider: providerRaw, modelId: rest };
 };
