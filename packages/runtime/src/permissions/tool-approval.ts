@@ -15,6 +15,7 @@ import {
 	configurableToolInvocations,
 	localAllowStillCurrent,
 } from "../local-permission-allows";
+import { getMcpToolIdentity } from "../mcp/tooling";
 import type { RuntimeState } from "../runtime-state";
 import { type FileSelection, SandboxContext } from "../sandbox/context";
 import { runtimeSandboxModeSnapshot } from "../sandbox/mode";
@@ -59,6 +60,7 @@ export const immediateBuiltins: ReadonlySet<string> = new Set([
 	"agents_resolve",
 	"skill_load",
 	"skill_search",
+	"tool_search",
 	"todo_read",
 	"todo_new",
 	"todo_append",
@@ -102,6 +104,8 @@ type Registration = Readonly<{
 	id: string;
 	name: string;
 	kind: "builtin" | "mcp" | "host" | "client";
+	mcp?: Readonly<{ serverId: string; toolName: string }>;
+	wrapperToolName?: string;
 	paidExternal?: true;
 	nativeClientUi?: true;
 }>;
@@ -202,10 +206,31 @@ const checkPatchTargetsAreIndependent = (targets: readonly FileSelection[]) => {
 	}
 };
 
+const sanitizePreviewLabel = (value: string): string => {
+	let out = "";
+	let lastSpace = false;
+	for (const char of value) {
+		const code = char.charCodeAt(0);
+		const isControl = code < 0x20 || code === 0x7f;
+		if (isControl) {
+			if (!lastSpace) {
+				out += " ";
+				lastSpace = true;
+			}
+		} else {
+			out += char;
+			lastSpace = char === " ";
+		}
+		if (out.length >= 256) break;
+	}
+	return out.trim();
+};
+
 const previewInvocation = (
 	name: string,
 	raw: string,
 	builtin: boolean,
+	mcp?: Registration["mcp"],
 ): string => {
 	const args = parseRawArgsForPrompt(raw);
 	const target =
@@ -214,6 +239,9 @@ const previewInvocation = (
 		args?.url ??
 		args?.target ??
 		args?.path;
+	if (mcp) {
+		return `MCP ${sanitizePreviewLabel(mcp.serverId)}/${sanitizePreviewLabel(mcp.toolName)} (${sanitizePreviewLabel(name)})\nArguments: ${raw.slice(0, 8192)}`;
+	}
 	if (name === "decision" && builtin) {
 		const model =
 			args?.provider === "google" ? "gemini-decision-1" : "gpt-6-luna";
@@ -255,6 +283,7 @@ export const createRuntimeToolApproval = ({
 		origin: ApprovalOrigin,
 		raw: string,
 		files?: BoundFiles,
+		extraStillCurrent?: () => boolean,
 	) => {
 		const tool = registration.name;
 		const builtin = registration.kind === "builtin";
@@ -332,6 +361,7 @@ export const createRuntimeToolApproval = ({
 			!adapters.approvalToolAuthority &&
 			!adapters.approvalToolEffect &&
 			((isFullAccessAutoAllow && !localRead) ||
+				registration.kind === "mcp" ||
 				(builtin &&
 					builtinNames.has(tool) &&
 					configurableToolInvocations.has(tool) &&
@@ -345,11 +375,17 @@ export const createRuntimeToolApproval = ({
 				: undefined;
 		const matchesTool = (rule: PermissionRule) =>
 			matchToolRule(rule, tool, raw);
+		const matchesDeny = (rule: PermissionRule) =>
+			matchesTool(rule) ||
+			(registration.wrapperToolName !== undefined &&
+				matchToolRule(rule, registration.wrapperToolName, raw));
 		const allowed = (rule: PermissionRule) =>
-			matchesTool(rule) && localAllowStillCurrent(rule);
+			registration.kind !== "mcp" &&
+			matchesTool(rule) &&
+			localAllowStillCurrent(rule);
 		let configuredInvocation = configuredPolicy?.allow.find(allowed);
 		const explicitlyDenied =
-			deny?.some(matchesTool) || configuredPolicy?.deny?.some(matchesTool);
+			deny?.some(matchesDeny) || configuredPolicy?.deny?.some(matchesDeny);
 		let expectedPolicyVersion = configuredPolicy?.version;
 		const current = () =>
 			state.approvalContext() === context &&
@@ -360,7 +396,8 @@ export const createRuntimeToolApproval = ({
 				(!!root &&
 					shellPolicyVersion(state, root) === expectedPolicyVersion)) &&
 			(!configuredInvocation || localAllowStillCurrent(configuredInvocation)) &&
-			(files?.current() ?? true);
+			(files?.current() ?? true) &&
+			(extraStillCurrent?.() ?? true);
 		const toolAuthority = () => {
 			const provided = adapters.approvalToolAuthority?.(registration);
 			if (provided) return provided;
@@ -486,12 +523,14 @@ export const createRuntimeToolApproval = ({
 		ctx: ToolContext,
 		execute: (consume: () => void) => T | Promise<T>,
 		files?: BoundFiles,
+		extraStillCurrent?: () => boolean,
 	): Promise<T> => {
 		const evaluated = await prepareApprovalEvaluation(
 			registration,
 			origin,
 			raw,
 			files,
+			extraStillCurrent,
 		);
 		const {
 			tool,
@@ -531,6 +570,7 @@ export const createRuntimeToolApproval = ({
 		if (
 			!isFullAccessAutoAllow &&
 			configuredPolicy &&
+			builtin &&
 			root &&
 			!explicitlyDenied &&
 			!evaluated.getConfiguredInvocation() &&
@@ -575,7 +615,7 @@ export const createRuntimeToolApproval = ({
 			evaluate: check,
 			stillCurrent: current,
 			...(save ? { save } : {}),
-			preview: () => previewInvocation(tool, raw, builtin),
+			preview: () => previewInvocation(tool, raw, builtin, registration.mcp),
 			...(workspaceGrant ? { grantSession: workspaceGrant } : {}),
 			signal: state.approvalSignal(ctx.signal),
 			execute,
@@ -711,10 +751,19 @@ export const createRuntimeToolApproval = ({
 		internal = false,
 	): Tool => {
 		const builtinPatch = kind === "builtin" && isBuiltinApplyPatch(tool);
+		const mcpIdentity = kind === "mcp" ? getMcpToolIdentity(tool) : undefined;
 		const registration: Registration = Object.freeze({
 			id: randomUUID(),
 			name: tool.name,
 			kind,
+			...(mcpIdentity
+				? {
+						mcp: Object.freeze({
+							serverId: mcpIdentity.serverId,
+							toolName: mcpIdentity.toolName,
+						}),
+					}
+				: {}),
 			...(kind === "client" && isNativeTuiClientTool(tool)
 				? { nativeClientUi: true as const }
 				: {}),
@@ -916,5 +965,49 @@ export const createRuntimeToolApproval = ({
 			)
 		);
 	};
-	return Object.assign(authorize, { wrap, dispatchChildFile, readAuthority });
+	const authorizeMcpInvocation = async <T>(params: {
+		serverId: string;
+		toolName: string;
+		publicName: string;
+		rawArgs: string;
+		wrapperToolName?: string;
+		stillCurrent?: () => boolean;
+		ctx: ToolContext;
+		execute: () => T | Promise<T>;
+	}): Promise<T> => {
+		const {
+			serverId,
+			toolName,
+			publicName,
+			rawArgs,
+			wrapperToolName,
+			stillCurrent,
+			ctx,
+			execute,
+		} = params;
+		const operatorId = getOperatorContext(ctx);
+		ctx.signal?.throwIfAborted();
+		const registration: Registration = Object.freeze({
+			id: `mcp/${serverId}/${toolName}/1`,
+			name: publicName,
+			kind: "mcp",
+			mcp: Object.freeze({ serverId, toolName }),
+			...(wrapperToolName ? { wrapperToolName } : {}),
+		});
+		return dispatch(
+			registration,
+			operatorId ? "operator" : "parent_agent",
+			rawArgs,
+			ctx,
+			() => execute(),
+			undefined,
+			stillCurrent,
+		);
+	};
+	return Object.assign(authorize, {
+		wrap,
+		dispatchChildFile,
+		readAuthority,
+		authorizeMcpInvocation,
+	});
 };

@@ -24,6 +24,7 @@ type ResumeContextMeta = {
 	model_name?: string;
 	initial_agents?: ResumeTrackedFile[];
 	loaded_skills?: ResumeTrackedFile[];
+	mcp_catalog_digest?: string;
 };
 
 type ResumeContextState = Pick<
@@ -31,6 +32,7 @@ type ResumeContextState = Pick<
 	| "lastUiContext"
 	| "agentsResolver"
 	| "skillsResolver"
+	| "mcpCatalogDigest"
 	| "runtimeWorkingDir"
 	| "runtimeSandboxRoot"
 	| "approvalMode"
@@ -202,6 +204,7 @@ const parseResumeContextMeta = (
 	const modelName = normalizeText(record.model_name);
 	const initialAgents = normalizeTrackedFiles(record.initial_agents);
 	const loadedSkills = normalizeTrackedFiles(record.loaded_skills);
+	const mcpCatalogDigest = normalizeText(record.mcp_catalog_digest);
 	return {
 		schema_version: RESUME_CONTEXT_SCHEMA_VERSION,
 		...(workspaceRoot ? { workspace_root: workspaceRoot } : {}),
@@ -212,6 +215,7 @@ const parseResumeContextMeta = (
 		...(modelName ? { model_name: modelName } : {}),
 		...(initialAgents.length > 0 ? { initial_agents: initialAgents } : {}),
 		...(loadedSkills.length > 0 ? { loaded_skills: loadedSkills } : {}),
+		...(mcpCatalogDigest ? { mcp_catalog_digest: mcpCatalogDigest } : {}),
 	};
 };
 
@@ -372,6 +376,10 @@ export const mergeResumeContextIntoSessionMeta = (
 	if (loadedSkills.length > 0) {
 		resumeMeta.loaded_skills = loadedSkills;
 	}
+	const mcpCatalogDigest = normalizeText(state.mcpCatalogDigest);
+	if (mcpCatalogDigest) {
+		resumeMeta.mcp_catalog_digest = mcpCatalogDigest;
+	}
 	nextMeta[RESUME_CONTEXT_META_KEY] = resumeMeta;
 	return Object.keys(nextMeta).length > 0 ? nextMeta : undefined;
 };
@@ -390,6 +398,7 @@ export const buildResumeDiff = async (
 	const currentModelName = normalizeText(state.currentModelName);
 	const currentAgents = collectCurrentInitialAgents(state);
 	const currentLoadedSkills = collectCurrentLoadedSkills(state);
+	const currentMcpCatalogDigest = normalizeText(state.mcpCatalogDigest);
 	const currentInitialAgentsKnown = state.agentsResolver !== null;
 	const bestEffortCurrentContext = options.bestEffortCurrentContext === true;
 
@@ -494,6 +503,15 @@ export const buildResumeDiff = async (
 		if (skillDiffs.length > 0) {
 			changed = true;
 			detailLines.push(...skillDiffs);
+		}
+		if (
+			savedContext.mcp_catalog_digest !== currentMcpCatalogDigest &&
+			(!bestEffortCurrentContext || currentMcpCatalogDigest !== undefined)
+		) {
+			changed = true;
+			detailLines.push(
+				"MCP server/tool catalog changed since session save; inspect current MCP tools before assuming prior schemas.",
+			);
 		}
 		if (!changed) {
 			detailLines.push(

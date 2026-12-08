@@ -1167,4 +1167,200 @@ describe("cross-provider prompt cache prefix stability", () => {
 		expect(turn2.usage?.input_cached_tokens).toBe(1880);
 		expect(turn3.usage?.input_cached_tokens).toBe(2120);
 	});
+
+	test("deferred MCP discovery (static tool_search + mcp_call): preserves OpenAI and Anthropic bound-thinking prefixes across schema lookup, execution, and list_changed reminder", async () => {
+		const deferredTools: ToolDefinition[] = [
+			...TOOLS,
+			{
+				type: "function",
+				name: "tool_search",
+				description: "Search deferred MCP tools and return JSON input schemas.",
+				parameters: {
+					type: "object",
+					properties: {
+						query: { type: "string" },
+						server: { type: "string" },
+					},
+				},
+			},
+			{
+				type: "function",
+				name: "mcp_call",
+				description: "Execute a deferred MCP tool by server and tool name.",
+				parameters: {
+					type: "object",
+					properties: {
+						server: { type: "string" },
+						tool: { type: "string" },
+						arguments: { type: "object" },
+					},
+					required: ["server", "tool"],
+				},
+			},
+		];
+		const deferredSystem = `${SYSTEM_PROMPT}\n\n<mcp_context>\n<mcp_catalog scope="initial" truncated="false">\n  <server id="github" transport="http" state="ready" loading="deferred" tools="50" />\n</mcp_catalog>\n</mcp_context>`;
+
+		// Verify Anthropic bound-thinking (claude-haiku-5-5): tools[] stays invariant so
+		// startPrefix({ system, tools }) SHA-256 continues matching across tool_search -> mcp_call -> list_changed.
+		const anthRequests: Array<Record<string, unknown>> = [];
+		const anthResponses = [
+			{
+				id: "msg_def_1",
+				type: "message",
+				role: "assistant",
+				model: "claude-haiku-5-5",
+				stop_reason: "tool_use",
+				content: [
+					{
+						type: "thinking",
+						thinking: "Search for github issue creation schema first.",
+						signature: "sig_def_1",
+					},
+					{
+						type: "tool_use",
+						id: "toolu_def_1",
+						name: "tool_search",
+						input: { server: "github", query: "create issue" },
+					},
+				],
+				usage: {
+					input_tokens: 120,
+					cache_creation_input_tokens: 2400,
+					cache_read_input_tokens: 0,
+					output_tokens: 35,
+				},
+			},
+			{
+				id: "msg_def_2",
+				type: "message",
+				role: "assistant",
+				model: "claude-haiku-5-5",
+				stop_reason: "tool_use",
+				content: [
+					{
+						type: "thinking",
+						thinking: "Schema loaded in tool_result; call mcp_call now.",
+						signature: "sig_def_2",
+					},
+					{
+						type: "tool_use",
+						id: "toolu_def_2",
+						name: "mcp_call",
+						input: {
+							server: "github",
+							tool: "create_issue",
+							arguments: { title: "Bug" },
+						},
+					},
+				],
+				usage: {
+					input_tokens: 90,
+					cache_creation_input_tokens: 180,
+					cache_read_input_tokens: 2520,
+					output_tokens: 40,
+				},
+			},
+			{
+				id: "msg_def_3",
+				type: "message",
+				role: "assistant",
+				model: "claude-haiku-5-5",
+				stop_reason: "end_turn",
+				content: [{ type: "text", text: "Created issue #42." }],
+				usage: {
+					input_tokens: 60,
+					cache_creation_input_tokens: 110,
+					cache_read_input_tokens: 2790,
+					output_tokens: 18,
+				},
+			},
+		];
+		const anthChat = new ChatAnthropic({
+			model: "claude-haiku-5-5",
+			client: {
+				messages: {
+					stream: (body: Record<string, unknown>) => {
+						const idx = anthRequests.length;
+						anthRequests.push(structuredClone(body));
+						return {
+							async *[Symbol.asyncIterator]() {},
+							finalMessage: async () => anthResponses[idx],
+						};
+					},
+				},
+			} as never,
+		});
+
+		const history: BaseMessage[] = [
+			{ role: "system", content: deferredSystem },
+			{ role: "user", content: "Create a GitHub issue titled Bug." },
+		];
+		const t1 = await anthChat.ainvoke(
+			{ messages: history, tools: deferredTools },
+			{ sessionKey: SESSION_KEY },
+		);
+		history.push(...t1.messages, {
+			role: "tool",
+			tool_call_id: "toolu_def_1",
+			tool_name: "tool_search",
+			content: JSON.stringify({
+				results: [
+					{
+						server: "github",
+						tool: "create_issue",
+						input_schema: {
+							type: "object",
+							properties: { title: { type: "string" } },
+							required: ["title"],
+						},
+					},
+				],
+			}),
+		});
+		const t2 = await anthChat.ainvoke(
+			{ messages: history, tools: deferredTools },
+			{ sessionKey: SESSION_KEY },
+		);
+		history.push(...t2.messages, {
+			role: "tool",
+			tool_call_id: "toolu_def_2",
+			tool_name: "mcp_call",
+			content: '{"number":42}',
+		});
+		const resumed = reloadDurableHistory(history);
+		resumed.push({
+			role: "user",
+			content:
+				'<system-reminder type="mcp.tools.changed">MCP server github updated tools (+1).</system-reminder>',
+		});
+		await anthChat.ainvoke(
+			{ messages: resumed, tools: deferredTools },
+			{ sessionKey: SESSION_KEY },
+		);
+
+		expect(anthRequests).toHaveLength(3);
+		for (const req of anthRequests) {
+			expect(req.system).toBe(anthRequests[0]?.system);
+			expect(req.tools).toEqual(anthRequests[0]?.tools);
+		}
+		assertExactArrayPrefix(
+			anthRequests[0]?.messages as unknown[],
+			anthRequests[1]?.messages as unknown[],
+			"anthropic deferred turn1->turn2",
+		);
+		assertExactArrayPrefix(
+			anthRequests[1]?.messages as unknown[],
+			anthRequests[2]?.messages as unknown[],
+			"anthropic deferred turn2->turn3(reloaded+list_changed)",
+		);
+		const anthTurn3Messages = anthRequests[2]?.messages as Array<{
+			role: string;
+			content: Array<{ type: string; signature?: string }>;
+		}>;
+		const preservedSignatures = anthTurn3Messages
+			.flatMap((m) => m.content)
+			.filter((b) => b.type === "thinking")
+			.map((b) => b.signature);
+		expect(preservedSignatures).toEqual(["sig_def_1", "sig_def_2"]);
+	});
 });
