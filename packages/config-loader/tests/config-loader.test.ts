@@ -286,4 +286,58 @@ describe("@codelia/config-loader", () => {
 			await cleanupTempDir(dir);
 		}
 	});
+
+	test("mutators validate before writing and leave disk untouched on validation error", async () => {
+		const dir = await createTempDir();
+		try {
+			const configPath = path.join(dir, "config.json");
+			await updateModelConfig(configPath, {
+				provider: "openai",
+				name: "gpt-5.4",
+			});
+			const before = await readFile(configPath, "utf8");
+
+			// Invalid model.fast value must throw without overwriting config.json
+			await expect(
+				updateModelConfig(configPath, {
+					fast: "invalid-fast-mode" as unknown as boolean,
+				}),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(before);
+
+			// Invalid TUI color_scheme must throw without overwriting config.json
+			await expect(
+				updateTuiConfig(configPath, {
+					color_scheme: "neon" as unknown as "dark",
+				}),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(before);
+
+			// Invalid pre-existing field causes upsertMcpServerConfig / appendPermissionAllowRules to reject before writing
+			await writeFile(
+				configPath,
+				JSON.stringify({
+					version: CONFIG_VERSION,
+					tui: { color_scheme: "bad" },
+				}),
+				"utf8",
+			);
+			const invalidBefore = await readFile(configPath, "utf8");
+			await expect(
+				upsertMcpServerConfig(configPath, "demo", {
+					transport: "stdio",
+					command: "echo",
+				}),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(invalidBefore);
+			await expect(
+				appendPermissionAllowRules(configPath, [
+					{ tool: "bash", command: "ls" },
+				]),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(invalidBefore);
+		} finally {
+			await cleanupTempDir(dir);
+		}
+	});
 });

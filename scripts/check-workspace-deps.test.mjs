@@ -89,3 +89,37 @@ test("checks JS in tool workspaces and allows explicitly exported subpaths", () 
 		fixture.cleanup();
 	}
 });
+
+test("flags unused optionalDependencies while allowing dynamic platform binary packages", () => {
+	const fixture = makeFixture();
+	try {
+		fixture.write("packages/tui-darwin-arm64/package.json", {
+			name: "@codelia/tui-darwin-arm64",
+		});
+		fixture.write("packages/storage/package.json", {
+			name: "@codelia/storage",
+			optionalDependencies: {
+				"@codelia/tui-darwin-arm64": "workspace:*",
+				"@codelia/core": "workspace:*",
+			},
+		});
+		const unusedOptional = fixture.run();
+		assert.equal(unusedOptional.status, 1);
+		assert.match(
+			unusedOptional.stderr,
+			/unused declared workspace deps: @codelia\/core/,
+		);
+		assert.doesNotMatch(unusedOptional.stderr, /@codelia\/tui-darwin-arm64/);
+
+		fixture.write("packages/storage/package.json", {
+			name: "@codelia/storage",
+			optionalDependencies: {
+				"@codelia/tui-darwin-arm64": "workspace:*",
+			},
+		});
+		const allowedPlatform = fixture.run();
+		assert.equal(allowedPlatform.status, 0, allowedPlatform.stderr);
+	} finally {
+		fixture.cleanup();
+	}
+});

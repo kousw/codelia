@@ -196,6 +196,20 @@ export class SessionStateStoreImpl
 		return this.db;
 	}
 
+	async close(): Promise<void> {
+		const pendingDb = this.db;
+		this.db = null;
+		this.schemaInit = null;
+		this.runIndexBackfill = null;
+		if (!pendingDb) return;
+		try {
+			const adapter = await pendingDb;
+			adapter.close();
+		} catch {
+			// If opening the database already failed, there is no open handle to release.
+		}
+	}
+
 	private resolveLegacyPath(sessionId: string): string {
 		return path.join(this.legacyStateDir, `${sessionId}.json`);
 	}

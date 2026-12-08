@@ -248,4 +248,33 @@ describe("@codelia/storage SessionStateStoreImpl", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	test("SessionStateStoreImpl.close() releases SQLite handle idempotently and allows reopening", async () => {
+		const root = await mkdtemp(
+			path.join(os.tmpdir(), "codelia-storage-close-"),
+		);
+		try {
+			const paths = resolveStoragePaths({ rootOverride: root });
+			const store = new SessionStateStoreImpl({ paths });
+			// Closing before DB is ever opened is a safe no-op
+			await store.close();
+
+			await store.save({
+				schema_version: 1,
+				session_id: "sess-close-1",
+				updated_at: "2026-01-01T00:00:00.000Z",
+				messages: [{ role: "user", content: "hello" }],
+			});
+			await store.close();
+			// Calling close() twice is idempotent
+			await store.close();
+
+			// Subsequent operations transparently reopen SQLite
+			const loaded = await store.load("sess-close-1");
+			expect(loaded?.session_id).toBe("sess-close-1");
+			await store.close();
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });

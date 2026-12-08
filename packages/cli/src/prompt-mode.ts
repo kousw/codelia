@@ -169,7 +169,10 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 		? (value as Record<string, unknown>)
 		: undefined;
 
-const harborUiResponse = (
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
+const FORCE_KILL_WAIT_MS = 1_000;
+
+export const harborUiResponse = (
 	value: unknown,
 	runId: string | null,
 	allowShell: boolean,
@@ -189,12 +192,17 @@ const harborUiResponse = (
 			return { ...response, result: { value: null } };
 		case "ui.pick.request": {
 			const params = asRecord(request.params);
+			const isShellApproval =
+				params?.approval === true &&
+				params.escalation === undefined &&
+				(params.approval_subject === "shell" ||
+					(params.approval_subject === undefined &&
+						params.title === "Approve shell?"));
 			const choices =
 				allowShell &&
 				runId !== null &&
 				params?.run_id === runId &&
-				params.approval === true &&
-				params.title === "Approve shell?" &&
+				isShellApproval &&
 				(params.multi === undefined || params.multi === false) &&
 				Array.isArray(params.items)
 					? params.items
@@ -311,6 +319,62 @@ export const runPromptMode = async (
 	>();
 
 	let startupFailure: Error | null = null;
+	let resolveRunDone: (() => void) | null = null;
+	let rejectRunDone: ((error: Error) => void) | null = null;
+	const runDone = new Promise<void>((resolve, reject) => {
+		resolveRunDone = resolve;
+		rejectRunDone = reject;
+	});
+	// Prevent unhandled rejection if startup fails before awaiting runDone.
+	runDone.catch(() => undefined);
+
+	let childClosed = false;
+	const childClosedPromise = new Promise<void>((resolve) => {
+		child.once("close", () => {
+			childClosed = true;
+			resolve();
+		});
+	});
+
+	const shutdownChildGracefully = async (): Promise<void> => {
+		if (childClosed || child.exitCode !== null || child.signalCode !== null) {
+			return;
+		}
+		try {
+			if (!child.stdin.destroyed && !child.stdin.writableEnded) {
+				child.stdin.end();
+			}
+		} catch {
+			// Best-effort EOF signal; fall through to exit wait and signal escalation.
+		}
+		const waitWithTimeout = async (ms: number): Promise<boolean> => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				return await Promise.race([
+					childClosedPromise.then(() => true),
+					new Promise<boolean>((resolve) => {
+						timer = setTimeout(() => resolve(false), ms);
+						timer.unref?.();
+					}),
+				]);
+			} finally {
+				if (timer) clearTimeout(timer);
+			}
+		};
+		if (await waitWithTimeout(GRACEFUL_SHUTDOWN_TIMEOUT_MS)) {
+			return;
+		}
+		if (!child.killed) {
+			child.kill("SIGTERM");
+		}
+		if (await waitWithTimeout(FORCE_KILL_WAIT_MS)) {
+			return;
+		}
+		if (!child.killed) {
+			child.kill("SIGKILL");
+		}
+	};
+
 	const failPending = (error: Error): void => {
 		if (startupFailure) return;
 		startupFailure = error;
@@ -318,6 +382,7 @@ export const runPromptMode = async (
 			pending.reject(error);
 		}
 		pendingResponses.clear();
+		rejectRunDone?.(error);
 	};
 
 	const waitResponse = (id: string): Promise<RpcResponse> => {
@@ -410,17 +475,7 @@ export const runPromptMode = async (
 			) {
 				terminalStatus = params.status;
 				terminalMessage = params.message;
-			}
-			return;
-		}
-		if (value.method === "run.end") {
-			const params = (value.params ?? {}) as {
-				run_id?: string;
-				final?: string;
-			};
-			if (!runId || params.run_id !== runId) return;
-			if (typeof params.final === "string") {
-				finalText = params.final;
+				resolveRunDone?.();
 			}
 			return;
 		}
@@ -575,19 +630,12 @@ export const runPromptMode = async (
 			throw new Error("run.start did not return run_id");
 		}
 
-		await new Promise<void>((resolve, reject) => {
-			const timeout = setInterval(() => {
-				if (terminalStatus) {
-					clearInterval(timeout);
-					resolve();
-					return;
-				}
-				if (startupFailure) {
-					clearInterval(timeout);
-					reject(startupFailure);
-				}
-			}, 50);
-		});
+		if (startupFailure) {
+			throw startupFailure;
+		}
+		if (!terminalStatus) {
+			await runDone;
+		}
 	} catch (error) {
 		cleanupSignalHandlers();
 		console.error(
@@ -595,9 +643,7 @@ export const runPromptMode = async (
 		);
 		return 1;
 	} finally {
-		if (!child.killed) {
-			child.kill();
-		}
+		await shutdownChildGracefully();
 	}
 
 	if (terminalStatus === "completed") {
