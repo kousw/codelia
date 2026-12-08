@@ -946,7 +946,7 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 			};
 			expect(backend.supports(protection)).toBe(true);
 			const script = [
-				"test -t 0 && test -t 1 && echo TTY_OK",
+				"! test -t 0 && test -t 1 && ! read -r _ && echo TTY_OK",
 				"echo DEVTTY_OK > /dev/tty",
 				`if /bin/cat "${path.join(secret, "secret.txt")}" >/dev/null 2>&1; then echo SECRET_LEAKED; else echo SECRET_PROTECTED; fi`,
 				`if /usr/bin/curl -s --max-time 2 "http://127.0.0.1:${addr.port}/" >/dev/null 2>&1; then echo NET_OPEN; else echo NET_BLOCKED; fi`,

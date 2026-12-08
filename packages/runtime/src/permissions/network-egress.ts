@@ -59,18 +59,208 @@ export const networkTargetCoveredByDeny = (
 	denyPatterns.some((deny) => networkPatternCoversTarget(deny, target));
 
 /**
- * Return true if a requested domain or pattern overlaps with any deny pattern
- * in either direction.
+ * Shared-hosting / multi-tenant suffixes and common two-label public suffixes
+ * where a model-requested wildcard (`*.<suffix>`) would grant overly broad
+ * egress to attacker-controlled subdomains. User-authored global config entries
+ * remain permitted at the operator's discretion.
  */
-export const networkTargetConflictsWithDeny = (
-	target: string,
-	denyPatterns: readonly string[],
-): boolean =>
-	denyPatterns.some(
-		(deny) =>
-			networkPatternCoversTarget(deny, target) ||
-			networkPatternCoversTarget(target, deny),
+const DISALLOWED_MODEL_WILDCARD_BASES: ReadonlySet<string> = new Set([
+	// Common multi-label public suffixes
+	"co.uk",
+	"org.uk",
+	"ac.uk",
+	"gov.uk",
+	"co.jp",
+	"ne.jp",
+	"or.jp",
+	"go.jp",
+	"com.au",
+	"net.au",
+	"org.au",
+	"com.br",
+	"co.in",
+	"co.kr",
+	"com.cn",
+	"com.tw",
+	"com.hk",
+	"com.sg",
+	// Multi-tenant shared hosting / tunneling / object storage bases
+	"github.io",
+	"amazonaws.com",
+	"s3.amazonaws.com",
+	"cloudfront.net",
+	"azurewebsites.net",
+	"blob.core.windows.net",
+	"herokuapp.com",
+	"vercel.app",
+	"netlify.app",
+	"pages.dev",
+	"workers.dev",
+	"r2.dev",
+	"appspot.com",
+	"web.app",
+	"firebaseapp.com",
+	"run.app",
+	"fly.dev",
+	"onrender.com",
+	"railway.app",
+	"ngrok.io",
+	"ngrok.app",
+	"ngrok-free.app",
+	"ngrok-free.dev",
+	"trycloudflare.com",
+]);
+
+/**
+ * Return true if a normalized domain pattern is a wildcard targeting a
+ * shared-hosting / multi-tenant or common public suffix base.
+ */
+export const isDisallowedModelWildcard = (pattern: string): boolean => {
+	const normalized = normalizeNetworkDomainPattern(pattern);
+	if (!normalized?.startsWith("*.")) return false;
+	const base = normalized.slice(2);
+	return DISALLOWED_MODEL_WILDCARD_BASES.has(base);
+};
+
+export type ShellNetworkPolicyEvaluation = Readonly<{
+	configuredAllowDomains: readonly string[];
+	configuredDenyDomains: readonly string[];
+	requestedDomains: readonly string[];
+	effectiveAllowDomains: readonly string[];
+	invalidRequestedDomains: boolean;
+	disallowedWildcardRequested: boolean;
+	deniedRequestedDomains: boolean;
+	hasWildcardRequest: boolean;
+	hasAdditionalNetwork: boolean;
+}>;
+
+/**
+ * Evaluate requested per-command `network_allow_domains` against verified
+ * user-owned global `shell.network` policy.
+ *
+ * Security invariants:
+ * - Global `allow_domains` are NEVER implicitly attached to commands that did
+ *   not explicitly request `network_allow_domains` (prevents breaking
+ *   unsupported backends and prevents ambient network exposure on offline runs).
+ * - Pre-approved bypass of additional-network review/confirmation applies only
+ *   when `allowPreApprovedBypass` is true (non-opaque, non-humanOnly,
+ *   non-destructive, non-wildcard request).
+ */
+export const evaluateShellNetworkRequest = (input: {
+	rawRequestedDomains: readonly string[] | undefined;
+	shellNetworkPolicy?: Readonly<{
+		allowDomains?: readonly string[];
+		denyDomains?: readonly string[];
+	}>;
+	sandboxMode: "readonly" | "workspace-write" | "full-access";
+	escalated: boolean;
+	operatorProbe: boolean;
+	origin: string;
+	allowPreApprovedBypass: boolean;
+}): ShellNetworkPolicyEvaluation => {
+	const rawRequested =
+		input.sandboxMode === "full-access" || input.escalated
+			? []
+			: (input.rawRequestedDomains ?? []);
+	let invalidRequestedDomains = false;
+	let disallowedWildcardRequested = false;
+	const requestedDomains: string[] = [];
+
+	for (const rawDomain of rawRequested) {
+		const normalized = normalizeNetworkDomainPattern(rawDomain);
+		if (!normalized) {
+			invalidRequestedDomains = true;
+			continue;
+		}
+		if (isDisallowedModelWildcard(normalized)) {
+			disallowedWildcardRequested = true;
+			continue;
+		}
+		if (!requestedDomains.includes(normalized)) {
+			requestedDomains.push(normalized);
+		}
+	}
+	requestedDomains.sort();
+
+	const configuredDenyDomains = Object.freeze(
+		[
+			...new Set(
+				(input.shellNetworkPolicy?.denyDomains ?? [])
+					.map((entry) => normalizeNetworkDomainPattern(entry))
+					.filter((entry): entry is string => entry !== null),
+			),
+		].sort(),
 	);
+
+	const canUseConfiguredAllow =
+		input.sandboxMode !== "full-access" &&
+		!input.escalated &&
+		!input.operatorProbe &&
+		input.origin !== "child_agent";
+
+	const configuredAllowDomains = Object.freeze(
+		canUseConfiguredAllow
+			? [
+					...new Set(
+						(input.shellNetworkPolicy?.allowDomains ?? [])
+							.map((entry) => normalizeNetworkDomainPattern(entry))
+							.filter(
+								(entry): entry is string =>
+									entry !== null &&
+									!networkTargetCoveredByDeny(entry, configuredDenyDomains),
+							),
+					),
+				].sort()
+			: [],
+	);
+
+	const deniedRequestedDomains = requestedDomains.some((domain) =>
+		networkTargetCoveredByDeny(domain, configuredDenyDomains),
+	);
+	const hasWildcardRequest = requestedDomains.some((domain) =>
+		domain.startsWith("*."),
+	);
+
+	// Effective allowlist is populated strictly from explicit per-command
+	// requests (never ambiently attached to offline commands).
+	const effectiveAllowDomains = Object.freeze(
+		input.sandboxMode === "full-access" ||
+			input.escalated ||
+			input.operatorProbe
+			? []
+			: requestedDomains.filter(
+					(domain) =>
+						!networkTargetCoveredByDeny(domain, configuredDenyDomains),
+				),
+	);
+
+	const allCoveredByConfiguredAllow =
+		requestedDomains.length > 0 &&
+		requestedDomains.every((domain) =>
+			configuredAllowDomains.some((allowed) =>
+				networkPatternCoversTarget(allowed, domain),
+			),
+		);
+
+	const preApproved =
+		allCoveredByConfiguredAllow &&
+		input.allowPreApprovedBypass &&
+		!hasWildcardRequest;
+
+	const hasAdditionalNetwork = requestedDomains.length > 0 && !preApproved;
+
+	return Object.freeze({
+		configuredAllowDomains,
+		configuredDenyDomains,
+		requestedDomains: Object.freeze(requestedDomains),
+		effectiveAllowDomains,
+		invalidRequestedDomains,
+		disallowedWildcardRequested,
+		deniedRequestedDomains,
+		hasWildcardRequest,
+		hasAdditionalNetwork,
+	});
+};
 
 const parseIpv4Octets = (
 	ip: string,
@@ -252,24 +442,26 @@ const defaultHostLookup: HostLookupFn = async (hostname) =>
 
 /**
  * Resolve a hostname on the host and ensure EVERY returned IP address is
- * public (not loopback/private/link-local/metadata/reserved). Returning the
- * validated IP lets the caller connect directly to that IP, preventing DNS
- * rebinding between validation and TCP connect.
+ * public (not loopback/private/link-local/metadata/reserved). Returns all
+ * validated addresses ordered IPv4-first so callers can fall back across
+ * multi-homed records while still pinning TCP connects to validated IPs.
  */
-export const resolveAndValidatePublicHost = async (
+export const resolveAndValidatePublicAddresses = async (
 	hostname: string,
 	options: {
 		lookup?: HostLookupFn;
 		/** Test-only override; never exposed in production configuration. */
 		allowPrivateIpsForTesting?: boolean;
 	} = {},
-): Promise<ResolvedPublicAddress> => {
+): Promise<readonly ResolvedPublicAddress[]> => {
 	const lookup = options.lookup ?? defaultHostLookup;
 	const records = await lookup(hostname);
 	if (!records || records.length === 0) {
 		throw new Error("dns_resolution_empty");
 	}
-	const validated: ResolvedPublicAddress[] = [];
+	const seen = new Set<string>();
+	const ipv4: ResolvedPublicAddress[] = [];
+	const ipv6: ResolvedPublicAddress[] = [];
 	for (const record of records) {
 		const family = record.family === 6 ? 6 : record.family === 4 ? 4 : null;
 		if (!family) throw new Error("dns_invalid_address_family");
@@ -279,13 +471,28 @@ export const resolveAndValidatePublicHost = async (
 		) {
 			throw new Error("blocked_private_ip");
 		}
-		validated.push({ address: record.address, family });
+		const key = `${family}:${record.address}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		const entry = Object.freeze({ address: record.address, family });
+		if (family === 4) ipv4.push(entry);
+		else ipv6.push(entry);
 	}
-	// Prefer IPv4 when both IPv4 and IPv6 are returned, matching typical host routing.
-	const preferred =
-		validated.find((entry) => entry.family === 4) ?? validated[0];
-	if (!preferred) throw new Error("dns_resolution_empty");
-	return preferred;
+	const ordered = [...ipv4, ...ipv6];
+	if (ordered.length === 0) throw new Error("dns_resolution_empty");
+	return Object.freeze(ordered);
+};
+
+export const resolveAndValidatePublicHost = async (
+	hostname: string,
+	options: {
+		lookup?: HostLookupFn;
+		/** Test-only override; never exposed in production configuration. */
+		allowPrivateIpsForTesting?: boolean;
+	} = {},
+): Promise<ResolvedPublicAddress> => {
+	const addresses = await resolveAndValidatePublicAddresses(hostname, options);
+	return addresses[0];
 };
 
 /** Proxy env keys controlled by the runtime when scoped egress proxy is active. */

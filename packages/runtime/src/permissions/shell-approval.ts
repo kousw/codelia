@@ -30,9 +30,8 @@ import {
 } from "./launch-rules";
 import { prepareMcpServiceEnvironment } from "./mcp-service-environment";
 import {
+	evaluateShellNetworkRequest,
 	NETWORK_CEILING_ANY,
-	networkPatternCoversTarget,
-	networkTargetCoveredByDeny,
 	normalizeNetworkDomainPattern,
 } from "./network-egress";
 import type { ApprovalReceiptScope } from "./request-receipts";
@@ -179,6 +178,8 @@ export type ShellAuthorizer = (<T>(
 	classifyConcurrency?: (
 		input: ShellConcurrencyInput,
 	) => ToolCallConcurrency | Promise<ToolCallConcurrency>;
+	/** Pre-configured verified global allow_domains (for display hints on failure). */
+	configuredNetworkAllowDomains?: readonly string[];
 };
 
 const safePreview = (invocation: ShellInvocation): string =>
@@ -445,93 +446,34 @@ export const createShellAuthorizer = ({
 		const externalMutation = effects.humanOnly === "external_mutation";
 		const service = input.origin === "mcp_service";
 		const operatorProbe = input.origin === "startup" || service;
-		const rawRequestedDomains =
-			sandboxMode === "full-access" || escalated
-				? []
-				: (input.networkAllowDomains ?? []);
-		let invalidNetworkDomains = false;
-		const normalizedRequestedDomains: string[] = [];
-		for (const rawDomain of rawRequestedDomains) {
-			const normalized = normalizeNetworkDomainPattern(rawDomain);
-			if (!normalized) {
-				invalidNetworkDomains = true;
-			} else if (!normalizedRequestedDomains.includes(normalized)) {
-				normalizedRequestedDomains.push(normalized);
-			}
-		}
-		normalizedRequestedDomains.sort();
-		const configuredNetworkDenyDomains = Object.freeze(
-			[
-				...new Set(
-					(shellNetworkPolicy?.denyDomains ?? [])
-						.map((entry) => normalizeNetworkDomainPattern(entry))
-						.filter((entry): entry is string => entry !== null),
-				),
-			].sort(),
-		);
-		const canUseConfiguredNetworkAllow =
-			sandboxMode !== "full-access" &&
-			!escalated &&
-			!operatorProbe &&
-			input.origin !== "child_agent";
-		const configuredNetworkAllowDomains = Object.freeze(
-			canUseConfiguredNetworkAllow
-				? [
-						...new Set(
-							(shellNetworkPolicy?.allowDomains ?? [])
-								.map((entry) => normalizeNetworkDomainPattern(entry))
-								.filter(
-									(entry): entry is string =>
-										entry !== null &&
-										!networkTargetCoveredByDeny(
-											entry,
-											configuredNetworkDenyDomains,
-										),
-								),
-						),
-					].sort()
-				: [],
-		);
-		const requestedNetworkDenied = normalizedRequestedDomains.some((domain) =>
-			networkTargetCoveredByDeny(domain, configuredNetworkDenyDomains),
-		);
-		// Apply pre-configured global allow_domains to confined non-investigation
-		// launches (or whenever network_allow_domains was explicitly requested),
-		// keeping pure local-read investigation commands network-off by default.
-		const effectiveNetworkAllowDomains = Object.freeze(
-			sandboxMode === "full-access" || escalated || operatorProbe
-				? []
-				: normalizedRequestedDomains.length > 0
-					? [
-							...new Set([
-								...configuredNetworkAllowDomains,
-								...normalizedRequestedDomains.filter(
-									(domain) =>
-										!networkTargetCoveredByDeny(
-											domain,
-											configuredNetworkDenyDomains,
-										),
-								),
-							]),
-						].sort()
-					: !effects.investigation
-						? [...configuredNetworkAllowDomains]
-						: [],
-		);
-		const hasAdditionalNetwork = normalizedRequestedDomains.some(
-			(domain) =>
-				!configuredNetworkAllowDomains.some((allowed) =>
-					networkPatternCoversTarget(allowed, domain),
-				),
-		);
+		const allowPreApprovedNetworkBypass =
+			!analysis.opaque && !effects.humanOnly && !effects.hasDestructive;
+		const networkEval = evaluateShellNetworkRequest({
+			rawRequestedDomains: input.networkAllowDomains,
+			shellNetworkPolicy,
+			sandboxMode,
+			escalated,
+			operatorProbe,
+			origin: input.origin,
+			allowPreApprovedBypass: allowPreApprovedNetworkBypass,
+		});
+		const {
+			configuredAllowDomains: configuredNetworkAllowDomains,
+			configuredDenyDomains: configuredNetworkDenyDomains,
+			effectiveAllowDomains: effectiveNetworkAllowDomains,
+			invalidRequestedDomains: invalidNetworkDomains,
+			disallowedWildcardRequested,
+			deniedRequestedDomains: requestedNetworkDenied,
+			hasWildcardRequest: networkHasWildcard,
+			hasAdditionalNetwork,
+		} = networkEval;
 		const profile: ShellProtection["profile"] =
 			sandboxMode === "full-access" || escalated
 				? "full-access"
 				: sandboxMode !== "readonly" &&
 						(!effects.investigation ||
 							stdin === "pipe" ||
-							extraWrite.length > 0 ||
-							normalizedRequestedDomains.length > 0) &&
+							extraWrite.length > 0) &&
 						!operatorProbe
 					? "development"
 					: "investigation";
@@ -725,8 +667,14 @@ export const createShellAuthorizer = ({
 			}
 		};
 		const knownCommands =
-			!pty && effects.localRead ? bindKnownCommands() : undefined;
-		const localRead = !pty && effects.localRead && knownCommands !== undefined;
+			!pty && effectiveNetworkAllowDomains.length === 0 && effects.localRead
+				? bindKnownCommands()
+				: undefined;
+		const localRead =
+			!pty &&
+			effectiveNetworkAllowDomains.length === 0 &&
+			effects.localRead &&
+			knownCommands !== undefined;
 		const resource: Resource = Object.freeze(
 			escalated
 				? UNSANDBOXED_SHELL_RESOURCE
@@ -816,9 +764,12 @@ export const createShellAuthorizer = ({
 						)
 						.filter((entry): entry is string => entry !== null)
 						.map((target) => Object.freeze({ operation: "network", target }));
-		const networkGrantResources: Resource[] = configuredNetworkAllowDomains.map(
-			(target) => Object.freeze({ operation: "network", target }),
-		);
+		const networkGrantResources: Resource[] =
+			allowPreApprovedNetworkBypass && !networkHasWildcard
+				? configuredNetworkAllowDomains.map((target) =>
+						Object.freeze({ operation: "network", target }),
+					)
+				: [];
 		const ceiling = Object.freeze([
 			...(workspacePolicy !== "forbid" ? [resource] : []),
 			...(stdinPolicy !== "forbid" ? [stdinResource] : []),
@@ -1285,7 +1236,9 @@ export const createShellAuthorizer = ({
 				? "legacy_deny_rule"
 				: requestedNetworkDenied
 					? "network_domain_denied"
-					: undefined;
+					: disallowedWildcardRequested
+						? "network_wildcard_disallowed"
+						: undefined;
 			const reviewCategory = (
 				autoReview
 					? reviewCoverageDiagnostic === undefined
@@ -1344,6 +1297,10 @@ export const createShellAuthorizer = ({
 				requireAnalysis,
 				autoReview,
 				confinedAutoLaunch: autoLaunch,
+				workspaceGranted:
+					sandboxMode === "workspace-write" &&
+					authority.workspaceWrite === "granted",
+				...(networkHasWildcard ? { networkHasWildcard: true } : {}),
 				...(fullAccessImmediate ? { fullAccessAutoAllow: true } : {}),
 				...(reviewCategory ? { reviewCategory } : {}),
 				...(externalMutation
@@ -1451,6 +1408,7 @@ export const createShellAuthorizer = ({
 			effects,
 			profile,
 			protection,
+			networkHasWildcard,
 			knownCommands,
 			owner,
 			resources,
@@ -1523,6 +1481,7 @@ export const createShellAuthorizer = ({
 			effects,
 			profile,
 			protection,
+			networkHasWildcard,
 			owner,
 			resources,
 			candidate,
@@ -1616,7 +1575,7 @@ export const createShellAuthorizer = ({
 			evaluate,
 			stillCurrent,
 			preview: () =>
-				`${safePreview(invocation).replaceAll("\n", "\n  ")}${escalated && extraProtectedPaths.length > 0 ? "\nWarning: Configured protected paths are not enforced for this unsandboxed command." : ""}\n\nWorking directory: ${cwd}\nStdin: ${stdin}${protection.pty ? "\nTerminal: PTY (stderr merged into stdout)" : ""}\n${escalated ? "OS sandbox off for this command only. It runs as your user with your files, credentials, environment and network; the next command uses the sandbox again." : profile === "full-access" ? "OS sandbox off. The command can access files and the network as your user." : protection.networkAllowDomains?.length ? `Network: scoped proxy only (allowed domains: ${protection.networkAllowDomains.join(", ")}; direct network & private IPs blocked)` : "Network: off"}${profile === "development" ? "\nIn-place edits to ordinary files with existing hard links are visible through those links." : ""}${serviceLaunch ? `\nMCP environment keys: ${serviceLaunch.names.join(", ")}` : ""}`,
+				`${safePreview(invocation).replaceAll("\n", "\n  ")}${escalated && extraProtectedPaths.length > 0 ? "\nWarning: Configured protected paths are not enforced for this unsandboxed command." : ""}${networkHasWildcard ? "\nWarning: Wildcard network domain grants access to any subdomain matching the pattern." : ""}\n\nWorking directory: ${cwd}\nStdin: ${stdin}${protection.pty ? "\nTerminal: PTY (stderr merged into stdout)" : ""}\n${escalated ? "OS sandbox off for this command only. It runs as your user with your files, credentials, environment and network; the next command uses the sandbox again." : profile === "full-access" ? "OS sandbox off. The command can access files and the network as your user." : protection.networkAllowDomains?.length ? `Network: scoped proxy only (allowed domains: ${protection.networkAllowDomains.join(", ")}; direct network & private IPs blocked)` : "Network: off"}${profile === "development" ? "\nIn-place edits to ordinary files with existing hard links are visible through those links." : ""}${serviceLaunch ? `\nMCP environment keys: ${serviceLaunch.names.join(", ")}` : ""}`,
 			signal: input.signal,
 			reviewRetryKey: JSON.stringify([invocation, cwd, profile, resources]),
 			reviewRetryEvidenceKey: input.reviewHistory
@@ -1731,5 +1690,19 @@ export const createShellAuthorizer = ({
 			},
 		});
 	};
-	return Object.assign(authorize, { classifyConcurrency });
+	const configuredNetworkAllowDomains = Object.freeze(
+		[
+			...new Set(
+				(shellNetworkPolicy?.allowDomains ?? [])
+					.map((entry) => normalizeNetworkDomainPattern(entry))
+					.filter((entry): entry is string => entry !== null),
+			),
+		].sort(),
+	);
+	return Object.assign(authorize, {
+		classifyConcurrency,
+		...(configuredNetworkAllowDomains.length > 0
+			? { configuredNetworkAllowDomains }
+			: {}),
+	});
 };

@@ -197,7 +197,7 @@ Configure confined shell behavior. `shell.network` is read **only from verified 
 ```
 
 `shell.network` fields:
-- `allow_domains`: public ASCII DNS hostnames or subdomain wildcards (`*.example.com`, at least two labels) pre-granted for confined non-investigation shell commands via Codelia's ephemeral loopback HTTP/HTTPS `CONNECT` egress proxy. IP literals, `localhost`, `.local`, `.internal`, ports, and schemes are rejected.
+- `allow_domains`: public ASCII DNS hostnames or subdomain wildcards (`*.example.com`, at least two labels) that pre-approve explicit `network_allow_domains` requests on non-opaque, non-destructive, non-`external_mutation` confined shell commands via Codelia's ephemeral loopback HTTP/HTTPS `CONNECT` egress proxy (never attached implicitly to offline commands). IP literals, `localhost`, `.local`, `.internal`, ports, and schemes are rejected.
 - `deny_domains`: domain patterns blocked before confirmation and enforced by the proxy ahead of `allow_domains` (can carve out exceptions from broader wildcard allows).
 
 ### `permissions`

@@ -395,4 +395,56 @@ describe("startShellTask", () => {
 		expect(result.state).toBe("completed");
 		expect(result.result?.stdout).toBe("日本語テスト🚀\n");
 	});
+
+	test("retains spilled prefix monotonically when output exceeds maxOutputBytes and reports accurate live snapshot metadata", async () => {
+		let savedContent = "";
+		let savedBytes = 0;
+		const child = createFakeChild();
+		const task = startShellTask({
+			taskId: "task-monotonic-cap",
+			command: "generate past cap",
+			cwd: process.cwd(),
+			spillThresholdBytes: 1024,
+			maxOutputBytes: 4096,
+			outputCache: {
+				save: async () => {
+					throw new Error("saveFile should be used for spilled-capped output");
+				},
+				saveFile: async (record) => {
+					savedContent = await Bun.file(record.file_path).text();
+					savedBytes = record.byte_size;
+					return {
+						id: "cache-monotonic",
+						byte_size: record.byte_size,
+						line_count: record.line_count,
+					};
+				},
+			},
+			spawnProcess: () => child as never,
+		});
+
+		(child.stdout as PassThrough).write(Buffer.from("HEAD_MARKER\n", "utf8"));
+		const line = Buffer.from(`${"a".repeat(127)}\n`, "utf8"); // 128 bytes/line
+		for (let i = 0; i < 120; i += 1) {
+			// ~15 KiB > 4 KiB cap
+			(child.stdout as PassThrough).write(line);
+		}
+		(child.stdout as PassThrough).end(Buffer.from("TAIL_MARKER\n", "utf8"));
+
+		const snapshot = await task.readOutputSnapshot?.("stdout");
+		expect(snapshot).toBeDefined();
+		expect(snapshot?.totalBytes).toBeGreaterThan(15_000);
+		expect(snapshot?.totalLines).toBeGreaterThanOrEqual(122);
+		expect(snapshot?.text).toContain("TAIL_MARKER");
+
+		child.emit("close", 0, null);
+		const result = await task.wait;
+		expect(result.state).toBe("completed");
+		expect(result.result?.stdout_cache_id).toBe("cache-monotonic");
+		// Monotonic: full 4 KiB spilled prefix is retained (NOT discarded down to head/tail 1 KiB).
+		expect(savedBytes).toBeGreaterThan(4096);
+		expect(savedContent.startsWith("HEAD_MARKER\n")).toBe(true);
+		expect(savedContent).toContain("output exceeded retained cap");
+		expect(savedContent.endsWith("TAIL_MARKER\n")).toBe(true);
+	});
 });

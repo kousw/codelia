@@ -74,28 +74,48 @@ const formatLineNumber = (value: number): string =>
 
 const readInlineOutput = (
 	content: string,
-	options: { offset?: number; limit?: number },
+	options: { offset?: number; limit?: number; baseLineOffset?: number },
 ): string => {
+	const baseLineOffset = options.baseLineOffset ?? 0;
 	const lines = content.split(/\r?\n/);
-	const offset = options.offset ?? 0;
+	const totalLines = baseLineOffset + lines.length;
+	const requestedOffset = options.offset ?? baseLineOffset;
 	const limit = options.limit ?? lines.length;
-	if (offset >= lines.length) {
+	if (requestedOffset >= totalLines) {
 		return "Offset exceeds output length.";
 	}
+	if (requestedOffset < baseLineOffset) {
+		const availableStart = baseLineOffset + 1;
+		return `Lines 1..${baseLineOffset} spilled past the live tail window while running; live tail starts at line ${availableStart} (full output is available via cache after completion).`;
+	}
+	const localOffset = requestedOffset - baseLineOffset;
 	return lines
-		.slice(offset, offset + limit)
-		.map((line, index) => `${formatLineNumber(offset + index + 1)}  ${line}`)
+		.slice(localOffset, localOffset + limit)
+		.map(
+			(line, index) =>
+				`${formatLineNumber(requestedOffset + index + 1)}  ${line}`,
+		)
 		.join("\n");
 };
 
 const readInlineOutputLine = (
 	content: string,
-	options: { line_number: number; char_offset?: number; char_limit?: number },
+	options: {
+		line_number: number;
+		char_offset?: number;
+		char_limit?: number;
+		baseLineOffset?: number;
+	},
 ): string => {
+	const baseLineOffset = options.baseLineOffset ?? 0;
 	const lines = content.split(/\r?\n/);
-	const lineIndex = options.line_number - 1;
+	const totalLines = baseLineOffset + lines.length;
+	const lineIndex = options.line_number - 1 - baseLineOffset;
+	if (options.line_number - 1 < baseLineOffset) {
+		return `Line ${options.line_number} spilled past the live tail window while running (live tail starts at line ${baseLineOffset + 1}; full output is available via cache after completion).`;
+	}
 	if (lineIndex < 0 || lineIndex >= lines.length) {
-		return `Line number out of range: ${options.line_number} (total ${lines.length})`;
+		return `Line number out of range: ${options.line_number} (total ${totalLines})`;
 	}
 	const line = lines[lineIndex] ?? "";
 	const charOffset = Math.max(0, options.char_offset ?? 0);
@@ -634,13 +654,13 @@ export const createShellHandlers = ({
 				parsed.stream === "stdout"
 					? (task.result?.stdout ?? "")
 					: (task.result?.stderr ?? "");
-			const liveContent = await shellTaskManager.readOutput(
+			const liveSnapshot = await shellTaskManager.readOutputSnapshot(
 				parsed.taskId,
 				parsed.stream,
 			);
 			if (
 				!cacheId &&
-				liveContent === null &&
+				liveSnapshot === null &&
 				!isTerminalTaskState(task.state)
 			) {
 				sendError(id, {
@@ -649,7 +669,8 @@ export const createShellHandlers = ({
 				});
 				return;
 			}
-			const inlineContent = liveContent ?? retainedContent;
+			const inlineContent = liveSnapshot?.text ?? retainedContent;
+			const baseLineOffset = liveSnapshot?.omittedLines ?? 0;
 			const content = cacheId
 				? parsed.lineNumber !== undefined
 					? await shellOutputCache.readLine(cacheId, {
@@ -666,10 +687,12 @@ export const createShellHandlers = ({
 							line_number: parsed.lineNumber,
 							char_offset: parsed.charOffset,
 							char_limit: parsed.charLimit,
+							baseLineOffset,
 						})
 					: readInlineOutput(inlineContent, {
 							offset: parsed.offset,
 							limit: parsed.limit,
+							baseLineOffset,
 						});
 			const result: ShellOutputResult = {
 				task_id: parsed.taskId,

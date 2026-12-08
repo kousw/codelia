@@ -128,11 +128,11 @@ describe.skipIf(process.platform === "win32")("shell PTY support", () => {
 		});
 		const ctx = createToolContext();
 
-		// 1) Foreground pty=true with stdin_mode=closed verifies TTY + /dev/tty + stderr merge.
+		// 1) Foreground pty=true with stdin_mode=closed verifies /dev/null stdin EOF + TTY stdout/stderr + /dev/tty.
 		const fgResult = await shellTool.executeRaw(
 			JSON.stringify({
 				command:
-					"test -t 0 && test -t 1 && echo STDOUT_TTY && echo STDERR_TTY >&2 && echo DEVTTY_OK > /dev/tty",
+					"! test -t 0 && test -t 1 && ! read -r _ && echo STDOUT_TTY && echo STDERR_TTY >&2 && echo DEVTTY_OK > /dev/tty",
 				pty: true,
 			}),
 			ctx,

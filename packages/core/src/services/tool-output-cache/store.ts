@@ -42,6 +42,11 @@ export type ToolOutputCacheStore = {
 	saveFile?: (
 		record: ToolOutputCacheFileRecord,
 	) => Promise<ToolOutputRef> | ToolOutputRef;
+	/**
+	 * Optional directory on the same filesystem as the cache store where callers
+	 * can stage private spill files for atomic same-FS `saveFile` rename.
+	 */
+	getSpillParentDir?: () => string;
 	read?: (
 		refId: string,
 		options?: ToolOutputCacheReadOptions,

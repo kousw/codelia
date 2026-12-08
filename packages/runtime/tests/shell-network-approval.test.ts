@@ -359,4 +359,163 @@ describe("scoped network egress approval and lifecycle", () => {
 			}),
 		).toBe("exclusive");
 	});
+
+	test("never bypasses ungranted workspaceWrite=confirm into Auto Review when global network or stdin grants exist", async () => {
+		for (const variant of [
+			{
+				label: "network allow only",
+				stdinPipe: "forbid" as const,
+				shellNetworkPolicy: { allowDomains: ["registry.npmjs.org"] },
+			},
+			{
+				label: "stdin grant only",
+				stdinPipe: "granted" as const,
+				shellNetworkPolicy: undefined,
+			},
+			{
+				label: "both network allow and stdin grant",
+				stdinPipe: "granted" as const,
+				shellNetworkPolicy: { allowDomains: ["registry.npmjs.org"] },
+			},
+		]) {
+			const launches: ShellProtection[] = [];
+			const reviews: string[] = [];
+			const prompts: string[] = [];
+			const authorize = createShellAuthorizer({
+				root,
+				sandboxMode: "workspace-write",
+				authority: {
+					investigation: true,
+					workspaceWrite: "confirm",
+					stdinPipe: variant.stdinPipe,
+					networkEgressCeiling: [NETWORK_CEILING_ANY],
+				},
+				shellNetworkPolicy: variant.shellNetworkPolicy,
+				autoReviewEnabled: () => true,
+				resolveSource: fixedBash,
+				backend: createRecordingBackend({
+					supportsNetworkEgressProxy: true,
+					launches,
+				}),
+				dispatcher: new ApprovalDispatcher({
+					confirmation: {
+						confirm: async (request) => {
+							prompts.push(request.preview);
+							return {
+								requestId: request.requestId,
+								choice: "allow_once",
+							};
+						},
+					},
+					review: {
+						categories: ["local_shell"],
+						buildEvidence: async (request) =>
+							buildLocalShellEvidence(request, root, {
+								original: "Install dependencies.",
+								corrections: [],
+							}),
+						review: async (_packet, _signal, request) => {
+							reviews.push(request.id);
+							return {
+								request_id: request.id,
+								decision: "allow_once",
+								reason: "should not be called",
+							};
+						},
+					},
+				}),
+			});
+			await authorize(
+				{
+					cwd: root,
+					source: "npm install",
+					origin: "parent_agent",
+				},
+				(admission) => admission("task-ungranted"),
+			);
+			expect(reviews, variant.label).toHaveLength(0);
+			expect(prompts, variant.label).toHaveLength(1);
+		}
+	});
+
+	test("never attaches global allow_domains implicitly to offline commands and keeps unsupported backends working", async () => {
+		const unsupported = setup({
+			supportsNetworkEgressProxy: false,
+			confinedAutoLaunch: true,
+			shellNetworkPolicy: {
+				allowDomains: ["registry.npmjs.org"],
+			},
+		});
+		// Offline command without networkAllowDomains succeeds even on a backend without proxy support.
+		await unsupported.run({
+			source: "bun test",
+			networkAllowDomains: undefined,
+		});
+		expect(unsupported.launches).toHaveLength(1);
+		expect(unsupported.launches[0].networkAllowDomains).toBeUndefined();
+		expect(unsupported.proxyStarts).toHaveLength(0);
+	});
+
+	test("requires review/confirmation for external_mutation or opaque commands even on pre-approved global domains", async () => {
+		const ctx = setup({
+			confinedAutoLaunch: true,
+			autoReview: true,
+			shellNetworkPolicy: {
+				allowDomains: ["registry.npmjs.org"],
+			},
+		});
+		// npm publish is external_mutation -> cannot bypass via pre-approved global allow_domains.
+		await ctx.run({
+			source: "npm publish",
+			networkAllowDomains: ["registry.npmjs.org"],
+		});
+		expect(ctx.reviews).toHaveLength(1);
+		expect(ctx.launches).toHaveLength(1);
+
+		// Opaque/indirect command -> cannot bypass via pre-approved global allow_domains, and stays human-confirmed.
+		await ctx.run({
+			source: 'bash -c "npm install"',
+			networkAllowDomains: ["registry.npmjs.org"],
+		});
+		expect(ctx.prompts).toHaveLength(1);
+	});
+
+	test("keeps investigation FS profile read-only when network_allow_domains is requested on an investigation command", async () => {
+		const ctx = setup({ autoReview: true });
+		await ctx.run({
+			source: "git status",
+			networkAllowDomains: ["api.github.com"],
+		});
+		expect(ctx.reviews).toHaveLength(1);
+		expect(ctx.launches).toHaveLength(1);
+		expect(ctx.launches[0].profile).toBe("investigation");
+		expect(ctx.launches[0].writeRoots).toEqual([]);
+		expect(ctx.launches[0].networkAllowDomains).toEqual(["api.github.com"]);
+	});
+
+	test("keeps model wildcard requests strictly human-confirmed and rejects shared-hosting wildcards upfront", async () => {
+		const ctx = setup({ autoReview: true });
+		await ctx.run({
+			source: "npm install",
+			networkAllowDomains: ["*.githubusercontent.com"],
+		});
+		expect(ctx.reviews).toHaveLength(0);
+		expect(ctx.prompts).toHaveLength(1);
+		expect(ctx.prompts[0].preview).toContain("Wildcard network domain");
+
+		for (const disallowed of [
+			"*.github.io",
+			"*.amazonaws.com",
+			"*.co.uk",
+			"*.ngrok-free.app",
+		]) {
+			await expect(
+				ctx.run({
+					source: "curl https://example.github.io",
+					networkAllowDomains: [disallowed],
+				}),
+			).rejects.toThrow(/network_wildcard_disallowed|denied/i);
+		}
+		expect(ctx.prompts).toHaveLength(1);
+	});
 });

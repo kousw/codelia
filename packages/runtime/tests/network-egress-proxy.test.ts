@@ -8,7 +8,7 @@ import {
 import {
 	isBlockedIpAddress,
 	networkPatternCoversTarget,
-	networkTargetConflictsWithDeny,
+	networkTargetCoveredByDeny,
 	normalizeNetworkDomainPattern,
 	normalizeNetworkHostname,
 	resolveAndValidatePublicHost,
@@ -100,10 +100,10 @@ describe("network-egress domain and IP validation", () => {
 			),
 		).toBe(false);
 		expect(
-			networkTargetConflictsWithDeny("*.example.com", ["evil.example.com"]),
-		).toBe(true);
+			networkTargetCoveredByDeny("*.example.com", ["evil.example.com"]),
+		).toBe(false);
 		expect(
-			networkTargetConflictsWithDeny("evil.example.com", ["*.example.com"]),
+			networkTargetCoveredByDeny("evil.example.com", ["*.example.com"]),
 		).toBe(true);
 	});
 
@@ -298,6 +298,7 @@ describe("startNetworkEgressProxy", () => {
 				allowDomains: ["api.example.com"],
 				allowedConnectPorts: [echoAddr.port],
 				allowPrivateIpsForTesting: true,
+				requireTlsSni: false,
 				lookup: async () => [{ address: "127.0.0.1", family: 4 }],
 			}),
 		);
@@ -360,5 +361,193 @@ describe("startNetworkEgressProxy", () => {
 				reason: "blocked_private_ip",
 			},
 		]);
+	});
+
+	test("verifies TLS ClientHello SNI on CONNECT (including fragmented 2 KiB ClientHello) and blocks domain fronting", async () => {
+		const buildClientHello = (sni: string | null, padBytes = 0): Buffer => {
+			const extensions: Buffer[] = [];
+			if (sni !== null) {
+				const hostBuf = Buffer.from(sni, "ascii");
+				const sniEntry = Buffer.alloc(3 + hostBuf.length);
+				sniEntry[0] = 0x00;
+				sniEntry.writeUInt16BE(hostBuf.length, 1);
+				hostBuf.copy(sniEntry, 3);
+				const sniList = Buffer.alloc(2 + sniEntry.length);
+				sniList.writeUInt16BE(sniEntry.length, 0);
+				sniEntry.copy(sniList, 2);
+				const ext = Buffer.alloc(4 + sniList.length);
+				ext.writeUInt16BE(0x0000, 0);
+				ext.writeUInt16BE(sniList.length, 2);
+				sniList.copy(ext, 4);
+				extensions.push(ext);
+			}
+			if (padBytes > 0) {
+				const padExt = Buffer.alloc(4 + padBytes);
+				padExt.writeUInt16BE(0x0015, 0); // padding extension
+				padExt.writeUInt16BE(padBytes, 2);
+				extensions.push(padExt);
+			}
+			const extPayload = Buffer.concat(extensions);
+			const body = Buffer.concat([
+				Buffer.from([0x03, 0x03]), // TLS 1.2
+				Buffer.alloc(32, 0x11), // random
+				Buffer.from([0x00]), // session_id len
+				Buffer.from([0x00, 0x02, 0x13, 0x01]), // cipher_suites
+				Buffer.from([0x01, 0x00]), // compression_methods
+				Buffer.from([
+					(extPayload.length >> 8) & 0xff,
+					extPayload.length & 0xff,
+				]),
+				extPayload,
+			]);
+			const handshake = Buffer.alloc(4 + body.length);
+			handshake[0] = 0x01; // ClientHello
+			handshake[1] = (body.length >> 16) & 0xff;
+			handshake[2] = (body.length >> 8) & 0xff;
+			handshake[3] = body.length & 0xff;
+			body.copy(handshake, 4);
+			const record = Buffer.alloc(5 + handshake.length);
+			record[0] = 0x16;
+			record[1] = 0x03;
+			record[2] = 0x01;
+			record.writeUInt16BE(handshake.length, 3);
+			handshake.copy(record, 5);
+			return record;
+		};
+
+		let upstreamHits = 0;
+		const tlsSink = net.createServer((socket) => {
+			upstreamHits += 1;
+			socket.once("data", () => {
+				socket.write("UPSTREAM_OK");
+				socket.end();
+			});
+		});
+		await new Promise<void>((resolve) =>
+			tlsSink.listen(0, "127.0.0.1", resolve),
+		);
+		const sinkAddr = tlsSink.address();
+		if (!sinkAddr || typeof sinkAddr === "string")
+			throw new Error("bind failed");
+		closers.push(
+			() => new Promise<void>((resolve) => tlsSink.close(() => resolve())),
+		);
+
+		const proxy = trackProxy(
+			await startNetworkEgressProxy({
+				allowDomains: ["api.example.com"],
+				allowedConnectPorts: [sinkAddr.port],
+				allowPrivateIpsForTesting: true,
+				// requireTlsSni defaults to true!
+				lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+			}),
+		);
+
+		const runConnectWithPayload = async (chunks: Buffer[]): Promise<string> =>
+			new Promise((resolve, reject) => {
+				const socket = net.connect(
+					{ host: "127.0.0.1", port: proxy.port },
+					() => {
+						socket.write(
+							`CONNECT api.example.com:${sinkAddr.port} HTTP/1.1\r\nHost: api.example.com:${sinkAddr.port}\r\n\r\n`,
+						);
+					},
+				);
+				let established = false;
+				let received = "";
+				socket.on("data", (chunk) => {
+					received += chunk.toString("utf8");
+					if (!established && received.includes("\r\n\r\n")) {
+						established = true;
+						let idx = 0;
+						const sendNext = () => {
+							if (idx >= chunks.length) return;
+							socket.write(chunks[idx]);
+							idx += 1;
+							if (idx < chunks.length) setTimeout(sendNext, 10);
+						};
+						sendNext();
+					}
+				});
+				socket.once("close", () => resolve(received));
+				socket.once("error", reject);
+			});
+
+		// 1) Matching SNI split across 3 TCP segments (~2 KiB padded ClientHello like Go X25519MLKEM768) succeeds.
+		const bigHello = buildClientHello("api.example.com", 2048);
+		const okRes = await runConnectWithPayload([
+			bigHello.subarray(0, 200),
+			bigHello.subarray(200, 1200),
+			bigHello.subarray(1200),
+		]);
+		expect(okRes).toContain("UPSTREAM_OK");
+		expect(upstreamHits).toBe(1);
+
+		// 2) Mismatched SNI (domain fronting) is blocked BEFORE dialing upstream.
+		const mismatchRes = await runConnectWithPayload([
+			buildClientHello("evil.example.com"),
+		]);
+		expect(mismatchRes).not.toContain("UPSTREAM_OK");
+		expect(upstreamHits).toBe(1);
+
+		// 3) Plain non-TLS payload on CONNECT is blocked BEFORE dialing upstream.
+		const plainRes = await runConnectWithPayload([
+			Buffer.from("GET / HTTP/1.1\r\n\r\n"),
+		]);
+		expect(plainRes).not.toContain("UPSTREAM_OK");
+		expect(upstreamHits).toBe(1);
+
+		expect(proxy.getBlockedAttempts()).toContainEqual({
+			host: "api.example.com",
+			port: sinkAddr.port,
+			method: "CONNECT",
+			reason: "sni_mismatch",
+		});
+	});
+
+	test("falls back to next validated IP address on connect failure and strips hop-by-hop response headers", async () => {
+		const upstream = http.createServer((_req, res) => {
+			res.writeHead(200, {
+				"Content-Type": "text/plain",
+				Connection: "keep-alive, x-custom-hop",
+				"x-custom-hop": "should-be-stripped",
+				"x-safe": "preserved",
+			});
+			res.end("MULTI_IP_OK");
+		});
+		await new Promise<void>((resolve) =>
+			upstream.listen(0, "127.0.0.1", resolve),
+		);
+		const addr = upstream.address();
+		if (!addr || typeof addr === "string") throw new Error("bind failed");
+		closers.push(
+			() => new Promise<void>((resolve) => upstream.close(() => resolve())),
+		);
+
+		let lookupCalls = 0;
+		const proxy = trackProxy(
+			await startNetworkEgressProxy({
+				allowDomains: ["registry.example.com"],
+				allowedHttpPorts: [addr.port],
+				allowPrivateIpsForTesting: true,
+				lookup: async () => {
+					lookupCalls += 1;
+					// First IP is unreachable on this port (127.0.0.2 or ::1), second is listening 127.0.0.1.
+					return [
+						{ address: "::1", family: 6 },
+						{ address: "127.0.0.1", family: 4 },
+					];
+				},
+			}),
+		);
+
+		const raw = await sendRawHttp(
+			proxy.port,
+			`GET http://registry.example.com:${addr.port}/ok HTTP/1.1\r\nHost: registry.example.com:${addr.port}\r\nConnection: close\r\n\r\n`,
+		);
+		expect(raw).toContain("MULTI_IP_OK");
+		expect(raw.toLowerCase()).toContain("x-safe: preserved");
+		expect(raw.toLowerCase()).not.toContain("x-custom-hop");
+		expect(lookupCalls).toBe(1);
 	});
 });

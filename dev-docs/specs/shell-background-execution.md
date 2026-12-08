@@ -98,20 +98,22 @@ completion remain separate through `shell_logs` and `shell_wait`.
 
 ### 2.5 Opt-in sandboxed PTY (`pty=true`)
 
-The agent-facing `shell` tool supports an opt-in `pty=true` flag for TTY-dependent commands (programs checking `isatty`, interactive prompts, progress/REPL flows) on POSIX backends that declare `supportsPty` (macOS Seatbelt/MXC, Linux MXC Bubblewrap, and `full-access` POSIX user shells).
+The agent-facing `shell` tool supports an opt-in `pty=true` flag for TTY-dependent commands (programs checking `isatty`, interactive prompts, progress/REPL flows) on POSIX backends that declare `supportsPty` (macOS Seatbelt/MXC and `full-access` POSIX user shells).
 
 - PTY allocation is executed **inside** the OS sandbox via the verified `codelia-helper pty` subcommand (`posix_openpt` / `setsid` / `TIOCSCTTY`), so all filesystem, protected-path, and network restrictions remain enforced.
-- Under PTY, child `stderr` is merged into `stdout` by the terminal driver; interactive writes continue to use `detached_wait=true` + `stdin_mode="pipe"` + `shell_stdin_write`.
+- Under PTY, child `stderr` is merged into `stdout` by the terminal driver; when `stdin_mode="closed"`, child `stdin` is bound to `/dev/null` (with `GIT_TERMINAL_PROMPT=0` if unset) so stdin readers receive immediate EOF while `stdout`/`stderr` and `/dev/tty` remain attached to the PTY. Interactive writes continue to use `detached_wait=true` + `stdin_mode="pipe"` + `shell_stdin_write`.
+- `codelia-helper pty` multiplexes PTY I/O via a single `poll` loop with a bounded outbound queue, escalates `SIGTERM` to child-group `SIGKILL` within 800ms (faster than the runtime's 2s force-kill window), terminates the child group on parent death (`EPIPE` / `getppid` change), and re-raises terminating signals so `signal` metadata stays consistent with non-PTY launches.
 - PTY launches are always scheduled with `exclusive` concurrency, never bypass approval via `localRead` or saved launch rules, and are rejected for `child_agent` and `mcp_service` origins.
-- Unsupported backends (Linux gVisor `runsc`, Windows) fail closed with `sandbox_unavailable` when `pty=true` is requested. Full TUI terminal-attach / raw binary resize RPCs remain out of scope.
+- Unsupported backends (Linux MXC Bubblewrap until live Linux CI e2e verification is added, Linux gVisor `runsc`, Windows) fail closed with `sandbox_unavailable` when `pty=true` is requested. Full TUI terminal-attach / raw binary resize RPCs remain out of scope.
 
 ### 2.6 Large-output spill and rolling retention
 
 Shell execution never sends `SIGTERM` merely because a command emits large output:
 
-- Per-stream capture stays in memory up to 1 MiB, then spills to a private `0700` temp file up to a 64 MiB spill cap before switching to bounded head + rolling tail retention (preserving UTF-8 boundaries and recording an explicit omission marker).
-- On completion, spilled streams are committed into `tool_output_cache` via file-backed storage (`saveFile`) so `shell_logs`, `shell.output`, and inline excerpt formatting stay compatible while keeping runtime heap usage bounded.
-- If disk spill fails (e.g. `ENOSPC`), capture degrades safely in memory to bounded rolling retention without killing the running command, and temporary spill directories are always cleaned up on exit/cancellation.
+- Per-stream capture stays in memory up to 4 MiB, then spills to a private `0600` file under the cache store's same-filesystem spill directory up to a 64 MiB prefix cap.
+- If output exceeds 64 MiB, the full 64 MiB prefix stays on disk (monotonic retention) while a rolling 512 KiB tail is tracked in memory and appended with an explicit omission marker on completion before atomic `saveFile` commit into `tool_output_cache`.
+- Live `shell_logs` / `shell.output` reads during execution report accurate total bytes, total lines, and absolute line offsets via `readOutputSnapshot`.
+- If disk spill fails (e.g. `ENOSPC`), capture degrades safely in memory to bounded rolling retention without killing the running command; temporary spill directories are cleaned up on exit/cancellation and dead-PID orphans are swept automatically.
 
 ---
 

@@ -6,8 +6,10 @@ import {
 	type HostLookupFn,
 	networkPatternCoversTarget,
 	normalizeNetworkHostname,
-	resolveAndValidatePublicHost,
+	type ResolvedPublicAddress,
+	resolveAndValidatePublicAddresses,
 } from "./network-egress";
+import { DEFAULT_TLS_SNI_TIMEOUT_MS, peekTlsClientHelloSni } from "./tls-sni";
 
 const DEFAULT_ALLOWED_CONNECT_PORTS: ReadonlySet<number> = new Set([443]);
 const DEFAULT_ALLOWED_HTTP_PORTS: ReadonlySet<number> = new Set([80, 443]);
@@ -38,6 +40,7 @@ export type BlockedNetworkAttempt = Readonly<{
 		| "port_not_allowed"
 		| "blocked_private_ip"
 		| "host_header_mismatch"
+		| "sni_mismatch"
 		| "dns_error";
 }>;
 
@@ -60,6 +63,14 @@ export type NetworkEgressProxyOptions = {
 	allowedHttpPorts?: readonly number[];
 	/** Test-only override allowing loopback/private resolved IPs. */
 	allowPrivateIpsForTesting?: boolean;
+	/**
+	 * Require a valid TLS ClientHello whose SNI matches the CONNECT target host
+	 * before forwarding traffic upstream (default: true). Set to false only in
+	 * tests exercising raw non-TLS TCP tunnels.
+	 */
+	requireTlsSni?: boolean;
+	/** Timeout in ms while peeking TLS ClientHello bytes (default: 5s). */
+	tlsSniTimeoutMs?: number;
 	/** Max concurrent tunnels/requests (default 64). */
 	maxConcurrentConnections?: number;
 	/** Upstream connect timeout in ms (default 15s). */
@@ -72,14 +83,12 @@ const parseAuthority = (
 ): { host: string; port: number } | null => {
 	const trimmed = raw.trim();
 	if (!trimmed || /[\s/\\@?]/.test(trimmed)) return null;
-	// Reject bracketed IPv6 literals directly.
 	if (trimmed.startsWith("[")) return null;
 	const colon = trimmed.indexOf(":");
 	if (colon === -1) {
 		if (defaultPort === undefined) return null;
 		return { host: trimmed, port: defaultPort };
 	}
-	// Multiple colons indicate raw IPv6 or malformed authority.
 	if (trimmed.indexOf(":", colon + 1) !== -1) return null;
 	const host = trimmed.slice(0, colon);
 	const portText = trimmed.slice(colon + 1);
@@ -89,17 +98,9 @@ const parseAuthority = (
 	return { host, port };
 };
 
-const parseHostHeader = (
-	header: string | undefined,
-	defaultPort: number,
-): { host: string; port: number } | null => {
-	if (!header) return null;
-	return parseAuthority(header, defaultPort);
-};
-
-const sanitizeForwardHeaders = (
+const stripHopByHopHeaders = (
 	rawHeaders: http.IncomingHttpHeaders,
-	hostHeader: string,
+	options: { hostHeader?: string } = {},
 ): http.OutgoingHttpHeaders => {
 	const connectionTokens = new Set(
 		String(rawHeaders.connection ?? "")
@@ -112,10 +113,12 @@ const sanitizeForwardHeaders = (
 		if (value === undefined) continue;
 		const lower = key.toLowerCase();
 		if (HOP_BY_HOP_HEADERS.has(lower) || connectionTokens.has(lower)) continue;
-		if (lower === "host") continue;
+		if (options.hostHeader !== undefined && lower === "host") continue;
 		out[key] = value;
 	}
-	out.host = hostHeader;
+	if (options.hostHeader !== undefined) {
+		out.host = options.hostHeader;
+	}
 	return out;
 };
 
@@ -140,6 +143,71 @@ const writeRawHttpError = (
 	}
 };
 
+/**
+ * Connect sequentially across validated public IP addresses (IPv4-first) so a
+ * single unreachable A/AAAA record falls back to the next validated address
+ * without re-querying DNS (preserving anti-DNS-rebinding pinning).
+ */
+const connectToValidatedAddresses = async (
+	addresses: readonly ResolvedPublicAddress[],
+	port: number,
+	timeoutMs: number,
+	trackSocket: (socket: net.Socket | Duplex) => void,
+	isAborted: () => boolean,
+): Promise<net.Socket> => {
+	let lastError: Error = new Error("upstream_connect_failed");
+	const perAttemptTimeout = Math.max(
+		1_000,
+		Math.floor(timeoutMs / Math.max(1, addresses.length)),
+	);
+
+	for (const addr of addresses) {
+		if (isAborted()) {
+			throw new Error("proxy_aborted");
+		}
+		try {
+			const socket = await new Promise<net.Socket>((resolve, reject) => {
+				const sock = net.connect({
+					host: addr.address,
+					port,
+					family: addr.family,
+				});
+				trackSocket(sock);
+				const timer = setTimeout(() => {
+					sock.destroy(new Error("upstream_connect_timeout"));
+				}, perAttemptTimeout);
+				const onConnect = () => {
+					clearTimeout(timer);
+					sock.off("error", onError);
+					resolve(sock);
+				};
+				const onError = (err: Error) => {
+					clearTimeout(timer);
+					sock.off("connect", onConnect);
+					sock.destroy();
+					reject(err);
+				};
+				sock.once("connect", onConnect);
+				sock.once("error", onError);
+			});
+			return socket;
+		} catch (error) {
+			lastError =
+				error instanceof Error ? error : new Error("upstream_connect_failed");
+		}
+	}
+	throw lastError;
+};
+
+type PolicyCheckResult =
+	| { ok: true; hostname: string; port: number }
+	| {
+			ok: false;
+			status: number;
+			reason: BlockedNetworkAttempt["reason"];
+			message: string;
+	  };
+
 export async function startNetworkEgressProxy(
 	options: NetworkEgressProxyOptions,
 ): Promise<NetworkEgressProxyHandle> {
@@ -153,6 +221,8 @@ export async function startNetworkEgressProxy(
 	const allowedHttpPorts = options.allowedHttpPorts
 		? new Set(options.allowedHttpPorts)
 		: DEFAULT_ALLOWED_HTTP_PORTS;
+	const requireTlsSni = options.requireTlsSni ?? true;
+	const tlsSniTimeoutMs = options.tlsSniTimeoutMs ?? DEFAULT_TLS_SNI_TIMEOUT_MS;
 	const maxConnections =
 		options.maxConcurrentConnections ?? MAX_CONCURRENT_CONNECTIONS;
 	const connectTimeoutMs =
@@ -186,18 +256,11 @@ export async function startNetworkEgressProxy(
 		port: number,
 		method: string,
 		allowedPorts: ReadonlySet<number>,
-	):
-		| { ok: true; hostname: string; port: number }
-		| {
-				ok: false;
-				status: number;
-				reason: BlockedNetworkAttempt["reason"];
-				message: string;
-		  } => {
+	): PolicyCheckResult => {
 		const hostname = normalizeNetworkHostname(rawHost);
 		if (!hostname) {
 			recordBlocked({
-				host: rawHost.slice(0, 128),
+				host: "<invalid>",
 				port,
 				method,
 				reason: "invalid_host",
@@ -262,7 +325,10 @@ export async function startNetworkEgressProxy(
 		return { ok: true, hostname, port };
 	};
 
-	const server = http.createServer((req, res) => {
+	const handleHttpForward = (
+		req: http.IncomingMessage,
+		res: http.ServerResponse,
+	): void => {
 		if (closed) {
 			res.writeHead(503, { Connection: "close" });
 			res.end("Proxy shutting down\n");
@@ -284,10 +350,9 @@ export async function startNetworkEgressProxy(
 		res.once("finish", release);
 
 		const method = req.method ?? "GET";
-		const rawUrl = req.url ?? "";
 		let targetUrl: URL;
 		try {
-			targetUrl = new URL(rawUrl);
+			targetUrl = new URL(req.url ?? "");
 		} catch {
 			res.writeHead(400, { Connection: "close" });
 			res.end("Proxy requires an absolute http:// URL\n");
@@ -319,11 +384,9 @@ export async function startNetworkEgressProxy(
 			res.end(`${check.message}\n`);
 			return;
 		}
-		// Require Host header (if present) to match the request-target host & port
-		// so host-header smuggling cannot route to a different origin.
 		const hostHeader = req.headers.host;
 		if (hostHeader !== undefined) {
-			const parsedHost = parseHostHeader(hostHeader, 80);
+			const parsedHost = parseAuthority(hostHeader, 80);
 			const normalizedHeaderHost = parsedHost
 				? normalizeNetworkHostname(parsedHost.host)
 				: null;
@@ -344,44 +407,48 @@ export async function startNetworkEgressProxy(
 			}
 		}
 
-		void resolveAndValidatePublicHost(check.hostname, {
+		void resolveAndValidatePublicAddresses(check.hostname, {
 			lookup: options.lookup,
 			allowPrivateIpsForTesting: options.allowPrivateIpsForTesting,
 		})
-			.then((resolved) => {
+			.then(async (addresses) => {
 				if (closed || res.writableEnded || req.destroyed) return;
+				const upstreamSocket = await connectToValidatedAddresses(
+					addresses,
+					check.port,
+					connectTimeoutMs,
+					trackSocket,
+					() => closed || res.writableEnded || req.destroyed,
+				);
+				upstreamSocket.setTimeout(SOCKET_IDLE_TIMEOUT_MS, () => {
+					upstreamSocket.destroy();
+				});
 				const canonicalHostHeader =
 					check.port === 80
 						? check.hostname
 						: `${check.hostname}:${check.port}`;
 				const upstreamReq = http.request(
 					{
-						// Pin upstream TCP connection directly to the validated IP to prevent DNS rebinding.
-						host: resolved.address,
-						family: resolved.family,
+						createConnection: () => upstreamSocket,
+						host: check.hostname,
 						port: check.port,
 						method,
 						path: `${targetUrl.pathname}${targetUrl.search}`,
-						headers: sanitizeForwardHeaders(req.headers, canonicalHostHeader),
+						headers: stripHopByHopHeaders(req.headers, {
+							hostHeader: canonicalHostHeader,
+						}),
 						timeout: connectTimeoutMs,
 					},
 					(upstreamRes) => {
-						// Never follow 3xx redirects internally; return them to the client
-						// so every redirect target is re-validated against the allowlist.
+						// Never follow 3xx redirects internally and strip hop-by-hop headers.
 						res.writeHead(
 							upstreamRes.statusCode ?? 502,
 							upstreamRes.statusMessage,
-							upstreamRes.headers,
+							stripHopByHopHeaders(upstreamRes.headers),
 						);
 						upstreamRes.pipe(res);
 					},
 				);
-				upstreamReq.on("socket", (socket) => {
-					trackSocket(socket);
-					socket.setTimeout(SOCKET_IDLE_TIMEOUT_MS, () => {
-						socket.destroy();
-					});
-				});
 				upstreamReq.on("timeout", () => {
 					upstreamReq.destroy(new Error("upstream_timeout"));
 				});
@@ -397,14 +464,22 @@ export async function startNetworkEgressProxy(
 				req.pipe(upstreamReq);
 			})
 			.catch((error: unknown) => {
-				const isPrivate =
-					error instanceof Error && error.message === "blocked_private_ip";
-				recordBlocked({
-					host: check.hostname,
-					port: check.port,
-					method,
-					reason: isPrivate ? "blocked_private_ip" : "dns_error",
-				});
+				const message = error instanceof Error ? error.message : "";
+				if (message === "proxy_aborted") return;
+				const isPrivate = message === "blocked_private_ip";
+				if (
+					isPrivate ||
+					message === "dns_resolution_empty" ||
+					message === "dns_invalid_address_family" ||
+					!message.startsWith("upstream_")
+				) {
+					recordBlocked({
+						host: check.hostname,
+						port: check.port,
+						method,
+						reason: isPrivate ? "blocked_private_ip" : "dns_error",
+					});
+				}
 				if (!res.headersSent) {
 					res.writeHead(isPrivate ? 403 : 502, {
 						"Content-Type": "text/plain; charset=utf-8",
@@ -413,13 +488,17 @@ export async function startNetworkEgressProxy(
 					res.end(
 						isPrivate
 							? "Blocked by sandbox egress proxy: destination resolved to a non-public IP address\n"
-							: "Sandbox egress proxy could not resolve destination host\n",
+							: "Sandbox egress proxy could not reach destination host\n",
 					);
 				}
 			});
-	});
+	};
 
-	server.on("connect", (req, clientSocket, head) => {
+	const handleConnectTunnel = (
+		req: http.IncomingMessage,
+		clientSocket: Duplex,
+		head: Buffer,
+	): void => {
 		trackSocket(clientSocket);
 		if (clientSocket instanceof net.Socket) {
 			clientSocket.setTimeout(SOCKET_IDLE_TIMEOUT_MS, () => {
@@ -456,7 +535,7 @@ export async function startNetworkEgressProxy(
 		const authority = parseAuthority(req.url ?? "");
 		if (!authority) {
 			recordBlocked({
-				host: (req.url ?? "").slice(0, 128),
+				host: "<invalid>",
 				port: 0,
 				method: "CONNECT",
 				reason: "invalid_host",
@@ -480,64 +559,14 @@ export async function startNetworkEgressProxy(
 			return;
 		}
 
-		void resolveAndValidatePublicHost(check.hostname, {
-			lookup: options.lookup,
-			allowPrivateIpsForTesting: options.allowPrivateIpsForTesting,
-		})
-			.then((resolved) => {
-				if (closed || clientSocket.destroyed) return;
-				// Connect directly to the validated resolved IP to prevent DNS rebinding.
-				const upstream = net.connect({
-					host: resolved.address,
-					port: check.port,
-					family: resolved.family,
+		void (async () => {
+			let addresses: readonly ResolvedPublicAddress[];
+			try {
+				addresses = await resolveAndValidatePublicAddresses(check.hostname, {
+					lookup: options.lookup,
+					allowPrivateIpsForTesting: options.allowPrivateIpsForTesting,
 				});
-				trackSocket(upstream);
-				const connectTimer = setTimeout(() => {
-					upstream.destroy(new Error("upstream_connect_timeout"));
-				}, connectTimeoutMs);
-
-				let established = false;
-				upstream.once("connect", () => {
-					clearTimeout(connectTimer);
-					if (closed || clientSocket.destroyed) {
-						upstream.destroy();
-						return;
-					}
-					established = true;
-					upstream.setTimeout(SOCKET_IDLE_TIMEOUT_MS, () => {
-						upstream.destroy();
-					});
-					clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-					if (head.length > 0) {
-						upstream.write(head);
-					}
-					upstream.pipe(clientSocket);
-					clientSocket.pipe(upstream);
-				});
-				upstream.once("error", () => {
-					clearTimeout(connectTimer);
-					if (!established) {
-						writeRawHttpError(
-							clientSocket,
-							502,
-							"Bad Gateway",
-							"Could not connect to upstream host",
-						);
-					} else {
-						clientSocket.destroy();
-					}
-				});
-				clientSocket.once("error", () => {
-					clearTimeout(connectTimer);
-					upstream.destroy();
-				});
-				clientSocket.once("close", () => {
-					clearTimeout(connectTimer);
-					upstream.destroy();
-				});
-			})
-			.catch((error: unknown) => {
+			} catch (error) {
 				const isPrivate =
 					error instanceof Error && error.message === "blocked_private_ip";
 				recordBlocked({
@@ -554,9 +583,82 @@ export async function startNetworkEgressProxy(
 						? "Blocked by sandbox egress proxy: destination resolved to a non-public IP address"
 						: "Sandbox egress proxy could not resolve destination host",
 				);
-			});
-	});
+				return;
+			}
+			if (closed || clientSocket.destroyed) return;
 
+			let initialForwardBytes = head;
+			if (requireTlsSni) {
+				// Acknowledge CONNECT first so the client sends its TLS ClientHello,
+				// then verify SNI matches the CONNECT authority BEFORE dialing upstream.
+				clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+				const peek = await peekTlsClientHelloSni(clientSocket, head, {
+					timeoutMs: tlsSniTimeoutMs,
+				});
+				if (closed || clientSocket.destroyed) return;
+				const normalizedSni =
+					peek.ok && peek.sni ? normalizeNetworkHostname(peek.sni) : null;
+				if (!peek.ok || normalizedSni !== check.hostname) {
+					recordBlocked({
+						host: check.hostname,
+						port: check.port,
+						method: "CONNECT",
+						reason: "sni_mismatch",
+					});
+					clientSocket.destroy();
+					return;
+				}
+				initialForwardBytes = peek.buffered;
+			}
+
+			let upstream: net.Socket;
+			try {
+				upstream = await connectToValidatedAddresses(
+					addresses,
+					check.port,
+					connectTimeoutMs,
+					trackSocket,
+					() => closed || clientSocket.destroyed,
+				);
+			} catch {
+				if (!requireTlsSni) {
+					writeRawHttpError(
+						clientSocket,
+						502,
+						"Bad Gateway",
+						"Could not connect to upstream host",
+					);
+				} else {
+					clientSocket.destroy();
+				}
+				return;
+			}
+			if (closed || clientSocket.destroyed) {
+				upstream.destroy();
+				return;
+			}
+
+			upstream.setTimeout(SOCKET_IDLE_TIMEOUT_MS, () => {
+				upstream.destroy();
+			});
+			upstream.once("error", () => clientSocket.destroy());
+			clientSocket.once("error", () => upstream.destroy());
+			clientSocket.once("close", () => upstream.destroy());
+
+			if (!requireTlsSni) {
+				clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+			}
+			if (initialForwardBytes.length > 0) {
+				upstream.write(initialForwardBytes);
+			}
+			upstream.pipe(clientSocket);
+			clientSocket.pipe(upstream);
+			clientSocket.resume();
+		})();
+	};
+
+	const server = http.createServer(handleHttpForward);
+	server.on("connect", handleConnectTunnel);
 	server.on("clientError", (_error, socket) => {
 		writeRawHttpError(socket, 400, "Bad Request", "Malformed proxy request");
 	});

@@ -380,7 +380,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(backend.supportsHomeDotProtection).toBe(true);
 			expect(backend.supportsCommandBinding).toBe(true);
 			expect(backend.supportsNetworkEgressProxy).toBe(true);
-			expect(backend.supportsPty).toBe(true);
+			expect("supportsPty" in backend).toBe(false);
 			expect("supportsAbsentPathDenial" in backend).toBe(false);
 			expect(backend.exactLaunchBindingId).toBe("codelia.linux.mxc/v2");
 		});

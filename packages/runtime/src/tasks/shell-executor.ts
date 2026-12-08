@@ -4,6 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import type { ToolOutputCacheStore } from "@codelia/core";
 import type { TaskResult } from "@codelia/storage";
 import { getNetworkEgressProxy } from "../permissions/egress-proxy";
+import { normalizeNetworkHostname } from "../permissions/network-egress";
 import { mxcLifecycle } from "../permissions/mxc-launcher";
 import { MAX_EXECUTION_TIMEOUT_SECONDS } from "../tools/bash-utils";
 import {
@@ -118,7 +119,9 @@ export const startShellTask = (options: {
 					executor_pgid: process.platform === "win32" ? undefined : child.pid,
 				}
 			: {};
-	const spillDir = new ShellSpillDirectory();
+	const spillDir = new ShellSpillDirectory(
+		options.outputCache.getSpillParentDir?.(),
+	);
 	const stdoutCollector = new StreamOutputCollector({
 		streamName: "stdout",
 		maxRetainedBytes,
@@ -219,7 +222,14 @@ export const startShellTask = (options: {
 				monotonicNowMs,
 			);
 			const toolName = options.toolName ?? "shell.exec";
-			let result: TaskResult;
+			let result: TaskResult = {
+				stdout: "",
+				stderr: "",
+				exit_code: outcome.exitCode,
+				signal: outcome.signal,
+				duration_ms: durationMs,
+				truncated: { stdout: false, stderr: false, combined: false },
+			};
 			try {
 				const [stdoutFinal, stderrFinal] = await Promise.all([
 					stdoutCollector.finalize({
@@ -238,8 +248,9 @@ export const startShellTask = (options: {
 							...new Set(
 								egressProxy
 									.getBlockedAttempts()
-									.map((attempt) => attempt.host)
-									.filter(Boolean),
+									.filter((attempt) => attempt.reason !== "invalid_host")
+									.map((attempt) => normalizeNetworkHostname(attempt.host))
+									.filter((host): host is string => host !== null),
 							),
 						]
 					: [];
@@ -263,6 +274,17 @@ export const startShellTask = (options: {
 					...(blockedHosts.length > 0
 						? { blocked_network_hosts: blockedHosts }
 						: {}),
+				};
+			} catch {
+				// Preserve terminal settlement with best-effort live tail excerpts if
+				// finalize unexpectedly fails.
+				result = {
+					stdout: stdoutCollector.readLive(),
+					stderr: stderrCollector.readLive(),
+					exit_code: outcome.exitCode,
+					signal: outcome.signal,
+					duration_ms: durationMs,
+					truncated: { stdout: true, stderr: true, combined: true },
 				};
 			} finally {
 				stdoutCollector.cleanup();
@@ -371,6 +393,10 @@ export const startShellTask = (options: {
 			stream === "stdout"
 				? stdoutCollector.readLive()
 				: stderrCollector.readLive(),
+		readOutputSnapshot: async (stream) =>
+			stream === "stdout"
+				? stdoutCollector.readLiveSnapshot()
+				: stderrCollector.readLiveSnapshot(),
 		...(stdinMode === "pipe"
 			? {
 					writeInput: (input: { text: string; close: boolean }) => {

@@ -573,7 +573,8 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 	readonly supportsHomeDotProtection = true;
 	readonly supportsCommandBinding = true;
 	readonly supportsNetworkEgressProxy = true;
-	readonly supportsPty = true;
+	// Linux MXC PTY remains fail-closed until live Linux CI e2e verification of
+	// bwrap devpts + seccomp TIOCSCTTY behavior is in place.
 	readonly exactLaunchBindingId = "codelia.linux.mxc/v2";
 	private verifiedProbeKey: string | undefined;
 	private verifiedProxyProbeKey: string | undefined;

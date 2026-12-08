@@ -466,6 +466,8 @@ const shellTerminalPayload = (
 		includeStderrOnSuccess?: boolean;
 		/** Sandbox mode of a confined foreground launch, for the failure note. */
 		confinedMode?: "readonly" | "workspace-write";
+		/** Verified global pre-approved network allow_domains (display hint only). */
+		configuredNetworkAllowDomains?: readonly string[];
 	} = {},
 ): JsonObject => {
 	const payload: JsonObject = shellBasePayload(task);
@@ -515,7 +517,12 @@ const shellTerminalPayload = (
 			blockedNetworkHosts && blockedNetworkHosts.length > 0
 				? ` Blocked proxy destination(s): ${blockedNetworkHosts.join(", ")}.`
 				: "";
-		payload.sandbox_note = `Ran in the ${options.confinedMode} sandbox: no direct network or host services, and writes are limited to ${options.confinedMode === "readonly" ? "private scratch" : "the workspace and private scratch (plus local Git metadata where supported)"}.${blockedSuffix} For routine HTTP/HTTPS access, retry with network_allow_domains (keeping the filesystem sandbox active) and a short justification; use escalation "unsandboxed" only when OS isolation itself blocks the step.`;
+		const configuredAllowSuffix =
+			options.configuredNetworkAllowDomains &&
+			options.configuredNetworkAllowDomains.length > 0
+				? ` Pre-approved global domains available via network_allow_domains: ${options.configuredNetworkAllowDomains.join(", ")}.`
+				: "";
+		payload.sandbox_note = `Ran in the ${options.confinedMode} sandbox: no direct network or host services, and writes are limited to ${options.confinedMode === "readonly" ? "private scratch" : "the workspace and private scratch (plus local Git metadata where supported)"}.${blockedSuffix}${configuredAllowSuffix} For routine HTTP/HTTPS access, retry with network_allow_domains (keeping the filesystem sandbox active) and a short justification; use escalation "unsandboxed" only when OS isolation itself blocks the step.`;
 	}
 	return payload;
 };
@@ -633,13 +640,15 @@ const resolveShellLogs = async (options: {
 	tailLines?: number;
 }): Promise<JsonObject> => {
 	const taskKey = getShellTaskKey(options.task);
-	const live = await options.tasks.readOutput(
+	const liveSnapshot = await options.tasks.readOutputSnapshot(
 		options.task.task_id,
 		options.stream,
 	);
-	if (live !== null) {
+	if (liveSnapshot !== null) {
 		if (options.tailLines !== undefined) {
-			const tailed = tailContentByLines(live, options.tailLines);
+			const tailed = tailContentByLines(liveSnapshot.text, options.tailLines);
+			const totalLines = liveSnapshot.omittedLines + tailed.totalLines;
+			const omittedLines = liveSnapshot.omittedLines + tailed.omittedLines;
 			return {
 				task_id: options.task.task_id,
 				key: taskKey,
@@ -648,12 +657,14 @@ const resolveShellLogs = async (options: {
 				live: true,
 				content: tailed.content,
 				tail_lines: options.tailLines,
-				total_lines: tailed.totalLines,
-				omitted_lines: tailed.omittedLines,
-				truncated: tailed.omittedLines > 0,
+				total_lines: totalLines,
+				omitted_lines: omittedLines,
+				truncated: omittedLines > 0,
 			};
 		}
-		const recent = tailLiveOutput(live, LIVE_LOG_TAIL_BYTES);
+		const recent = tailLiveOutput(liveSnapshot.text, LIVE_LOG_TAIL_BYTES);
+		const omittedBytes = liveSnapshot.omittedBytes + recent.omittedBytes;
+		const truncated = omittedBytes > 0 || recent.truncated;
 		return {
 			task_id: options.task.task_id,
 			key: taskKey,
@@ -661,11 +672,11 @@ const resolveShellLogs = async (options: {
 			stream: options.stream,
 			live: true,
 			content: recent.content,
-			truncated: recent.truncated,
-			...(recent.truncated
+			truncated,
+			...(truncated
 				? {
-						total_bytes: recent.totalBytes,
-						omitted_bytes: recent.omittedBytes,
+						total_bytes: liveSnapshot.totalBytes,
+						omitted_bytes: omittedBytes,
 						tail_bytes: LIVE_LOG_TAIL_BYTES,
 					}
 				: {}),
@@ -939,6 +950,8 @@ export const createShellTool = (
 								sandbox.sandboxMode !== "full-access"
 									? sandbox.sandboxMode
 									: undefined,
+							configuredNetworkAllowDomains:
+								options.authorizeShell?.configuredNetworkAllowDomains,
 						});
 					} catch (error) {
 						throw formatTaskError(error);

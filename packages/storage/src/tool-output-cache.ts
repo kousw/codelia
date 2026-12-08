@@ -166,9 +166,17 @@ export class ToolOutputCacheStoreImpl implements ToolOutputCacheStore {
 		return { id: refId, byte_size: byteSize, line_count: lineCount };
 	}
 
+	getSpillParentDir(): string {
+		return path.join(this.baseDir, ".spill");
+	}
+
 	async saveFile(record: ToolOutputCacheFileRecord): Promise<ToolOutputRef> {
 		const refId = normalizeRefId(record.tool_call_id);
 		const targetPath = this.resolvePath(refId);
+		const sourceStat = await fs.lstat(record.file_path);
+		if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) {
+			throw new Error("saveFile source must be a regular non-symlink file");
+		}
 		await fs.mkdir(this.baseDir, { recursive: true });
 		try {
 			await fs.rename(record.file_path, targetPath);
@@ -176,11 +184,48 @@ export class ToolOutputCacheStoreImpl implements ToolOutputCacheStore {
 			if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
 				throw error;
 			}
-			await fs.copyFile(record.file_path, targetPath);
+			// Cross-device fallback: stage into a new 0600 sibling file (`wx`) on the
+			// cache filesystem, then atomically rename into place (never follows symlinks).
+			const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+			try {
+				const handle = await fs.open(tempPath, "wx", 0o600);
+				try {
+					const sourceHandle = await fs.open(record.file_path, "r");
+					try {
+						const buffer = Buffer.allocUnsafe(256 * 1024);
+						let bytesRead = 0;
+						do {
+							const read = await sourceHandle.read(
+								buffer,
+								0,
+								buffer.length,
+								null,
+							);
+							bytesRead = read.bytesRead;
+							if (bytesRead > 0) {
+								await handle.write(buffer, 0, bytesRead);
+							}
+						} while (bytesRead > 0);
+					} finally {
+						await sourceHandle.close();
+					}
+				} finally {
+					await handle.close();
+				}
+				await fs.rename(tempPath, targetPath);
+			} catch (copyError) {
+				await fs.unlink(tempPath).catch(() => {
+					// Best-effort cleanup of staged temp file on cross-device copy failure.
+				});
+				throw copyError;
+			}
 			await fs.unlink(record.file_path).catch(() => {
 				// Best-effort cleanup of temp spill source after cross-device copy.
 			});
 		}
+		await fs.chmod(targetPath, 0o600).catch(() => {
+			// Best-effort permission tightening on non-POSIX filesystems.
+		});
 		return {
 			id: refId,
 			byte_size: record.byte_size,

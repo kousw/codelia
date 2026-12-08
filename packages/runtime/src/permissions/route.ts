@@ -44,6 +44,10 @@ export type ApprovalFacts = Readonly<{
 	fullAccessAutoAllow?: boolean;
 	/** Confined TUI shell with user-enabled review and agent-facing fallbacks. */
 	autoReview?: boolean;
+	/** Whether workspace-write authority is already granted (distinct from stdin/network grants). */
+	workspaceGranted?: boolean;
+	/** Whether any requested per-command network domain uses a wildcard pattern. */
+	networkHasWildcard?: boolean;
 }>;
 
 export type ApprovalRoute = Readonly<{
@@ -126,15 +130,18 @@ export const routeApproval = (facts: ApprovalFacts): ApprovalRoute => {
 		const hasNetworkAdditional = additional.some(
 			(item) => item.operation === "network",
 		);
+		const workspaceAlreadyGranted =
+			facts.workspaceGranted ??
+			facts.granted.some((entry) => entry.operation === "write");
 		const confinedAdditionalEligible =
 			!additional.some(isUnsandboxedShellResource) &&
-			facts.granted.length > 0 &&
+			workspaceAlreadyGranted &&
 			additional.every(
 				(item) => item.operation === "write" || item.operation === "network",
 			) &&
 			(!hasNetworkAdditional ||
-				(facts.profile === "development" &&
-					!facts.opaque &&
+				(!facts.opaque &&
+					!facts.networkHasWildcard &&
 					facts.humanOnly !== "destructive" &&
 					facts.humanOnly !== "policy_change"));
 		if (
