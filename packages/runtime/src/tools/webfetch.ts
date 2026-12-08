@@ -1,11 +1,393 @@
+import type { LookupAddress } from "node:dns";
+import { lookup } from "node:dns/promises";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest, type RequestOptions } from "node:https";
+import { isIP, type LookupFunction } from "node:net";
 import type { Tool } from "@codelia/core";
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
+import { createImageSourceAgent } from "../image-generation/source-proxy";
+import { isPublicImageAddress } from "../image-generation/source-reader";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BYTES = 200_000;
 const MAX_MAX_BYTES = 1_000_000;
+const MAX_REDIRECT_HOPS = 5;
+const ORIGINAL_GLOBAL_FETCH = globalThis.fetch;
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+export type WebfetchHostResolver = (
+	hostname: string,
+	signal: AbortSignal,
+) => Promise<readonly LookupAddress[]>;
+
+export type WebfetchDeps = {
+	fetchImpl?: typeof fetch;
+	resolveHost?: WebfetchHostResolver;
+};
+
+class WebfetchBlockedDestinationError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "WebfetchBlockedDestinationError";
+	}
+}
+
+const createAbortError = (message = "webfetch aborted"): Error => {
+	const error = new Error(message);
+	error.name = "AbortError";
+	return error;
+};
+
+const isBlockedHostname = (hostname: string): boolean => {
+	const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	if (!host) return true;
+	if (
+		host === "localhost" ||
+		host.endsWith(".localhost") ||
+		host.endsWith(".local") ||
+		host.endsWith(".internal")
+	) {
+		return true;
+	}
+	if (isIP(host) !== 0) {
+		return !isPublicImageAddress(host);
+	}
+	return false;
+};
+
+const validateStaticPublicUrl = (url: URL): string | null => {
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		return `Unsupported URL protocol: ${url.protocol}`;
+	}
+	const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	if (isBlockedHostname(host)) {
+		return `Blocked private or local URL host: ${url.hostname}`;
+	}
+	return null;
+};
+
+const defaultResolveHost: WebfetchHostResolver = (hostname) =>
+	lookup(hostname, { all: true, verbatim: true });
+
+const raceWithAbort = <T>(
+	promise: Promise<T>,
+	signal: AbortSignal,
+): Promise<T> => {
+	if (signal.aborted) {
+		return Promise.reject(createAbortError());
+	}
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(createAbortError());
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+};
+
+/**
+ * Validate the DNS answer used by the socket itself on every hop, avoiding
+ * check/connect DNS rebinding (TOCTOU) and failing closed on empty/failed DNS.
+ */
+export function createPublicWebfetchLookup(
+	resolveHost: WebfetchHostResolver = defaultResolveHost,
+	signal: AbortSignal = new AbortController().signal,
+): LookupFunction {
+	return (hostname, options, callback) => {
+		const normalizedHost = hostname.replace(/^\[|\]$/g, "");
+		if (isBlockedHostname(normalizedHost)) {
+			callback(
+				new WebfetchBlockedDestinationError(
+					`Blocked private or local URL host: ${hostname}`,
+				),
+				"",
+			);
+			return;
+		}
+		const ipFamily = isIP(normalizedHost);
+		if (ipFamily !== 0) {
+			if (!isPublicImageAddress(normalizedHost)) {
+				callback(
+					new WebfetchBlockedDestinationError(
+						`Blocked private or local URL destination: ${hostname}`,
+					),
+					"",
+				);
+				return;
+			}
+			if (options.all) {
+				callback(null, [{ address: normalizedHost, family: ipFamily }]);
+			} else {
+				callback(null, normalizedHost, ipFamily);
+			}
+			return;
+		}
+
+		void raceWithAbort(resolveHost(normalizedHost, signal), signal).then(
+			(addresses) => {
+				if (
+					!addresses.length ||
+					addresses.some((entry) => !isPublicImageAddress(entry.address))
+				) {
+					callback(
+						new WebfetchBlockedDestinationError(
+							`Blocked private or local URL destination: ${hostname}`,
+						),
+						"",
+					);
+					return;
+				}
+				const family =
+					options.family === "IPv4"
+						? 4
+						: options.family === "IPv6"
+							? 6
+							: options.family;
+				const selected = addresses.filter(
+					(entry) => !family || entry.family === family,
+				);
+				const first = selected[0];
+				if (!first) {
+					callback(
+						new WebfetchBlockedDestinationError(
+							`Blocked private or local URL destination: ${hostname}`,
+						),
+						"",
+					);
+				} else if (options.all) {
+					callback(null, [...selected]);
+				} else {
+					callback(null, first.address, first.family);
+				}
+			},
+			(error) => {
+				const err =
+					error instanceof Error
+						? error
+						: Object.assign(new Error(`DNS lookup failed for ${hostname}`), {
+								code: "ENOTFOUND",
+							});
+				callback(err, "");
+			},
+		);
+	};
+}
+
+type HopResponse = {
+	status: number;
+	ok: boolean;
+	url: string;
+	getHeader: (name: string) => string | null;
+	readBody: (
+		maxBytes: number,
+	) => Promise<{ buffer: Buffer; truncated: boolean; byteSize: number }>;
+	dispose: () => Promise<void>;
+};
+
+const readNodeStreamBody = (
+	stream: IncomingMessage,
+	maxBytes: number,
+	signal: AbortSignal,
+): Promise<{ buffer: Buffer; truncated: boolean; byteSize: number }> =>
+	new Promise((resolve, reject) => {
+		const chunks: Buffer[] = [];
+		let total = 0;
+		let truncated = false;
+		let settled = false;
+
+		const cleanup = () => {
+			signal.removeEventListener("abort", onAbort);
+			stream.removeListener("data", onData);
+			stream.removeListener("end", onEnd);
+			stream.removeListener("error", onError);
+			stream.removeListener("close", onClose);
+		};
+		const finish = (result: {
+			buffer: Buffer;
+			truncated: boolean;
+			byteSize: number;
+		}) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			resolve(result);
+		};
+		const fail = (error: unknown) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			reject(error);
+		};
+		const onAbort = () => {
+			stream.destroy();
+			fail(createAbortError());
+		};
+		const onData = (chunk: Buffer | string) => {
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			if (total + buf.length > maxBytes) {
+				const remain = maxBytes - total;
+				if (remain > 0) {
+					chunks.push(buf.subarray(0, remain));
+					total += remain;
+				}
+				truncated = true;
+				stream.destroy();
+				finish({
+					buffer: Buffer.concat(chunks, total),
+					truncated: true,
+					byteSize: total,
+				});
+				return;
+			}
+			chunks.push(buf);
+			total += buf.length;
+		};
+		const onEnd = () => {
+			finish({
+				buffer: Buffer.concat(chunks, total),
+				truncated,
+				byteSize: total,
+			});
+		};
+		const onClose = () => {
+			if (!settled) {
+				finish({
+					buffer: Buffer.concat(chunks, total),
+					truncated,
+					byteSize: total,
+				});
+			}
+		};
+		const onError = (error: Error) => {
+			fail(error);
+		};
+
+		if (signal.aborted) {
+			onAbort();
+			return;
+		}
+		signal.addEventListener("abort", onAbort, { once: true });
+		stream.on("data", onData);
+		stream.once("end", onEnd);
+		stream.once("close", onClose);
+		stream.once("error", onError);
+	});
+
+const requestPinnedHop = (
+	url: URL,
+	headers: Record<string, string>,
+	signal: AbortSignal,
+	resolveHost: WebfetchHostResolver,
+): Promise<HopResponse> =>
+	new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(createAbortError());
+			return;
+		}
+		const agent = createImageSourceAgent(url.protocol);
+		const destroyAgent = () => {
+			if (agent) agent.destroy();
+		};
+		const requestOptions: RequestOptions = {
+			method: "GET",
+			headers,
+			lookup: createPublicWebfetchLookup(resolveHost, signal),
+			...(agent ? { agent } : {}),
+		};
+		const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(
+			url,
+			requestOptions,
+		);
+		let settled = false;
+		const cleanup = () => {
+			signal.removeEventListener("abort", onAbort);
+		};
+		const onAbort = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			req.destroy();
+			destroyAgent();
+			reject(createAbortError());
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+		req.once("response", (res) => {
+			if (settled) {
+				res.resume();
+				return;
+			}
+			settled = true;
+			cleanup();
+			const status = res.statusCode ?? 0;
+			resolve({
+				status,
+				ok: status >= 200 && status < 300,
+				url: url.toString(),
+				getHeader: (name) => {
+					const value = res.headers[name.toLowerCase()];
+					if (Array.isArray(value)) return value.join(", ");
+					return typeof value === "string" ? value : null;
+				},
+				readBody: async (maxBytes) => {
+					try {
+						return await readNodeStreamBody(res, maxBytes, signal);
+					} finally {
+						destroyAgent();
+					}
+				},
+				dispose: async () => {
+					res.resume();
+					res.destroy();
+					destroyAgent();
+				},
+			});
+		});
+		req.once("error", (error) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			destroyAgent();
+			reject(error);
+		});
+		req.end();
+	});
+
+const requestFetchHop = async (
+	fetchImpl: typeof fetch,
+	url: URL,
+	headers: Record<string, string>,
+	signal: AbortSignal,
+): Promise<HopResponse> => {
+	const response = await fetchImpl(url, {
+		redirect: "manual",
+		signal,
+		headers,
+	});
+	return {
+		status: response.status,
+		ok: response.ok,
+		url: response.url || url.toString(),
+		getHeader: (name) => response.headers.get(name),
+		readBody: (maxBytes) => readResponseBody(response, maxBytes),
+		dispose: async () => {
+			try {
+				await response.body?.cancel();
+			} catch {
+				// Ignore body cancel errors on redirect cleanup.
+			}
+		},
+	};
+};
 
 type OutputFormat = "markdown" | "text" | "html";
 type WebfetchErrorKind =
@@ -361,7 +743,7 @@ const classifyFetchError = (
 	};
 };
 
-export const createWebfetchTool = (): Tool =>
+export const createWebfetchTool = (deps: WebfetchDeps = {}): Tool =>
 	defineTool({
 		name: "webfetch",
 		description:
@@ -391,15 +773,19 @@ export const createWebfetchTool = (): Tool =>
 					`Max response bytes to keep. Default ${DEFAULT_MAX_BYTES}, Max ${MAX_MAX_BYTES}.`,
 				),
 		}),
-		execute: async (input) => {
+		execute: async (input, ctx) => {
+			if (ctx.signal?.aborted) {
+				throw createAbortError();
+			}
 			let url: URL;
 			try {
 				url = new URL(input.url);
 			} catch {
 				return `Invalid URL: ${input.url}`;
 			}
-			if (url.protocol !== "http:" && url.protocol !== "https:") {
-				return `Unsupported URL protocol: ${url.protocol}`;
+			const initialBlock = validateStaticPublicUrl(url);
+			if (initialBlock) {
+				return initialBlock;
 			}
 
 			const timeoutMs = input.timeout_ms ?? DEFAULT_TIMEOUT_MS;
@@ -407,25 +793,79 @@ export const createWebfetchTool = (): Tool =>
 			const outputFormat: OutputFormat = input.output_format ?? "markdown";
 			const startedAt = Date.now();
 			const controller = new AbortController();
-			const timeout = setTimeout(() => controller.abort(), timeoutMs);
+			let timedOut = false;
+			const timeout = setTimeout(() => {
+				timedOut = true;
+				controller.abort();
+			}, timeoutMs);
+			const onCallerAbort = (): void => {
+				controller.abort(ctx.signal?.reason);
+			};
+			ctx.signal?.addEventListener("abort", onCallerAbort, { once: true });
+			if (ctx.signal?.aborted) {
+				onCallerAbort();
+			}
+
+			const resolveHost = deps.resolveHost ?? defaultResolveHost;
+			const explicitFetch =
+				deps.fetchImpl ??
+				(!deps.resolveHost && globalThis.fetch !== ORIGINAL_GLOBAL_FETCH
+					? globalThis.fetch
+					: undefined);
 
 			try {
-				const response = await fetch(url, {
-					redirect: "follow",
-					signal: controller.signal,
-					headers: {
-						Accept:
-							outputFormat === "html"
-								? "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"
-								: "text/html,text/plain,application/xhtml+xml;q=0.9,*/*;q=0.7",
-					},
-				});
-				const contentType = response.headers.get("content-type") ?? "";
+				const headers = {
+					Accept:
+						outputFormat === "html"
+							? "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"
+							: "text/html,text/plain,application/xhtml+xml;q=0.9,*/*;q=0.7",
+				};
+				let currentUrl = url;
+				let response: HopResponse | null = null;
+				for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+					response = explicitFetch
+						? await requestFetchHop(
+								explicitFetch,
+								currentUrl,
+								headers,
+								controller.signal,
+							)
+						: await requestPinnedHop(
+								currentUrl,
+								headers,
+								controller.signal,
+								resolveHost,
+							);
+					const location = response.getHeader("location");
+					if (!REDIRECT_STATUSES.has(response.status) || !location) {
+						break;
+					}
+					await response.dispose();
+					if (hop === MAX_REDIRECT_HOPS) {
+						return `Too many redirects fetching URL: ${input.url}`;
+					}
+					let nextUrl: URL;
+					try {
+						nextUrl = new URL(location, currentUrl);
+					} catch {
+						return `Invalid redirect URL: ${location}`;
+					}
+					const redirectBlock = validateStaticPublicUrl(nextUrl);
+					if (redirectBlock) {
+						return redirectBlock;
+					}
+					currentUrl = nextUrl;
+				}
+				if (!response) {
+					return `Error fetching URL [network_error]: empty response`;
+				}
+				const contentType = response.getHeader("content-type") ?? "";
 				const normalizedContentType = contentType.toLowerCase();
 				if (contentType && !isTextualContentType(normalizedContentType)) {
+					await response.dispose();
 					return `Unsupported content-type for webfetch: ${contentType.split(";")[0]}`;
 				}
-				const body = await readResponseBody(response, maxBytes);
+				const body = await response.readBody(maxBytes);
 				if (!contentType && looksBinaryBuffer(body.buffer)) {
 					return "Unsupported content-type for webfetch: binary response";
 				}
@@ -446,7 +886,7 @@ export const createWebfetchTool = (): Tool =>
 
 				return {
 					url: input.url,
-					final_url: response.url || input.url,
+					final_url: response.url || currentUrl.toString(),
 					status: response.status,
 					ok: response.ok,
 					content_type: contentType || null,
@@ -458,10 +898,17 @@ export const createWebfetchTool = (): Tool =>
 					duration_ms: durationMs,
 				};
 			} catch (error) {
+				if (error instanceof WebfetchBlockedDestinationError) {
+					return error.message;
+				}
+				if (!timedOut && ctx.signal?.aborted) {
+					throw createAbortError();
+				}
 				const classified = classifyFetchError(error, timeoutMs);
 				return `Error fetching URL [${classified.kind}]: ${classified.detail}`;
 			} finally {
 				clearTimeout(timeout);
+				ctx.signal?.removeEventListener("abort", onCallerAbort);
 			}
 		},
 	});
