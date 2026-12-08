@@ -169,6 +169,7 @@ export class SessionStateStoreImpl
 	private readonly onError?: SessionStateStoreOptions["onError"];
 	private lastDbUnavailableError: unknown;
 	private runIndexBackfill: Promise<void> | null = null;
+	private closing: Promise<void> | null = null;
 
 	constructor(options: SessionStateStoreOptions = {}) {
 		const paths = options.paths ?? resolveStoragePaths();
@@ -191,9 +192,44 @@ export class SessionStateStoreImpl
 
 	private getOrCreateDb(): Promise<SqliteAdapter> {
 		if (!this.db) {
-			this.db = this.openDatabase();
+			this.db = this.closing
+				? this.closing.then(() => this.openDatabase())
+				: this.openDatabase();
 		}
 		return this.db;
+	}
+
+	async close(): Promise<void> {
+		if (this.closing) return this.closing;
+		const runClose = (async () => {
+			const pendingDb = this.db;
+			const pendingSchema = this.schemaInit;
+			const pendingBackfill = this.runIndexBackfill;
+			this.db = null;
+			this.schemaInit = null;
+			this.runIndexBackfill = null;
+			if (!pendingDb) return;
+			let adapter: SqliteAdapter;
+			try {
+				adapter = await pendingDb;
+			} catch {
+				// If opening the database already failed, there is no open handle to release.
+				return;
+			}
+			// Drain in-flight schema initialization and run-index backfill before closing SQLite.
+			await Promise.allSettled(
+				[pendingSchema, pendingBackfill].filter(
+					(task): task is Promise<void> => task !== null,
+				),
+			);
+			adapter.close();
+		})().finally(() => {
+			if (this.closing === runClose) {
+				this.closing = null;
+			}
+		});
+		this.closing = runClose;
+		return runClose;
 	}
 
 	private resolveLegacyPath(sessionId: string): string {

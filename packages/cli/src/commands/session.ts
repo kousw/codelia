@@ -57,5 +57,7 @@ export async function runSessionCommand(args: string[]): Promise<number> {
 			`Session command failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		return 1;
+	} finally {
+		await sessions.close();
 	}
 }

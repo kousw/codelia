@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
 	CodeliaConfig,
@@ -16,6 +16,7 @@ import {
 	type UpdateConfig,
 	type UpdateMode,
 } from "@codelia/config";
+import { writeFileAtomic } from "@codelia/storage";
 import { cosmiconfig } from "cosmiconfig";
 import { withConfigFileLock } from "./config-file-lock";
 
@@ -83,8 +84,21 @@ const writeConfigRaw = async (
 	configPath: string,
 	raw: Record<string, unknown>,
 ): Promise<void> => {
-	await mkdir(path.dirname(configPath), { recursive: true });
-	await writeFile(configPath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+	let targetPath = configPath;
+	let existingMode: number | undefined;
+	try {
+		targetPath = await realpath(configPath);
+		const info = await stat(targetPath);
+		existingMode = info.mode & 0o777;
+	} catch {
+		// File does not exist yet (or symlink is dangling); write directly to configPath with default mode.
+	}
+	await mkdir(path.dirname(targetPath), { recursive: true });
+	await writeFileAtomic(
+		targetPath,
+		`${JSON.stringify(raw, null, 2)}\n`,
+		existingMode !== undefined ? { mode: existingMode } : undefined,
+	);
 };
 
 const getRawMcpServerMap = (
@@ -167,8 +181,9 @@ export const updateModelConfig = async (
 			version,
 			model: nextModel,
 		};
+		const parsed = parseConfig(nextRaw, configPath);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 
@@ -190,8 +205,9 @@ export const upsertMcpServerConfig = async (
 		const servers = getRawMcpServerMap(raw);
 		servers[serverId] = server;
 		const nextRaw = setRawMcpServerMap({ ...raw, version }, servers);
+		const parsed = parseConfig(nextRaw, configPath);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 
@@ -209,6 +225,7 @@ export const removeMcpServerConfig = async (
 		}
 		delete servers[serverId];
 		const nextRaw = setRawMcpServerMap({ ...raw, version }, servers);
+		parseConfig(nextRaw, configPath);
 		await writeConfigRaw(configPath, nextRaw);
 		return true;
 	});
@@ -231,6 +248,7 @@ export const setMcpServerEnabled = async (
 		current.enabled = enabled;
 		servers[serverId] = current;
 		const nextRaw = setRawMcpServerMap({ ...raw, version }, servers);
+		parseConfig(nextRaw, configPath);
 		await writeConfigRaw(configPath, nextRaw);
 		return true;
 	});
@@ -259,8 +277,9 @@ export const appendPermissionAllowRules = async (
 			version,
 			permissions: nextPermissions,
 		};
+		const parsed = parseConfig(nextRaw, configPath);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 
@@ -288,8 +307,9 @@ export const updateTuiConfig = async (
 			version,
 			tui: nextTui,
 		};
+		const parsed = parseConfig(nextRaw, configPath);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 

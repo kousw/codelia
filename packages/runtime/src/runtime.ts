@@ -125,6 +125,9 @@ export const startRuntime = async (
 		}
 	}
 
+	const ownsSessionStateStore =
+		!environment.adapters.stores?.sessionStateStore &&
+		environment.persistence.mode !== "volatile";
 	const sessionStateStore =
 		environment.adapters.stores?.sessionStateStore ??
 		(environment.persistence.mode === "volatile"
@@ -317,8 +320,9 @@ export const startRuntime = async (
 				})(),
 				mcpManager?.close(),
 				state.attachments?.close(),
+				ownsSessionStateStore ? sessionStateStore.close?.() : undefined,
 			]);
-			const names = ["tasks", "mcp", "attachments"];
+			const names = ["tasks", "mcp", "attachments", "sessions"];
 			for (const [index, result] of results.entries()) {
 				if (result.status === "rejected")
 					log(`${names[index]}.shutdown failed`);

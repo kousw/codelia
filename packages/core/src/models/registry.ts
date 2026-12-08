@@ -40,7 +40,10 @@ export function estimateUsageCostUsd(
 	}
 	const cacheRead = Math.max(0, usage.input_cached_tokens ?? 0);
 	const cacheWrite = Math.max(0, usage.input_cache_creation_tokens ?? 0);
-	const uncachedInput = Math.max(0, usage.input_tokens - cacheRead - cacheWrite);
+	const uncachedInput = Math.max(
+		0,
+		usage.input_tokens - cacheRead - cacheWrite,
+	);
 	const reasoningTokens = Math.max(0, usage.output_reasoning_tokens ?? 0);
 	const nonReasoningOutput = Math.max(0, usage.output_tokens - reasoningTokens);
 	const cacheReadRate = isNonNegativeFinite(cost.cacheRead)

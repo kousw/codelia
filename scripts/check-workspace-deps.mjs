@@ -143,6 +143,15 @@ const workspacePackages = new Set(packageInfo.map(({ pkg }) => pkg.name));
 const packagesByName = new Map(packageInfo.map(({ pkg }) => [pkg.name, pkg]));
 const failures = [];
 
+// Platform binary packages (`@codelia/tui-<os>-<arch>`) are resolved dynamically
+// at runtime by `@codelia/cli` (codelia-tui), `@codelia/runtime` (codelia-mxc-launcher),
+// and `@codelia/storage` (codelia-helper) rather than via static ES imports.
+const ALLOWED_DYNAMIC_OPTIONAL_DEPS = new Map([
+	["@codelia/cli", (dep) => dep.startsWith("@codelia/tui-")],
+	["@codelia/runtime", (dep) => dep.startsWith("@codelia/tui-")],
+	["@codelia/storage", (dep) => dep.startsWith("@codelia/tui-")],
+]);
+
 for (const { dirPath, pkg } of packageInfo) {
 	const packageName = pkg.name;
 	const declared = new Set(
@@ -150,8 +159,15 @@ for (const { dirPath, pkg } of packageInfo) {
 			...Object.keys(pkg.dependencies ?? {}),
 			...Object.keys(pkg.devDependencies ?? {}),
 			...Object.keys(pkg.peerDependencies ?? {}),
+			...Object.keys(pkg.optionalDependencies ?? {}),
 		].filter((name) => workspacePackages.has(name)),
 	);
+	const optionalDeclared = new Set(
+		Object.keys(pkg.optionalDependencies ?? {}).filter((name) =>
+			workspacePackages.has(name),
+		),
+	);
+	const allowDynamicOptional = ALLOWED_DYNAMIC_OPTIONAL_DEPS.get(packageName);
 	const used = new Set();
 	const deepImportViolations = [];
 	const files = collectSourceFiles(dirPath);
@@ -179,7 +195,11 @@ for (const { dirPath, pkg } of packageInfo) {
 		}
 	}
 
-	const unusedDeclared = [...declared].filter((name) => !used.has(name));
+	const unusedDeclared = [...declared].filter(
+		(name) =>
+			!used.has(name) &&
+			!(optionalDeclared.has(name) && allowDynamicOptional?.(name)),
+	);
 	const undeclaredUsed = [...used].filter((name) => !declared.has(name));
 
 	if (

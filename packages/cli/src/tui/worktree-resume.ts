@@ -60,7 +60,13 @@ async function selectResumeSession(
 		);
 	const match = repositorySessionMatcher(workingDir, storage);
 	const sessions = new SessionStateStoreImpl({ paths: storage });
-	const choices = (await sessions.list())
+	let listed: Awaited<ReturnType<SessionStateStoreImpl["list"]>>;
+	try {
+		listed = await sessions.list();
+	} finally {
+		await sessions.close();
+	}
+	const choices = listed
 		.filter((session) => !session.archived_at)
 		.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 		.flatMap((session) => {
@@ -98,7 +104,12 @@ export async function reattachWorktree(
 	{ service, storage, repo, workingDir, report }: WorktreeResumeContext,
 ): Promise<LaunchCheckout | undefined> {
 	const sessions = new SessionStateStoreImpl({ paths: storage });
-	const session = await sessions.getSummary(resumeId);
+	let session: Awaited<ReturnType<SessionStateStoreImpl["getSummary"]>>;
+	try {
+		session = await sessions.getSummary(resumeId);
+	} finally {
+		await sessions.close();
+	}
 	const savedRoot = session?.workspace_root;
 	if (!savedRoot || !path.isAbsolute(savedRoot)) return;
 	let { checkoutRoot: worktreePath } = inspectWorktreeLinkage(

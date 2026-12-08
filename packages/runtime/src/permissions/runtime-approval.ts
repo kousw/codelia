@@ -280,6 +280,9 @@ export const runtimeApprovalDispatcher = (
 								: `Approve ${request.subject}?`,
 					message: preview,
 					approval: true,
+					...(request.shellStage !== "rule"
+						? { approval_subject: request.subject }
+						: {}),
 					...(unsandboxed
 						? {
 								escalation: "unsandboxed" as const,
