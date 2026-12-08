@@ -4,14 +4,28 @@ export const TOP_LEVEL_HELP_TEXT = [
 	"Top-level options:",
 	"  -h, --help       Show this help",
 	"  -V, -v, --version  Show codelia version",
-	"  -p, --prompt <text>  Run one headless prompt and exit",
+	"  -p, --prompt [text]  Run one headless prompt (or read stdin) and exit",
 	"  -w, --worktree [name]  Launch the TUI in a managed Git worktree",
 	"  --ssh <host>[:<path>]  Connect the TUI to a runtime over SSH",
 	"  --ssh-remote-cmd <cmd>  Override the remote runtime command",
 	"  --detach  Create a worktree with a detached HEAD",
 	"  --base <ref>  Create a worktree from this Git ref (default: HEAD)",
 	"",
+	"Headless prompt (-p/--prompt) options:",
+	"  --output-format <text|json|stream-json>  Output format (default: text)",
+	"  --model <[provider/]name>  Override model for the session",
+	"  --reasoning <low|medium|high|xhigh>  Override reasoning level for the session",
+	"  --cwd <path>     Run runtime in the specified working directory",
+	"  -r, --resume <session_id>  Resume an existing session",
+	"  --max-turns <n>  Limit agent model steps for the run",
+	"  --max-budget-usd <usd>  Stop the run if observed cost reaches this USD cap",
+	"  --json-schema <json|@file>  Require and validate JSON output against a schema",
+	"  --approval-policy <deny|approve-once>  Non-interactive approval policy (default: deny)",
+	"  --sandbox-mode <readonly|workspace-write|full-access>",
+	"  Note: -w/--worktree and --ssh are TUI-only and cannot be combined with -p/--prompt.",
+	"",
 	"Commands:",
+	"  acp [--cwd <path>] [--sandbox-mode <mode>]  Run an ACP (Agent Client Protocol) stdio server",
 	"  auth authorize-keychain  Restore access to saved credentials after a macOS Keychain timeout or denial",
 	"  mcp ...          Manage MCP servers and auth",
 	"  runtime stdio [--startup-from-stdin] [--cwd <path>] [--sandbox-mode <mode>]",
@@ -81,6 +95,7 @@ const findPromptFlag = (args: readonly string[]): number => {
 export type TopLevelAction =
 	| "help"
 	| "version"
+	| "acp"
 	| "auth"
 	| "mcp"
 	| "runtime"
@@ -91,6 +106,7 @@ export type TopLevelAction =
 	| "tui";
 
 export const resolveTopLevelAction = (args: string[]): TopLevelAction => {
+	if (args[0] === "acp") return "acp";
 	if (args[0] === "auth") return "auth";
 	if (args[0] === "runtime") return "runtime";
 	if (args[0] === "session") return "session";

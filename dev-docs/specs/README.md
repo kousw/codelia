@@ -28,6 +28,7 @@ implemented behavior.
 | [`core-types.md`](./core-types.md) | Unstated | Shared Core type contracts |
 | [`runtime-environment-contract.md`](./runtime-environment-contract.md) | Partial | Implemented MVP embedding boundary plus future axes |
 | [`ui-protocol.md`](./ui-protocol.md) | Mixed | Implemented runtime protocol and planned extensions |
+| [`headless-and-acp.md`](./headless-and-acp.md) | Implemented | Headless CLI (`-p`/`--prompt`) stdin/JSON/CI guardrails and Agent Client Protocol (ACP v1) stdio adapter (`codelia acp`) |
 | [`protocol-codegen.md`](./protocol-codegen.md) | Implemented | Zod protocol schemas, method catalog, standalone `crates/protocol` crate, method table and shared fixtures (B-024) |
 | [`runtime-client.md`](./runtime-client.md) | Partial | Shared Rust runtime-connection crate (`crates/runtime-client`) architecture, invariants, and TUI/GPUI consumer contract |
 | [`storage-layout.md`](./storage-layout.md) | Unstated | Local storage layout and ownership |
