@@ -89,10 +89,18 @@ pub(crate) fn build_stats_panel(app: &AppState, loading_runtime: bool) -> Contex
     push_summary_section(&mut rows, "SESSION TELEMETRY", &session_totals);
 
     // 2. Last / current run summary
-    if let Some(run_summary) = pulled
-        .and_then(|s| s.run_summary.as_ref())
-        .or_else(|| app.telemetry.last_run_summary.as_ref().map(|r| &r.run))
-    {
+    let run_summary = if app.telemetry.live_run_summary_newer {
+        app.telemetry
+            .last_run_summary
+            .as_ref()
+            .map(|r| &r.run)
+            .or_else(|| pulled.and_then(|s| s.run_summary.as_ref()))
+    } else {
+        pulled
+            .and_then(|s| s.run_summary.as_ref())
+            .or_else(|| app.telemetry.last_run_summary.as_ref().map(|r| &r.run))
+    };
+    if let Some(run_summary) = run_summary {
         rows.push(String::new());
         push_summary_section(
             &mut rows,
@@ -101,10 +109,10 @@ pub(crate) fn build_stats_panel(app: &AppState, loading_runtime: bool) -> Contex
         );
     }
 
-    // 3. Context usage (from pulled snapshot or scalar fallback)
+    // 3. Context usage (from pulled snapshot unless superseded by live events)
     rows.push(String::new());
     rows.push("CONTEXT".to_string());
-    if let Some(snapshot) = pulled {
+    if let Some(snapshot) = pulled.filter(|_| !app.telemetry.live_context_newer) {
         let ctx = &snapshot.context;
         let used = ctx
             .used_tokens
@@ -149,8 +157,12 @@ pub(crate) fn build_stats_panel(app: &AppState, loading_runtime: bool) -> Contex
     // 4. Recent LLM calls
     rows.push(String::new());
     rows.push("RECENT LLM CALLS".to_string());
-    let recent_calls: Vec<_> = if let Some(snapshot) = pulled {
-        snapshot.recent_calls.iter().rev().take(8).collect()
+    let recent_calls: Vec<_> = if !app.telemetry.live_calls_newer {
+        if let Some(snapshot) = pulled {
+            snapshot.recent_calls.iter().rev().take(8).collect()
+        } else {
+            app.telemetry.recent_calls.iter().rev().take(8).collect()
+        }
     } else {
         app.telemetry.recent_calls.iter().rev().take(8).collect()
     };
@@ -207,7 +219,7 @@ pub(crate) fn build_stats_panel(app: &AppState, loading_runtime: bool) -> Contex
     // 5. Recent tool timings
     rows.push(String::new());
     rows.push("RECENT TOOLS".to_string());
-    if let Some(snapshot) = pulled {
+    if let Some(snapshot) = pulled.filter(|_| !app.telemetry.live_tools_newer) {
         if snapshot.recent_tools.is_empty() {
             rows.push("  (none)".to_string());
         } else {
@@ -391,6 +403,11 @@ pub(super) fn handle_telemetry_get_response(app: &mut AppState, response: RpcRes
             return;
         }
     };
+    if let Some(current_session_id) = app.runtime_info.session_id.as_deref() {
+        if snapshot.session_id.as_deref() != Some(current_session_id) {
+            return;
+        }
+    }
     if let Some(percent) = snapshot.context.left_percent {
         if percent.is_finite() {
             app.context_left_percent = Some(percent.clamp(0.0, 100.0).round() as u8);
@@ -643,5 +660,125 @@ mod tests {
         assert_eq!(diag_app.log.len(), 1);
         assert!(diag_app.log[0].plain_text().contains("diag llm#1 gpt-5"));
         assert_eq!(diag_app.telemetry.session_totals().calls, 1);
+    }
+
+    #[test]
+    fn stale_pulled_snapshot_does_not_shadow_newer_live_metrics_and_ignores_mismatched_session() {
+        let mut app = AppState::default();
+        app.runtime_info.session_id = Some("sess-a".into());
+        app.runtime_info.active_run_id = Some("run-1".into());
+
+        let summary_json = json!({
+            "total_calls": 1,
+            "total_tokens": 100,
+            "total_input_tokens": 80,
+            "total_output_tokens": 20,
+            "total_output_reasoning_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_creation_tokens": 0,
+            "total_input_image_tokens": 0,
+            "cache_hit_calls": 0,
+            "cache_miss_calls": 1,
+            "cache_unknown_calls": 0,
+            "total_cost_usd": null,
+            "retry_count": 0,
+            "retry_wait_ms": 0,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_exec_ms": 0,
+            "tool_approval_wait_ms": 0,
+            "compaction_count": 0,
+            "compaction_duration_ms": 0,
+            "by_model": {}
+        });
+
+        // Response for a DIFFERENT session must be ignored
+        handle_telemetry_get_response(
+            &mut app,
+            RpcResponse {
+                id: "t-stale".into(),
+                result: Some(json!({
+                    "session_id": "sess-other",
+                    "active_run_id": null,
+                    "context": {
+                        "provider": "openai",
+                        "model": "other-model",
+                        "limit_tokens": 1000,
+                        "used_tokens": 900,
+                        "input_tokens": 900,
+                        "left_percent": 10.0,
+                        "basis": "provider",
+                        "breakdown": []
+                    },
+                    "session_summary": summary_json,
+                    "run_summary": summary_json,
+                    "recent_calls": [],
+                    "recent_tools": [],
+                    "runtime": { "startup_phases": [], "agent_init_phases": [], "active_subagents": 0, "max_concurrent_subagents": 1, "backpressure_events": 0, "memory": { "rss_bytes": 1, "heap_used_bytes": 1, "heap_total_bytes": 1, "external_bytes": 0, "array_buffers_bytes": 0 } }
+                })),
+                error: None,
+            },
+        );
+        assert!(app.telemetry.pulled_snapshot.is_none());
+        assert_eq!(app.context_left_percent, None);
+
+        // Apply snapshot for matching session "sess-a"
+        handle_telemetry_get_response(
+            &mut app,
+            RpcResponse {
+                id: "t-ok".into(),
+                result: Some(json!({
+                    "session_id": "sess-a",
+                    "active_run_id": "run-1",
+                    "context": {
+                        "provider": "openai",
+                        "model": "stale-model",
+                        "limit_tokens": 1000,
+                        "used_tokens": 100,
+                        "input_tokens": 80,
+                        "left_percent": 90.0,
+                        "basis": "provider",
+                        "breakdown": []
+                    },
+                    "session_summary": summary_json,
+                    "run_summary": summary_json,
+                    "recent_calls": [{
+                        "run_id": "run-1",
+                        "seq": 1,
+                        "model": "stale-model",
+                        "latency_ms": 100,
+                        "output_tokens_per_second": 10.0,
+                        "usage": { "input_tokens": 80, "output_tokens": 20, "total_tokens": 100 }
+                    }],
+                    "recent_tools": [],
+                    "runtime": { "startup_phases": [], "agent_init_phases": [], "active_subagents": 0, "max_concurrent_subagents": 1, "backpressure_events": 0, "memory": { "rss_bytes": 1, "heap_used_bytes": 1, "heap_total_bytes": 1, "external_bytes": 0, "array_buffers_bytes": 0 } }
+                })),
+                error: None,
+            },
+        );
+        assert!(app.telemetry.pulled_snapshot.is_some());
+
+        // Newer live run.metrics arrives -> stats panel should render fresh live call, not stale-model
+        let live_payload = json!({
+            "jsonrpc": "2.0",
+            "method": "run.metrics",
+            "params": {
+                "run_id": "run-1",
+                "seq": 2,
+                "model": "fresh-live-model",
+                "latency_ms": 200,
+                "output_tokens_per_second": 55.0,
+                "usage": { "input_tokens": 300, "output_tokens": 50, "total_tokens": 350 }
+            }
+        })
+        .to_string();
+        let mut tx = MockRuntimeTx::default();
+        apply_runtime_msg(&mut app, parse_runtime_output(&live_payload), &mut tx);
+        app.context_left_percent = Some(65);
+
+        let panel = super::build_stats_panel(&app, false);
+        assert!(panel.rows.iter().any(|r| r.contains("fresh-live-model")));
+        assert!(!panel.rows.iter().any(|r| r.contains("stale-model")));
+        assert!(panel.rows.iter().any(|r| r.contains("left=65%")));
     }
 }

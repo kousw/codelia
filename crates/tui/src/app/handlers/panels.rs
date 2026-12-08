@@ -7,7 +7,7 @@ use crate::app::state::parse_theme_name;
 use crate::app::state::{LogKind, ModelListPanelState};
 use crate::app::{AppState, LocalPanel, ModelListMode, ModelSetScope, PendingRpc, PendingRpcSlot};
 use crate::protocol::SessionListScope;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 
 const REASONING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const SESSION_HISTORY_MAX_EVENTS: usize = 500;
@@ -31,19 +31,20 @@ fn open_reasoning_picker(
                 .collect::<Vec<_>>()
         });
     if levels.is_empty() {
-        let id = tx.next_id();
-        app.rpc_pending.insert(id.clone(), PendingRpc::ModelSet);
-        if let Err(error) = send_model_set(
-            tx,
-            &id,
-            provider,
-            &model,
-            None,
-            None,
-            Some(scope.as_str()),
-            false,
-        ) {
-            app.rpc_pending.remove_slot(PendingRpcSlot::ModelSet);
+        if let Err(error) =
+            super::send_tracked_rpc(&mut app.rpc_pending, tx, PendingRpc::ModelSet, |tx, id| {
+                send_model_set(
+                    tx,
+                    id,
+                    provider,
+                    &model,
+                    None,
+                    None,
+                    Some(scope.as_str()),
+                    false,
+                )
+            })
+        {
             app.push_error_report("send error", error.to_string());
         }
         return;
@@ -81,10 +82,12 @@ fn append_skill_mention(app: &mut AppState, skill_name: &str) {
 /// Binds the runtime to `session_id` so a model change before the first
 /// message is saved to that session.
 pub(crate) fn request_session_open(app: &mut AppState, tx: &mut dyn RuntimeTx, session_id: &str) {
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::SessionOpen);
-    if let Err(error) = send_session_open(tx, &id, session_id) {
-        app.rpc_pending.take(&id);
+    if let Err(error) = super::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::SessionOpen,
+        |tx, id| send_session_open(tx, id, session_id),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -94,13 +97,12 @@ pub(crate) fn request_session_history(
     tx: &mut dyn RuntimeTx,
     session_id: &str,
 ) {
-    let id = tx.next_id();
-    app.rpc_pending
-        .insert(id.clone(), PendingRpc::SessionHistory);
-    if let Err(error) =
-        send_session_history(tx, &id, session_id, None, Some(SESSION_HISTORY_MAX_EVENTS))
-    {
-        app.rpc_pending.take(&id);
+    if let Err(error) = super::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::SessionHistory,
+        |tx, id| send_session_history(tx, id, session_id, None, Some(SESSION_HISTORY_MAX_EVENTS)),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }
@@ -167,11 +169,44 @@ pub(crate) fn handle_context_panel_key(app: &mut AppState, key: KeyCode) -> Opti
     Some(needs_redraw)
 }
 
-pub(crate) fn handle_skills_list_panel_key(app: &mut AppState, key: KeyCode) -> Option<bool> {
+pub(crate) fn handle_skills_list_panel_key(
+    app: &mut AppState,
+    key: KeyCode,
+    modifiers: KeyModifiers,
+) -> Option<bool> {
     let Some(LocalPanel::SkillsList(panel)) = app.overlays.local_panel.as_mut() else {
         return None;
     };
     let mut needs_redraw = false;
+    let is_toggle_key = matches!(
+        (key, modifiers),
+        (KeyCode::Char('t' | 'T'), m) if m.contains(KeyModifiers::CONTROL)
+    ) || matches!(
+        (key, modifiers),
+        (KeyCode::Char(' '), m) if m.contains(KeyModifiers::CONTROL)
+    ) || matches!(
+        (key, modifiers),
+        (KeyCode::Char('e' | 'E'), m) if m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    );
+    if is_toggle_key {
+        let selected_index = panel.selected_item_index();
+        if let Some(index) = selected_index {
+            let mut update: Option<(String, bool)> = None;
+            if let Some(item) = panel.items.get_mut(index) {
+                item.enabled = !item.enabled;
+                update = Some((item.path.clone(), item.enabled));
+            }
+            panel.rebuild();
+            if let Some((path, enabled)) = update {
+                if enabled {
+                    app.disabled_skill_paths.remove(&path);
+                } else {
+                    app.disabled_skill_paths.insert(path);
+                }
+            }
+        }
+        return Some(true);
+    }
     match key {
         KeyCode::Esc => {
             app.overlays.local_panel = None;
@@ -220,31 +255,12 @@ pub(crate) fn handle_skills_list_panel_key(app: &mut AppState, key: KeyCode) -> 
             panel.rebuild();
             needs_redraw = true;
         }
-        KeyCode::Char(' ') | KeyCode::Char('e') | KeyCode::Char('E') => {
-            let selected_index = panel.selected_item_index();
-            if let Some(index) = selected_index {
-                let mut update: Option<(String, bool)> = None;
-                if let Some(item) = panel.items.get_mut(index) {
-                    item.enabled = !item.enabled;
-                    update = Some((item.path.clone(), item.enabled));
-                }
-                panel.rebuild();
-                if let Some((path, enabled)) = update {
-                    if enabled {
-                        app.disabled_skill_paths.remove(&path);
-                    } else {
-                        app.disabled_skill_paths.insert(path);
-                    }
-                }
-            }
-            needs_redraw = true;
-        }
         KeyCode::Backspace => {
             panel.search_query.pop();
             panel.rebuild();
             needs_redraw = true;
         }
-        KeyCode::Char(ch) => {
+        KeyCode::Char(ch) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
             panel.search_query.push(ch);
             panel.rebuild();
             needs_redraw = true;
@@ -617,12 +633,13 @@ pub(crate) fn handle_provider_picker_key(
             let scope = picker.scope;
             app.overlays.local_panel = None;
             if let Some(provider) = provider {
-                let id = tx.next_id();
-                app.rpc_pending
-                    .insert(id.clone(), PendingRpc::ModelList { mode, scope });
                 let include_details = matches!(mode, ModelListMode::List);
-                if let Err(error) = send_model_list(tx, &id, Some(&provider), include_details) {
-                    app.rpc_pending.take(&id);
+                if let Err(error) = super::send_tracked_rpc(
+                    &mut app.rpc_pending,
+                    tx,
+                    PendingRpc::ModelList { mode, scope },
+                    |tx, id| send_model_list(tx, id, Some(&provider), include_details),
+                ) {
                     app.push_error_report("send error", error.to_string());
                 }
             }
@@ -706,19 +723,23 @@ pub(crate) fn handle_reasoning_picker_key(
             let reasoning = picker.levels.get(picker.selected).cloned();
             app.overlays.local_panel = None;
             if let Some(reasoning) = reasoning {
-                let id = tx.next_id();
-                app.rpc_pending.insert(id.clone(), PendingRpc::ModelSet);
-                if let Err(error) = send_model_set(
+                if let Err(error) = super::send_tracked_rpc(
+                    &mut app.rpc_pending,
                     tx,
-                    &id,
-                    provider.as_deref(),
-                    &model,
-                    Some(&reasoning),
-                    None,
-                    Some(scope.as_str()),
-                    false,
+                    PendingRpc::ModelSet,
+                    |tx, id| {
+                        send_model_set(
+                            tx,
+                            id,
+                            provider.as_deref(),
+                            &model,
+                            Some(&reasoning),
+                            None,
+                            Some(scope.as_str()),
+                            false,
+                        )
+                    },
                 ) {
-                    app.rpc_pending.remove_slot(PendingRpcSlot::ModelSet);
                     app.push_error_report("send error", error.to_string());
                 }
             }
@@ -732,12 +753,14 @@ pub(crate) fn handle_reasoning_picker_key(
 #[cfg(test)]
 mod reasoning_level_tests {
     use super::{
-        handle_model_picker_key, request_session_history, request_session_list, REASONING_LEVELS,
+        handle_model_picker_key, handle_skills_list_panel_key, request_session_history,
+        request_session_list, request_session_open, REASONING_LEVELS,
     };
     use crate::app::runtime::MockRuntimeTx;
+    use crate::app::state::{SkillsListItemState, SkillsListPanelState, SkillsScopeFilter};
     use crate::app::{AppState, LocalPanel, ModelPickerState, PendingRpc, PendingRpcSlot};
     use crate::protocol::SessionListScope;
-    use crossterm::event::KeyCode;
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
     fn reasoning_picker_includes_max_after_xhigh() {
@@ -785,5 +808,72 @@ mod reasoning_level_tests {
             app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
             Some("keep")
         );
+    }
+
+    #[test]
+    fn send_failure_preserves_existing_in_flight_rpc_in_same_slot() {
+        let mut app = AppState::default();
+        app.rpc_pending
+            .insert("inflight-open".into(), PendingRpc::SessionOpen);
+        let mut tx = MockRuntimeTx::default();
+        tx.fail_next = Some(std::io::ErrorKind::BrokenPipe);
+
+        request_session_open(&mut app, &mut tx, "sess-2");
+        assert_eq!(
+            app.rpc_pending.slot_id(PendingRpcSlot::SessionOpen),
+            Some("inflight-open")
+        );
+    }
+
+    #[test]
+    fn skills_search_accepts_e_uppercase_e_and_space_and_toggles_with_ctrl_t() {
+        let mut app = AppState::default();
+        let mut panel = SkillsListPanelState {
+            title: "Skills".into(),
+            header: String::new(),
+            rows: Vec::new(),
+            filtered_indices: Vec::new(),
+            items: vec![SkillsListItemState {
+                name: "review-edge".into(),
+                description: "Edge case review".into(),
+                path: "/repo/.agents/skills/review-edge/SKILL.md".into(),
+                scope: "repo".into(),
+                enabled: true,
+            }],
+            selected: 0,
+            search_query: String::new(),
+            scope_filter: SkillsScopeFilter::All,
+        };
+        panel.rebuild();
+        app.overlays.local_panel = Some(LocalPanel::SkillsList(panel));
+
+        for ch in ['e', 'E', ' '] {
+            assert_eq!(
+                handle_skills_list_panel_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE),
+                Some(true)
+            );
+        }
+        let Some(LocalPanel::SkillsList(panel)) = &app.overlays.local_panel else {
+            panic!("skills panel should remain open");
+        };
+        assert_eq!(panel.search_query, "eE ");
+        assert!(panel.items[0].enabled);
+
+        // Clear search so the item is selected, then toggle with Ctrl+T
+        for _ in 0..3 {
+            assert_eq!(
+                handle_skills_list_panel_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            handle_skills_list_panel_key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL),
+            Some(true)
+        );
+        let Some(LocalPanel::SkillsList(panel)) = &app.overlays.local_panel else {
+            panic!("skills panel should remain open");
+        };
+        assert_eq!(panel.search_query, "");
+        assert!(!panel.items[0].enabled);
     }
 }

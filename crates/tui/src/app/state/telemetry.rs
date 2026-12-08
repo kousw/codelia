@@ -102,6 +102,14 @@ pub struct TelemetryStore {
     pub recent_tools: VecDeque<LocalToolTiming>,
     pub recent_compactions: VecDeque<LocalCompactionRecord>,
     pub pulled_snapshot: Option<TelemetryGetResult>,
+    /// True once live `run.metrics` arrives after the last `apply_pulled_snapshot`.
+    pub live_calls_newer: bool,
+    /// True once live `run.summary` arrives after the last `apply_pulled_snapshot`.
+    pub live_run_summary_newer: bool,
+    /// True once live `step_complete` arrives after the last `apply_pulled_snapshot`.
+    pub live_tools_newer: bool,
+    /// True once live metrics/compaction supersede the pulled context snapshot.
+    pub live_context_newer: bool,
 }
 
 impl TelemetryStore {
@@ -114,6 +122,10 @@ impl TelemetryStore {
         self.recent_tools.clear();
         self.recent_compactions.clear();
         self.pulled_snapshot = None;
+        self.live_calls_newer = false;
+        self.live_run_summary_newer = false;
+        self.live_tools_newer = false;
+        self.live_context_newer = false;
     }
 
     pub fn record_metrics(&mut self, mut metrics: RunMetricsNotify) {
@@ -125,12 +137,15 @@ impl TelemetryStore {
             self.recent_calls.pop_front();
         }
         self.recent_calls.push_back(metrics);
+        self.live_calls_newer = true;
+        self.live_context_newer = true;
     }
 
     pub fn record_summary(&mut self, summary: RunSummaryNotify) {
         self.session_summary = Some(summary.session.clone());
         self.last_run_summary = Some(summary);
         self.active_tool_names.clear();
+        self.live_run_summary_newer = true;
     }
 
     pub fn record_tool_call(&mut self, tool_call_id: &str, tool: &str) {
@@ -171,6 +186,7 @@ impl TelemetryStore {
             exec_duration_ms,
             approval_wait_ms,
         });
+        self.live_tools_newer = true;
     }
 
     pub fn record_compaction_complete(&mut self, event: &CompactionCompleteEvent) {
@@ -186,6 +202,9 @@ impl TelemetryStore {
             estimated_tokens_before: event.estimated_tokens_before,
             estimated_tokens_after: event.estimated_tokens_after,
         });
+        if event.compacted {
+            self.live_context_newer = true;
+        }
     }
 
     pub fn apply_pulled_snapshot(&mut self, snapshot: TelemetryGetResult) {
@@ -196,6 +215,10 @@ impl TelemetryStore {
             }
         }
         self.pulled_snapshot = Some(snapshot);
+        self.live_calls_newer = false;
+        self.live_run_summary_newer = false;
+        self.live_tools_newer = false;
+        self.live_context_newer = false;
     }
 
     pub fn session_totals(&self) -> SessionTotalsView {

@@ -148,6 +148,15 @@ impl AppState {
         }
     }
 
+    /// Resets session-scoped telemetry and status indicators when switching or clearing sessions.
+    pub(crate) fn reset_for_session_change(&mut self) {
+        self.runtime_info.last_llm_tps = None;
+        self.context_left_percent = None;
+        self.telemetry.reset_session();
+        self.rpc_pending
+            .remove_slot(crate::app::PendingRpcSlot::TelemetryGet);
+    }
+
     pub(crate) fn request_reconnect(&mut self) {
         let message = match self.remote.as_mut() {
             Some(remote)

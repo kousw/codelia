@@ -1,11 +1,12 @@
 use crate::app::state::input::attachments::render_input_with_attachment_labels;
 use crate::app::state::InputState;
-use crate::app::util::text::{char_width, detect_continuation_prefix};
+use crate::app::util::text::{detect_continuation_prefix, display_width};
 use crate::app::{AppState, VisibleRuntimeDialogRef};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Paragraph;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::super::theme::ui_colors;
 use super::constants::input_bg;
@@ -17,7 +18,7 @@ pub(super) struct InputLayout {
 }
 
 fn text_width(text: &str) -> usize {
-    text.chars().map(char_width).sum()
+    display_width(text)
 }
 
 fn input_prefix(line_index: usize, bang_mode: bool) -> &'static str {
@@ -64,45 +65,56 @@ pub(super) fn compute_input_layout(
     let mut cursor_y = 0_usize;
     let mut cursor_set = cursor == 0;
 
-    for (idx, &ch) in input.buffer.iter().enumerate() {
-        if idx == cursor && !cursor_set {
-            cursor_x = col;
-            cursor_y = line_index;
-            cursor_set = true;
-        }
-
-        if ch == '\n' {
+    let mut char_idx = 0_usize;
+    let logical_segments: Vec<&str> = logical_text.split('\n').collect();
+    for (seg_idx, segment) in logical_segments.iter().enumerate() {
+        if seg_idx > 0 {
+            if char_idx == cursor && !cursor_set {
+                cursor_x = col;
+                cursor_y = line_index;
+                cursor_set = true;
+            }
+            char_idx += 1; // account for '\n'
             lines.push(line);
             line_index += 1;
             logical_line_index += 1;
             line = input_prefix(line_index, bang_mode).to_string();
             col = text_width(&line);
             line_prefix_width = col;
-            continue;
         }
 
-        let ch_width = char_width(ch);
-        if col + ch_width > width && col > line_prefix_width {
-            lines.push(line);
-            line_index += 1;
-            let base_prefix = input_prefix(line_index, bang_mode);
-            let continuation = logical_continuation_prefixes
-                .get(logical_line_index)
-                .map(|value| value.as_str())
-                .unwrap_or("");
-            let continuation_fits = !continuation.is_empty()
-                && text_width(base_prefix).saturating_add(text_width(continuation)) < width;
-            line = if continuation_fits {
-                format!("{base_prefix}{continuation}")
-            } else {
-                base_prefix.to_string()
-            };
-            col = text_width(&line);
-            line_prefix_width = col;
-        }
+        for grapheme in UnicodeSegmentation::graphemes(*segment, true) {
+            let g_chars = grapheme.chars().count();
+            if cursor >= char_idx && cursor < char_idx + g_chars && !cursor_set {
+                cursor_x = col;
+                cursor_y = line_index;
+                cursor_set = true;
+            }
 
-        line.push(ch);
-        col += ch_width;
+            let g_width = display_width(grapheme);
+            if col + g_width > width && col > line_prefix_width {
+                lines.push(line);
+                line_index += 1;
+                let base_prefix = input_prefix(line_index, bang_mode);
+                let continuation = logical_continuation_prefixes
+                    .get(logical_line_index)
+                    .map(|value| value.as_str())
+                    .unwrap_or("");
+                let continuation_fits = !continuation.is_empty()
+                    && text_width(base_prefix).saturating_add(text_width(continuation)) < width;
+                line = if continuation_fits {
+                    format!("{base_prefix}{continuation}")
+                } else {
+                    base_prefix.to_string()
+                };
+                col = text_width(&line);
+                line_prefix_width = col;
+            }
+
+            line.push_str(grapheme);
+            col += g_width;
+            char_idx += g_chars;
+        }
     }
 
     if !cursor_set {
@@ -241,5 +253,23 @@ mod tests {
         let layout = compute_input_layout(8, &input, false);
         assert!(layout.lines.len() >= 2);
         assert_eq!(layout.lines[1], "  abcdef");
+    }
+
+    #[test]
+    fn input_layout_tracks_combining_marks_and_zwj_cursor_width() {
+        let mut input = InputState::default();
+        input.set_from("e\u{0301}x");
+        // Prefix "> " (2 cols) + "e\u{0301}" (1 col) + "x" (1 col) = 4
+        let layout = compute_input_layout(20, &input, false);
+        assert_eq!(layout.lines, vec!["> e\u{0301}x"]);
+        assert_eq!(layout.cursor_x, 4);
+        assert_eq!(layout.cursor_y, 0);
+
+        let mut emoji_input = InputState::default();
+        let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+        emoji_input.set_from(family);
+        let emoji_layout = compute_input_layout(20, &emoji_input, false);
+        assert_eq!(emoji_layout.lines, vec![format!("> {family}")]);
+        assert_eq!(emoji_layout.cursor_x, 4);
     }
 }

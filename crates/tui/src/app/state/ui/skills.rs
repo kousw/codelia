@@ -98,7 +98,7 @@ impl SkillsListPanelState {
 
         let enabled_count = self.items.iter().filter(|item| item.enabled).count();
         self.header = format!(
-            "scope={} query=\"{}\" enabled={}/{} | Enter:insert  Space/E:toggle  Tab:scope  type:search",
+            "scope={} query=\"{}\" enabled={}/{} | Enter:insert  Ctrl+T:toggle  Tab:scope  type:search",
             self.scope_filter.label(),
             self.search_query,
             enabled_count,
