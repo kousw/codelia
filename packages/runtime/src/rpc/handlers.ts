@@ -18,6 +18,7 @@ import {
 	RunEventStoreFactoryImpl,
 	SessionStateStoreImpl,
 } from "@codelia/storage";
+import { requestMcpOAuthTokensWithRunStatus } from "../agent-factory";
 import {
 	configuredProviders,
 	SUPPORTED_PROVIDERS,
@@ -32,7 +33,11 @@ import {
 	updateEnvironmentModel,
 	updateEnvironmentTuiTheme,
 } from "../environment-services";
-import type { McpManager } from "../mcp";
+import {
+	type McpManager,
+	McpServerBusyError,
+	McpUnknownServerError,
+} from "../mcp";
 import {
 	reviewChatRouteForStatus,
 	runtimeLocalAutoReview,
@@ -201,6 +206,14 @@ export const createRuntimeHandlers = ({
 	const mcpManager = injectedMcpManager ?? {
 		start: async () => undefined,
 		list: () => ({ servers: [] }),
+		listConfigured: async () => ({ servers: [] }),
+		reload: async () => ({
+			result: { servers: [] },
+			reloaded: [],
+			eagerAffected: false,
+		}),
+		drainCatalogChangeReminders: () => [] as string[],
+		computeCurrentCatalogDigest: () => null as string | null,
 	};
 	const buildProviderModelList =
 		injectedBuildProviderModelList ?? buildProviderModelListDefault;
@@ -406,6 +419,7 @@ export const createRuntimeHandlers = ({
 		sessionStateStore,
 		appendSession,
 		beforeRunStart: waitForStartupOnboarding,
+		drainMcpReminders: () => mcpManager.drainCatalogChangeReminders?.() ?? [],
 		goalStore,
 	});
 	const { handleSessionList, handleSessionHistory } = createHistoryHandlers({
@@ -581,6 +595,7 @@ export const createRuntimeHandlers = ({
 					supportsLocalAutoReviewConfiguration(state),
 				supports_sandbox_mode_management: supportsSandboxModeManagement(state),
 				supports_mcp_list: mcpEnabled,
+				supports_mcp_reload: mcpEnabled,
 				supports_skills_list: skillsEnabled,
 				supports_context_inspect: true,
 				supports_config_rw: supportsConfigReadWrite(state),
@@ -941,12 +956,72 @@ export const createRuntimeHandlers = ({
 				}
 				const parsed = parseRequestParams("mcp.list", req.params);
 				if (!parsed.ok) return sendError(req.id, parsed.error);
+				if (parsed.params.scope === "configured" && mcpManager.listConfigured) {
+					return sendRequestResult(
+						"mcp.list",
+						req.id,
+						await mcpManager.listConfigured(),
+					);
+				}
 				await mcpManager.start?.();
 				return sendRequestResult(
 					"mcp.list",
 					req.id,
 					mcpManager.list(parsed.params.scope),
 				);
+			}
+			case "mcp.reload": {
+				if (!mcpEnabled) {
+					return rejectDisabled("mcp is disabled");
+				}
+				const parsed = parseRequestParams("mcp.reload", req.params);
+				if (!parsed.ok) return sendError(req.id, parsed.error);
+				if (!mcpManager.reload) {
+					return sendError(req.id, {
+						code: RPC_ERROR_CODE.RUNTIME_INTERNAL,
+						message: "mcp reload unavailable",
+					});
+				}
+				try {
+					const outcome = await mcpManager.reload({
+						serverId: parsed.params.server_id,
+						connectOptions: {
+							onStatus: (message) => log(`mcp: ${message}`),
+							requestOAuthTokens: ({ server_id, oauth, error, signal }) =>
+								requestMcpOAuthTokensWithRunStatus(
+									state,
+									server_id,
+									oauth,
+									error,
+									signal,
+								),
+						},
+					});
+					if (mcpManager.computeCurrentCatalogDigest) {
+						state.mcpCatalogDigest = mcpManager.computeCurrentCatalogDigest();
+					}
+					const deferredAgentUpdate =
+						outcome.eagerAffected && state.activeRunId !== null;
+					if (outcome.eagerAffected) {
+						state.requestAgentInvalidation();
+					}
+					return sendRequestResult("mcp.reload", req.id, {
+						servers: outcome.result.servers,
+						reloaded: outcome.reloaded,
+						...(deferredAgentUpdate ? { deferred_agent_update: true } : {}),
+					});
+				} catch (error) {
+					const code =
+						error instanceof McpUnknownServerError
+							? RPC_ERROR_CODE.INVALID_PARAMS
+							: error instanceof McpServerBusyError
+								? RPC_ERROR_CODE.RUNTIME_BUSY
+								: RPC_ERROR_CODE.RUNTIME_INTERNAL;
+					return sendError(req.id, {
+						code,
+						message: error instanceof Error ? error.message : String(error),
+					});
+				}
 			}
 			case "skills.list": {
 				if (!skillsEnabled) return rejectDisabled("skills are disabled");

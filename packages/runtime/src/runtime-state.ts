@@ -491,9 +491,11 @@ export class RuntimeState {
 	}
 
 	/** Invalidates now when idle, otherwise after the active run finishes. */
-	requestAgentInvalidation(): void {
+	requestAgentInvalidation(options?: { reviseApproval?: boolean }): void {
 		if (this.activeRunId) {
-			this.reviseApprovalAuthority();
+			if (options?.reviseApproval !== false) {
+				this.reviseApprovalAuthority();
+			}
 			this.pendingAgentInvalidation = true;
 		} else this.invalidateAgentCache();
 	}

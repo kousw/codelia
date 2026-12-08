@@ -454,6 +454,10 @@ export const createAgentFactory = (
 							snapshot,
 							discoveryConfig,
 						);
+						mcpManager.setServerLoadingModes(
+							loadingPlan.loadingByServer,
+							loadingPlan.registerDiscoveryTools,
+						);
 						const eagerServerIds = new Set<string>();
 						for (const [serverId, loading] of loadingPlan.loadingByServer) {
 							if (loading === "eager") eagerServerIds.add(serverId);
@@ -484,6 +488,10 @@ export const createAgentFactory = (
 							mcpCallTool = createMcpCallTool({
 								findTool: (serverId, toolName) =>
 									mcpManager.findCatalogTool(serverId, toolName),
+								ensureServerReady: (serverId, signal) =>
+									mcpManager.ensureServerReady(serverId, signal),
+								getServerGeneration: (serverId) =>
+									mcpManager.getServerGeneration(serverId),
 								invokeTool: (serverId, toolName, args, toolCtx) =>
 									mcpManager.invokeTool(serverId, toolName, args, toolCtx),
 								authorizeInvocation: (params) => authorizeMcp(params),

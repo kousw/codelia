@@ -40,6 +40,7 @@ pub(crate) enum PendingRpc {
     McpList {
         detail_id: Option<String>,
     },
+    McpReload,
     WorktreeList,
     WorktreeCheckout,
     WorktreeCreate {
@@ -96,6 +97,7 @@ impl PendingRpc {
             Self::ModelList { .. } => Some(PendingRpcSlot::ModelList),
             Self::ModelSet => Some(PendingRpcSlot::ModelSet),
             Self::McpList { .. } => Some(PendingRpcSlot::McpList),
+            Self::McpReload => Some(PendingRpcSlot::McpReload),
             Self::WorktreeList => Some(PendingRpcSlot::WorktreeList),
             Self::WorktreeCheckout => Some(PendingRpcSlot::WorktreeCheckout),
             Self::WorktreeCreate { .. } => Some(PendingRpcSlot::WorktreeCreate),
@@ -142,6 +144,7 @@ pub(crate) enum PendingRpcSlot {
     ModelList,
     ModelSet,
     McpList,
+    McpReload,
     WorktreeList,
     WorktreeCheckout,
     WorktreeCreate,
@@ -189,6 +192,7 @@ impl PendingRpcSlot {
             | Self::ModelList
             | Self::ModelSet
             | Self::McpList
+            | Self::McpReload
             | Self::WorktreeList
             | Self::WorktreeCreate
             | Self::WorktreeRemove
@@ -477,6 +481,7 @@ mod tests {
             (ModelList, true),
             (ModelSet, true),
             (McpList, true),
+            (McpReload, true),
             (WorktreeList, true),
             (WorktreeCreate, true),
             (WorktreeRemove, true),

@@ -8,9 +8,14 @@ import {
 	type McpListScope,
 	type McpListServer,
 	type McpServerState,
+	type McpServerToolLoading,
 } from "@codelia/protocol";
 import { DEFAULT_OAUTH_REFRESH_TIMEOUT_MS } from "@codelia/storage";
-import { type ResolvedMcpServerConfig, resolveMcpServers } from "../config";
+import {
+	type ResolvedMcpServerConfig,
+	resolveMcpServers,
+	resolveMcpToolDiscoveryConfig,
+} from "../config";
 import { SERVER_NAME, SERVER_VERSION } from "../constants";
 import type { ShellChild } from "../permissions/shell-backend";
 import {
@@ -21,11 +26,33 @@ import {
 	type McpServerAuthBinding,
 } from "./auth-store";
 import {
+	computeMcpCatalogDigest,
+	type McpCatalogServerSnapshot,
+	type McpCatalogSnapshot,
+	type McpCatalogToolEntry,
+	resolveMcpToolLoadingPlan,
+	sortMcpCatalogSnapshot,
+	toMcpCatalogToolEntry,
+} from "./catalog";
+import {
 	HttpMcpClient,
 	isMcpHttpAuthError,
+	isMcpHttpSessionExpiredError,
 	type McpClient,
+	type McpServerNotification,
 	StdioMcpClient,
 } from "./client";
+import {
+	diffToolDescriptors,
+	hasToolDiffChanges,
+	type McpCatalogChangeEvent,
+	type McpReloadOutcome,
+	McpReminderAccumulator,
+	McpServerBusyError,
+	McpServerLifecycleCoordinator,
+	McpUnknownServerError,
+	raceWithAbort,
+} from "./lifecycle";
 import {
 	type DiscoveredOAuthConfig,
 	fetchDiscoveredOAuthConfig,
@@ -33,13 +60,7 @@ import {
 	parseTokenResponse,
 	resolveMcpServerBinding,
 } from "./oauth-helpers";
-import {
-	type McpCatalogServerSnapshot,
-	type McpCatalogSnapshot,
-	type McpCatalogToolEntry,
-	sortMcpCatalogSnapshot,
-	toMcpCatalogToolEntry,
-} from "./catalog";
+import { McpReconnectController, type McpReconnectOptions } from "./reconnect";
 import {
 	createMcpToolAdapter,
 	executeMcpToolCall,
@@ -59,7 +80,11 @@ type McpServerRuntime = {
 	client?: McpClient;
 	descriptors: McpToolDescriptor[];
 	toolAdapters: Tool[];
+	dirty?: boolean;
 };
+
+export type { McpCatalogChangeEvent, McpReloadOutcome } from "./lifecycle";
+export { McpServerBusyError, McpUnknownServerError } from "./lifecycle";
 
 export type McpOAuthPromptConfig = {
 	issuer?: string;
@@ -115,12 +140,16 @@ const describeError = (error: unknown): string =>
 const toListServer = (
 	id: string,
 	runtime: McpServerRuntime,
+	toolLoading?: McpServerToolLoading,
 ): McpListServer => ({
 	id,
 	transport: runtime.config.transport,
 	source: runtime.config.source,
 	enabled: runtime.config.enabled,
 	state: runtime.state,
+	loaded: true,
+	...(toolLoading ? { tool_loading: toolLoading } : {}),
+	...(runtime.dirty ? { dirty: true } : {}),
 	tools: runtime.tools_count,
 	last_error: runtime.last_error,
 	last_connected_at: runtime.last_connected_at,
@@ -135,6 +164,8 @@ type ManagerOptions = {
 	log: (message: string) => void;
 	/** Optional override for OAuth refresh timeout (defaults to 30s). */
 	refreshTimeoutMs?: number;
+	onCatalogChanged?: (event: McpCatalogChangeEvent) => void;
+	reconnectOptions?: McpReconnectOptions;
 };
 
 export type McpConnectOptions = {
@@ -165,10 +196,17 @@ export class McpManager {
 	private readonly shutdownController = new AbortController();
 	private authFile: McpAuthFile = { version: MCP_AUTH_VERSION, servers: {} };
 	private readonly discoveredOAuth = new Map<string, DiscoveredOAuthConfig>();
+	private readonly serverLoadingModes = new Map<string, McpServerToolLoading>();
+	private discoveryToolsRegistered = false;
+	private readonly reminders = new McpReminderAccumulator();
+	private readonly lifecycle = new McpServerLifecycleCoordinator();
+	private readonly reconnect: McpReconnectController;
 	private startedWithOAuthFlow = false;
 	private requestOAuthTokensCallback?: McpConnectOptions["requestOAuthTokens"];
 
-	constructor(private readonly options: ManagerOptions) {}
+	constructor(private readonly options: ManagerOptions) {
+		this.reconnect = new McpReconnectController(options.reconnectOptions);
+	}
 
 	private enqueueInit(task: () => Promise<void>): Promise<void> {
 		const next = this.initChain.then(task, task);
@@ -260,6 +298,54 @@ export class McpManager {
 		return { server, tool };
 	}
 
+	setServerLoadingModes(
+		modes: ReadonlyMap<string, McpServerToolLoading>,
+		discoveryToolsRegistered?: boolean,
+	): void {
+		this.serverLoadingModes.clear();
+		for (const [id, mode] of modes.entries()) {
+			this.serverLoadingModes.set(id, mode);
+		}
+		if (discoveryToolsRegistered !== undefined) {
+			this.discoveryToolsRegistered = discoveryToolsRegistered;
+		} else {
+			this.discoveryToolsRegistered = Array.from(modes.values()).some(
+				(mode) => mode === "deferred",
+			);
+		}
+		for (const runtime of this.servers.values()) {
+			runtime.dirty = false;
+		}
+	}
+
+	getServerGeneration(serverId: string): number {
+		return this.lifecycle.getGeneration(serverId);
+	}
+
+	computeCurrentCatalogDigest(): string | null {
+		const snapshot = this.getCurrentCatalogSnapshot();
+		const hasEnabled = snapshot.servers.some((server) => server.enabled);
+		return hasEnabled ? computeMcpCatalogDigest(snapshot) : null;
+	}
+
+	async ensureServerReady(
+		serverId: string,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const runtime = this.servers.get(serverId);
+		if (!runtime || !runtime.config.enabled) return;
+		if (
+			runtime.config.transport === "stdio" &&
+			(!runtime.client || runtime.state !== "ready")
+		) {
+			await this.reconnectStdioServer(serverId, signal);
+		}
+	}
+
+	drainCatalogChangeReminders(): string[] {
+		return this.reminders.drain();
+	}
+
 	async invokeTool(
 		serverId: string,
 		toolName: string,
@@ -268,36 +354,337 @@ export class McpManager {
 	): Promise<ToolResult> {
 		const runtime = this.servers.get(serverId);
 		if (!runtime) {
-			throw new Error(`Unknown MCP server: ${serverId}`);
+			throw new McpUnknownServerError(serverId);
 		}
 		if (!runtime.config.enabled) {
 			throw new Error(`MCP server '${serverId}' is disabled`);
 		}
-		if (!runtime.client || runtime.state !== "ready") {
+		if (
+			runtime.config.transport === "stdio" &&
+			(!runtime.client || runtime.state !== "ready")
+		) {
+			await this.reconnectStdioServer(serverId, ctx.signal);
+		} else if (runtime.config.transport === "http") {
+			const pendingReinit = this.reconnect.getInFlight<void>(
+				`reinit:${serverId}`,
+			);
+			if (pendingReinit) {
+				await raceWithAbort(pendingReinit, ctx.signal);
+			}
+			const currentHttp = this.servers.get(serverId);
+			if (
+				currentHttp &&
+				currentHttp.state === "error" &&
+				currentHttp.client instanceof HttpMcpClient
+			) {
+				await this.reinitializeHttpSession(
+					serverId,
+					currentHttp.client,
+					undefined,
+					ctx.signal,
+				);
+			}
+		}
+		const activeRuntime = this.servers.get(serverId);
+		if (!activeRuntime?.client || activeRuntime.state !== "ready") {
 			throw new Error(
-				`MCP server '${serverId}' is not ready (state=${runtime.state})`,
+				`MCP server '${serverId}' is not ready (state=${activeRuntime?.state ?? "unknown"})`,
 			);
 		}
-		return executeMcpToolCall({
-			serverId,
-			toolName,
-			args,
-			timeoutMs: runtime.config.request_timeout_ms,
-			client: runtime.client,
-			signal: ctx.signal,
-		});
+		const expectedGeneration = this.lifecycle.getGeneration(serverId);
+		const clientRef = activeRuntime.client;
+		const releaseCall = this.lifecycle.beginCall(serverId);
+		try {
+			return await executeMcpToolCall({
+				serverId,
+				toolName,
+				args,
+				timeoutMs: activeRuntime.config.request_timeout_ms,
+				client: clientRef,
+				signal: ctx.signal,
+			});
+		} catch (error) {
+			if (
+				activeRuntime.config.transport === "http" &&
+				clientRef instanceof HttpMcpClient &&
+				isMcpHttpSessionExpiredError(error) &&
+				this.lifecycle.isCurrentGeneration(serverId, expectedGeneration)
+			) {
+				await this.reinitializeHttpSession(
+					serverId,
+					clientRef,
+					error.sessionGeneration,
+					ctx.signal,
+				);
+				if (!this.lifecycle.isCurrentGeneration(serverId, expectedGeneration)) {
+					throw new Error("approval_expired");
+				}
+				const refreshed = this.servers.get(serverId);
+				if (
+					!refreshed?.client ||
+					refreshed.client !== clientRef ||
+					refreshed.state !== "ready"
+				) {
+					throw error;
+				}
+				return executeMcpToolCall({
+					serverId,
+					toolName,
+					args,
+					timeoutMs: refreshed.config.request_timeout_ms,
+					client: clientRef,
+					signal: ctx.signal,
+				});
+			}
+			throw error;
+		} finally {
+			releaseCall();
+		}
 	}
 
 	list(_scope: McpListScope = "loaded"): McpListResult {
 		const servers = Array.from(this.servers.entries())
-			.map(([id, runtime]) => toListServer(id, runtime))
+			.map(([id, runtime]) =>
+				toListServer(id, runtime, this.serverLoadingModes.get(id)),
+			)
 			.sort((left, right) => left.id.localeCompare(right.id));
 		return { servers };
+	}
+
+	async listConfigured(): Promise<McpListResult> {
+		let configs: ResolvedMcpServerConfig[] = [];
+		try {
+			configs = await resolveMcpServers(this.options.workingDir);
+		} catch (error) {
+			this.options.log(
+				`failed to resolve configured mcp servers: ${describeError(error)}`,
+			);
+			return this.list("loaded");
+		}
+		const servers: McpListServer[] = configs.map((config) => {
+			const loaded = this.servers.get(config.id);
+			if (loaded) {
+				return toListServer(
+					config.id,
+					{
+						...loaded,
+						config,
+						state: config.enabled ? loaded.state : "disabled",
+						tools_count: config.enabled ? loaded.tools_count : 0,
+					},
+					this.serverLoadingModes.get(config.id),
+				);
+			}
+			return {
+				id: config.id,
+				transport: config.transport,
+				source: config.source,
+				enabled: config.enabled,
+				state: config.enabled ? "unloaded" : "disabled",
+				loaded: false,
+				tools: 0,
+			};
+		});
+		servers.sort((left, right) => left.id.localeCompare(right.id));
+		return { servers };
+	}
+
+	async reload(params?: {
+		serverId?: string;
+		connectOptions?: McpConnectOptions;
+	}): Promise<McpReloadOutcome> {
+		if (this.closed) {
+			throw new Error("MCP manager is closed");
+		}
+		if (this.startPromise) {
+			// Best-effort wait for initial startup to finish before mutating server state;
+			// startup failures are already recorded per server and should not block manual reload.
+			await this.startPromise.catch(() => undefined);
+		}
+		if (this.closed) {
+			return {
+				result: this.list("loaded"),
+				reloaded: [],
+				eagerAffected: false,
+			};
+		}
+		const targetServerId = params?.serverId?.trim() || undefined;
+		const connectOptions: McpConnectOptions = {
+			...params?.connectOptions,
+			requestOAuthTokens:
+				params?.connectOptions?.requestOAuthTokens ??
+				this.requestOAuthTokensCallback,
+		};
+
+		const [configs, nextDiscoveryConfig] = await Promise.all([
+			resolveMcpServers(this.options.workingDir),
+			resolveMcpToolDiscoveryConfig(this.options.workingDir),
+		]);
+		if (this.closed) {
+			return {
+				result: this.list("loaded"),
+				reloaded: [],
+				eagerAffected: false,
+			};
+		}
+		const configById = new Map(configs.map((cfg) => [cfg.id, cfg]));
+		if (
+			targetServerId &&
+			!configById.has(targetServerId) &&
+			!this.servers.has(targetServerId)
+		) {
+			throw new McpUnknownServerError(targetServerId);
+		}
+		const targetIds = targetServerId
+			? [targetServerId]
+			: Array.from(
+					new Set([...this.servers.keys(), ...configById.keys()]),
+				).sort();
+
+		for (const id of targetIds) {
+			const activeCalls = this.lifecycle.getInFlightCalls(id);
+			if (activeCalls > 0) {
+				throw new McpServerBusyError(id, activeCalls);
+			}
+		}
+
+		if (
+			configs.some((config) => config.enabled && config.transport !== "stdio")
+		) {
+			try {
+				this.authFile = await this.authStore.load();
+			} catch (error) {
+				this.options.log(
+					`failed to reload mcp-auth.json: ${describeError(error)}`,
+				);
+			}
+		}
+
+		const previousDescriptors = new Map<string, McpToolDescriptor[]>();
+		const previousLoadingModes = new Map(this.serverLoadingModes);
+		const hadDiscoveryTools = this.discoveryToolsRegistered;
+		for (const [id, runtime] of this.servers.entries()) {
+			previousDescriptors.set(id, runtime.descriptors);
+		}
+
+		let eagerAffected = false;
+		const reloaded: string[] = [];
+
+		await Promise.all(
+			targetIds.map((id) =>
+				this.lifecycle.runSerialized(id, async () => {
+					if (this.closed) return;
+					const activeCalls = this.lifecycle.getInFlightCalls(id);
+					if (activeCalls > 0) {
+						throw new McpServerBusyError(id, activeCalls);
+					}
+					this.reconnect.reset(id);
+					this.lifecycle.clearServer(id);
+					this.discoveredOAuth.delete(id);
+					const nextGen = this.lifecycle.bumpGeneration(id);
+					const existing = this.servers.get(id);
+					const nextConfig = configById.get(id);
+					if (existing?.client) {
+						const closingClient = existing.client;
+						// Surface close failures instead of silently detaching a live process/client.
+						await closingClient.close();
+						this.clients.delete(closingClient);
+						existing.client = undefined;
+					}
+					if (!nextConfig) {
+						this.servers.delete(id);
+						this.reminders.clearServer(id);
+						reloaded.push(id);
+						if ((previousLoadingModes.get(id) ?? "eager") === "eager") {
+							eagerAffected = true;
+						}
+						return;
+					}
+					this.servers.set(id, {
+						config: nextConfig,
+						state: nextConfig.enabled ? "connecting" : "disabled",
+						tools_count: 0,
+						descriptors: [],
+						toolAdapters: [],
+					});
+					reloaded.push(id);
+					if (!nextConfig.enabled) {
+						this.reminders.clearServer(id);
+						if ((previousLoadingModes.get(id) ?? "eager") === "eager") {
+							eagerAffected = true;
+						}
+						return;
+					}
+					await this.connectServerLocked(id, connectOptions, nextGen);
+				}),
+			),
+		);
+
+		reloaded.sort();
+		const nextPlan = resolveMcpToolLoadingPlan(
+			this.getCurrentCatalogSnapshot(),
+			nextDiscoveryConfig,
+		);
+		if (nextPlan.registerDiscoveryTools !== hadDiscoveryTools) {
+			eagerAffected = true;
+		}
+		for (const [id, nextMode] of nextPlan.loadingByServer.entries()) {
+			const prevMode = previousLoadingModes.get(id);
+			if (prevMode !== undefined && prevMode !== nextMode) {
+				eagerAffected = true;
+			}
+		}
+
+		for (const id of reloaded) {
+			const prev = previousDescriptors.get(id) ?? [];
+			const next = this.servers.get(id)?.descriptors ?? [];
+			const diff = diffToolDescriptors(prev, next);
+			const prevMode = previousLoadingModes.get(id);
+			const nextMode = nextPlan.loadingByServer.get(id) ?? prevMode ?? "eager";
+			if (hasToolDiffChanges(diff)) {
+				if (prevMode === "eager" || nextMode === "eager") {
+					eagerAffected = true;
+					const runtime = this.servers.get(id);
+					if (runtime) runtime.dirty = true;
+				} else {
+					const event: McpCatalogChangeEvent = {
+						serverId: id,
+						...diff,
+						eagerAffected: false,
+					};
+					this.reminders.record(id, diff);
+					this.options.onCatalogChanged?.(event);
+				}
+			}
+		}
+
+		if (eagerAffected) {
+			// Preserve existing loading modes until the next agent rebuild applies the new plan,
+			// while still marking affected servers dirty.
+			for (const id of reloaded) {
+				const runtime = this.servers.get(id);
+				if (runtime) runtime.dirty = true;
+			}
+		} else {
+			this.setServerLoadingModes(
+				nextPlan.loadingByServer,
+				nextPlan.registerDiscoveryTools,
+			);
+		}
+
+		return {
+			result: this.list("loaded"),
+			reloaded,
+			eagerAffected,
+		};
 	}
 
 	async close(): Promise<void> {
 		if (this.closePromise) return this.closePromise;
 		this.closed = true;
+		this.reconnect.clearAll();
+		this.lifecycle.clearAll();
+		this.reminders.clearAll();
 		this.closePromise = Promise.resolve().then(async () => {
 			this.shutdownController.abort();
 			const clients = [...this.clients];
@@ -355,7 +742,12 @@ export class McpManager {
 
 		const tasks = configs
 			.filter((config) => config.enabled)
-			.map((config) => this.connectServer(config.id, connectOptions));
+			.map((config) => {
+				const gen = this.lifecycle.bumpGeneration(config.id);
+				return this.lifecycle.runSerialized(config.id, () =>
+					this.connectServerLocked(config.id, connectOptions, gen),
+				);
+			});
 		await Promise.allSettled(tasks);
 		this.initialized = true;
 	}
@@ -381,27 +773,65 @@ export class McpManager {
 		}
 		if (this.closed) return;
 		await Promise.allSettled(
-			authRequiredIds.map((id) => this.connectServer(id, connectOptions)),
+			authRequiredIds.map((id) => {
+				const gen = this.lifecycle.bumpGeneration(id);
+				return this.lifecycle.runSerialized(id, () =>
+					this.connectServerLocked(id, connectOptions, gen),
+				);
+			}),
 		);
+	}
+
+	private async closeOrphanClient(client: McpClient): Promise<void> {
+		try {
+			// Best-effort cleanup for a superseded/stale client; caller is already aborting or failing.
+			// Keep client registered in this.clients until close finishes so manager.close() waits for it.
+			await client.close().catch(() => undefined);
+		} finally {
+			this.clients.delete(client);
+		}
 	}
 
 	private async connectServer(
 		serverId: string,
 		connectOptions?: McpConnectOptions,
 	): Promise<void> {
+		return this.connectServerLocked(
+			serverId,
+			connectOptions,
+			this.lifecycle.getGeneration(serverId),
+		);
+	}
+
+	private async connectServerLocked(
+		serverId: string,
+		connectOptions: McpConnectOptions | undefined,
+		expectedGeneration: number,
+	): Promise<void> {
+		const isStale = (runtime: McpServerRuntime): boolean =>
+			this.closed ||
+			!this.lifecycle.isCurrentGeneration(serverId, expectedGeneration) ||
+			this.servers.get(serverId) !== runtime ||
+			!runtime.config.enabled;
+
 		const runtime = this.servers.get(serverId);
-		if (!runtime || this.closed) return;
+		if (!runtime || isStale(runtime)) return;
 		for (let attempt = 0; attempt < 2; attempt += 1) {
-			if (this.closed) return;
+			if (isStale(runtime)) return;
 			runtime.state = "connecting";
 			connectOptions?.onStatus?.(`Connecting MCP server: ${serverId}`);
+			let createdClient: McpClient | undefined;
+			let registeredClient = false;
 			try {
 				const client = await this.createClient(runtime.config);
-				if (this.closed) {
-					await client.close();
+				createdClient = client;
+				if (isStale(runtime)) {
+					// Client was not yet registered in this.clients, so manager.close() won't close it.
+					await this.closeOrphanClient(client);
 					return;
 				}
 				this.clients.add(client);
+				registeredClient = true;
 				runtime.client = client;
 				const protocolVersion = getMcpProtocolVersion();
 				const initializeResult = await client.request(
@@ -417,6 +847,10 @@ export class McpManager {
 					{ timeoutMs: runtime.config.request_timeout_ms },
 				);
 				if (this.closed) return;
+				if (isStale(runtime)) {
+					await this.closeOrphanClient(client);
+					return;
+				}
 				const negotiatedProtocol =
 					getInitializeProtocolVersion(initializeResult);
 				if (
@@ -435,11 +869,19 @@ export class McpManager {
 
 				await client.notify("notifications/initialized", {});
 				if (this.closed) return;
+				if (isStale(runtime)) {
+					await this.closeOrphanClient(client);
+					return;
+				}
 				const supportsTools = hasToolCapability(initializeResult);
 				const tools = supportsTools
 					? await this.fetchAllTools(client, runtime.config.request_timeout_ms)
 					: [];
 				if (this.closed) return;
+				if (isStale(runtime)) {
+					await this.closeOrphanClient(client);
+					return;
+				}
 				runtime.descriptors = tools;
 				runtime.toolAdapters = tools.map((tool) =>
 					this.createToolAdapter(
@@ -453,15 +895,28 @@ export class McpManager {
 				runtime.state = "ready";
 				runtime.last_error = undefined;
 				runtime.last_connected_at = nowIso();
+				runtime.dirty = false;
+				this.reconnect.recordConnected(serverId);
 				connectOptions?.onStatus?.(
 					`MCP server ready: ${serverId} (${runtime.tools_count ?? 0} tools)`,
 				);
 				return;
 			} catch (error) {
-				if (this.closed) return;
+				if (this.closed) {
+					if (createdClient && !registeredClient) {
+						await this.closeOrphanClient(createdClient);
+					}
+					return;
+				}
+				if (isStale(runtime)) {
+					if (createdClient) {
+						await this.closeOrphanClient(createdClient);
+					}
+					return;
+				}
 				if (attempt === 0 && isAuthRequiredError(error)) {
 					const oauth = await this.resolveOAuthConfig(runtime.config);
-					if (this.closed) return;
+					if (isStale(runtime)) return;
 					const hasOAuthFlow = !!oauth.authorization_url && !!oauth.token_url;
 					if (hasOAuthFlow && connectOptions?.requestOAuthTokens) {
 						const prompted = await this.requestOAuthTokensForServer(
@@ -470,11 +925,10 @@ export class McpManager {
 							describeError(error),
 							connectOptions,
 						);
-						if (this.closed) return;
+						if (isStale(runtime)) return;
 						if (prompted) {
 							if (runtime.client) {
-								await runtime.client.close().catch(() => undefined);
-								this.clients.delete(runtime.client);
+								await this.closeOrphanClient(runtime.client);
 								runtime.client = undefined;
 							}
 							connectOptions.onStatus?.(
@@ -494,8 +948,7 @@ export class McpManager {
 						);
 						connectOptions?.onStatus?.(`MCP auth required: ${serverId}`);
 						if (runtime.client) {
-							await runtime.client.close().catch(() => undefined);
-							this.clients.delete(runtime.client);
+							await this.closeOrphanClient(runtime.client);
 							runtime.client = undefined;
 						}
 						return;
@@ -513,8 +966,7 @@ export class McpManager {
 					`MCP server error: ${serverId} (${runtime.last_error})`,
 				);
 				if (runtime.client) {
-					await runtime.client.close().catch(() => undefined);
-					this.clients.delete(runtime.client);
+					await this.closeOrphanClient(runtime.client);
 					runtime.client = undefined;
 				}
 				return;
@@ -864,6 +1316,252 @@ export class McpManager {
 		);
 	}
 
+	private handleServerNotification(
+		serverId: string,
+		notification: McpServerNotification,
+	): void {
+		if (this.closed) return;
+		if (notification.method !== "notifications/tools/list_changed") {
+			return;
+		}
+		this.options.log(`mcp[${serverId}] received ${notification.method}`);
+		this.reconnect.scheduleDebouncedRefresh(serverId, () => {
+			void this.refreshServerTools(serverId).catch((error) => {
+				this.options.log(
+					`mcp[${serverId}] tools/list refresh failed: ${describeError(error)}`,
+				);
+			});
+		});
+	}
+
+	private handleStdioUnexpectedExit(
+		serverId: string,
+		clientRef: StdioMcpClient,
+		info: {
+			code: number | null;
+			signal: NodeJS.Signals | null;
+			expected: boolean;
+		},
+	): void {
+		if (this.closed || info.expected) return;
+		this.clients.delete(clientRef);
+		const runtime = this.servers.get(serverId);
+		if (!runtime || runtime.client !== clientRef) return;
+		runtime.client = undefined;
+		runtime.state = "error";
+		runtime.last_error = `stdio process exited unexpectedly (code=${String(info.code)} signal=${String(info.signal)})`;
+		this.reconnect.recordCrash(serverId);
+		this.options.log(`mcp[${serverId}] ${runtime.last_error}`);
+	}
+
+	private async reconnectStdioServer(
+		serverId: string,
+		signal?: AbortSignal,
+	): Promise<void> {
+		if (this.closed) {
+			throw new Error("MCP manager is closed");
+		}
+		const shared = this.reconnect.runSingleflight(`reconnect:${serverId}`, () =>
+			this.lifecycle.runSerialized(serverId, async () => {
+				const runtime = this.servers.get(serverId);
+				if (!runtime || !runtime.config.enabled || this.closed) return;
+				if (runtime.client && runtime.state === "ready") return;
+				const expectedGeneration = this.lifecycle.getGeneration(serverId);
+				const gate = await this.reconnect.prepareAutoReconnect(serverId);
+				if (!gate.allowed) {
+					throw new Error(gate.reason);
+				}
+				const currentRuntime = this.servers.get(serverId);
+				if (
+					this.closed ||
+					!currentRuntime ||
+					!currentRuntime.config.enabled ||
+					!this.lifecycle.isCurrentGeneration(serverId, expectedGeneration)
+				) {
+					return;
+				}
+				if (currentRuntime.client && currentRuntime.state === "ready") {
+					return;
+				}
+				const previousDescriptors = currentRuntime.descriptors;
+				if (currentRuntime.client) {
+					await this.closeOrphanClient(currentRuntime.client);
+					currentRuntime.client = undefined;
+				}
+				const reconnectGen = this.lifecycle.bumpGeneration(serverId);
+				await this.connectServerLocked(
+					serverId,
+					{ requestOAuthTokens: this.requestOAuthTokensCallback },
+					reconnectGen,
+				);
+				const updated = this.servers.get(serverId);
+				if (!updated || updated.state !== "ready") {
+					throw new Error(
+						updated?.last_error ??
+							`Failed to reconnect MCP stdio server '${serverId}'`,
+					);
+				}
+				const diff = diffToolDescriptors(
+					previousDescriptors,
+					updated.descriptors,
+				);
+				if (hasToolDiffChanges(diff)) {
+					this.emitCatalogChange(serverId, diff);
+				}
+			}),
+		);
+		await raceWithAbort(shared, signal);
+	}
+
+	private async reinitializeHttpSession(
+		serverId: string,
+		client: HttpMcpClient,
+		failedSessionGeneration?: number,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const shared = this.reconnect.runSingleflight(`reinit:${serverId}`, () =>
+			this.lifecycle.runSerialized(serverId, async () => {
+				const runtime = this.servers.get(serverId);
+				if (!runtime || runtime.client !== client || this.closed) return;
+				// Ignore stale delayed 404s if a newer session is already healthy.
+				if (
+					failedSessionGeneration !== undefined &&
+					client.getSessionGeneration() !== failedSessionGeneration &&
+					runtime.state === "ready"
+				) {
+					return;
+				}
+				const expectedGeneration = this.lifecycle.getGeneration(serverId);
+				this.options.log(
+					`mcp[${serverId}] HTTP 404 session expired; re-initializing session`,
+				);
+				client.resetSession();
+				try {
+					const protocolVersion = getMcpProtocolVersion();
+					const initializeResult = await client.request(
+						"initialize",
+						{
+							protocolVersion,
+							clientInfo: {
+								name: SERVER_NAME,
+								version: SERVER_VERSION,
+							},
+							capabilities: {},
+						},
+						{ timeoutMs: runtime.config.request_timeout_ms },
+					);
+					if (
+						this.closed ||
+						!this.lifecycle.isCurrentGeneration(serverId, expectedGeneration)
+					) {
+						return;
+					}
+					const negotiatedProtocol =
+						getInitializeProtocolVersion(initializeResult);
+					if (
+						negotiatedProtocol &&
+						!isSupportedMcpProtocolVersion(negotiatedProtocol)
+					) {
+						throw new Error(
+							`unsupported protocol version: ${negotiatedProtocol} (supported: ${getMcpCompatibleProtocolVersions().join(", ")})`,
+						);
+					}
+					await client.notify("notifications/initialized", {});
+					runtime.last_connected_at = nowIso();
+					runtime.state = "ready";
+					runtime.last_error = undefined;
+				} catch (error) {
+					if (
+						!this.closed &&
+						this.lifecycle.isCurrentGeneration(serverId, expectedGeneration)
+					) {
+						runtime.state = "error";
+						runtime.last_error = `HTTP session re-initialization failed: ${describeError(error)}`;
+					}
+					throw error;
+				}
+			}),
+		);
+		await raceWithAbort(shared, signal);
+	}
+
+	private async refreshServerTools(serverId: string): Promise<void> {
+		if (this.closed) return;
+		if (this.lifecycle.isRefreshRunning(serverId)) {
+			this.lifecycle.markRefreshDirty(serverId);
+			return;
+		}
+		this.lifecycle.setRefreshRunning(serverId, true);
+		try {
+			do {
+				this.lifecycle.consumeRefreshDirty(serverId);
+				await this.lifecycle.runSerialized(serverId, async () => {
+					const runtime = this.servers.get(serverId);
+					if (
+						!runtime ||
+						!runtime.client ||
+						runtime.state !== "ready" ||
+						this.closed
+					) {
+						return;
+					}
+					const expectedGeneration = this.lifecycle.getGeneration(serverId);
+					const clientRef = runtime.client;
+					const nextTools = await this.fetchAllTools(
+						clientRef,
+						runtime.config.request_timeout_ms,
+					);
+					if (
+						this.closed ||
+						!this.lifecycle.isCurrentGeneration(serverId, expectedGeneration) ||
+						this.servers.get(serverId) !== runtime ||
+						runtime.client !== clientRef
+					) {
+						return;
+					}
+					const diff = diffToolDescriptors(runtime.descriptors, nextTools);
+					if (!hasToolDiffChanges(diff)) {
+						return;
+					}
+					runtime.descriptors = nextTools;
+					runtime.toolAdapters = nextTools.map((tool) =>
+						this.createToolAdapter(
+							runtime.config.id,
+							tool,
+							runtime.config,
+							clientRef,
+						),
+					);
+					runtime.tools_count = runtime.toolAdapters.length;
+					this.emitCatalogChange(serverId, diff);
+				});
+			} while (!this.closed && this.lifecycle.isRefreshDirty(serverId));
+		} finally {
+			this.lifecycle.setRefreshRunning(serverId, false);
+		}
+	}
+
+	private emitCatalogChange(
+		serverId: string,
+		diff: { added: string[]; removed: string[]; updated: string[] },
+	): void {
+		const loading = this.serverLoadingModes.get(serverId) ?? "eager";
+		const eagerAffected = loading === "eager";
+		const runtime = this.servers.get(serverId);
+		if (runtime && eagerAffected) {
+			runtime.dirty = true;
+		}
+		const event: McpCatalogChangeEvent = {
+			serverId,
+			...diff,
+			eagerAffected,
+		};
+		if (!eagerAffected) {
+			this.reminders.record(serverId, diff);
+		}
+		this.options.onCatalogChanged?.(event);
+	}
+
 	private async createClient(
 		config: ResolvedMcpServerConfig,
 	): Promise<McpClient> {
@@ -871,7 +1569,8 @@ export class McpManager {
 			const child = this.options.spawnStdio
 				? await this.options.spawnStdio(config, this.shutdownController.signal)
 				: undefined;
-			return new StdioMcpClient(
+			let stdioClient: StdioMcpClient;
+			stdioClient = new StdioMcpClient(
 				{
 					serverId: config.id,
 					command: config.command ?? "",
@@ -879,9 +1578,14 @@ export class McpManager {
 					cwd: config.cwd,
 					env: config.env,
 					log: this.options.log,
+					onNotification: (notification) =>
+						this.handleServerNotification(config.id, notification),
+					onExit: (info) =>
+						this.handleStdioUnexpectedExit(config.id, stdioClient, info),
 				},
 				child,
 			);
+			return stdioClient;
 		}
 		return new HttpMcpClient({
 			serverId: config.id,
@@ -889,6 +1593,8 @@ export class McpManager {
 			headers: config.headers,
 			protocolVersion: getMcpProtocolVersion(),
 			log: this.options.log,
+			onNotification: (notification) =>
+				this.handleServerNotification(config.id, notification),
 			getAccessToken: () => this.getServerAccessToken(config.id, config),
 			refreshAccessToken: (failedAccessToken) =>
 				this.refreshServerAccessToken(
@@ -919,6 +1625,7 @@ export class McpManager {
 			config,
 			client,
 			describeError,
+			invoke: (args, ctx) => this.invokeTool(serverId, tool.name, args, ctx),
 		});
 	}
 }

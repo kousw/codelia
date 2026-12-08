@@ -1,7 +1,7 @@
 use crate::app::runtime::{
-    send_auth_logout, send_context_inspect, send_mcp_list, send_model_set, send_run_start,
-    send_skills_list, send_task_cancel, send_task_list, send_task_status, send_telemetry_get,
-    send_theme_set, RuntimeTx,
+    send_auth_logout, send_context_inspect, send_mcp_list, send_mcp_reload, send_model_set,
+    send_run_start, send_skills_list, send_task_cancel, send_task_list, send_task_status,
+    send_telemetry_get, send_theme_set, RuntimeTx,
 };
 use crate::app::state::{
     command_suggestion_rows, parse_theme_name, theme_options, LogKind, ThemeListPanelState,
@@ -511,15 +511,64 @@ pub(super) fn handle_mcp_command<'a>(
     tx: &mut dyn RuntimeTx,
     parts: &mut impl Iterator<Item = &'a str>,
 ) {
+    let first = parts.next();
+    if first == Some("reload") {
+        if !app.runtime_info.supports_mcp_reload {
+            app.push_line(LogKind::Status, "MCP reload unavailable");
+            return;
+        }
+        if app.rpc_pending.has_slot(PendingRpcSlot::McpReload) {
+            app.push_line(LogKind::Status, "MCP reload already in progress");
+            return;
+        }
+        let server_id = parts.next();
+        if parts.next().is_some() {
+            app.push_line(LogKind::Error, "usage: /mcp reload [server-id]");
+            return;
+        }
+        if matches!(
+            app.overlays.local_panel,
+            Some(LocalPanel::SkillsList(_) | LocalPanel::ThemeList(_))
+        ) {
+            app.overlays.local_panel = None;
+        }
+        if let Err(error) = crate::app::handlers::send_tracked_rpc(
+            &mut app.rpc_pending,
+            tx,
+            PendingRpc::McpReload,
+            |tx, id| send_mcp_reload(tx, id, server_id),
+        ) {
+            app.push_error_report("send error", error.to_string());
+        }
+        return;
+    }
+
     if !app.runtime_info.supports_mcp_list {
         app.push_line(LogKind::Status, "MCP status unavailable");
         return;
     }
-    let detail_id = parts.next().map(|value| value.to_string());
-    if parts.next().is_some() {
-        app.push_line(LogKind::Error, "usage: /mcp [server-id]");
-        return;
-    }
+    let (scope, detail_id) = match first {
+        Some("configured") | Some("--configured") => {
+            if parts.next().is_some() {
+                app.push_line(
+                    LogKind::Error,
+                    "usage: /mcp [server-id | configured | reload [server-id]]",
+                );
+                return;
+            }
+            ("configured", None)
+        }
+        other => {
+            if parts.next().is_some() {
+                app.push_line(
+                    LogKind::Error,
+                    "usage: /mcp [server-id | configured | reload [server-id]]",
+                );
+                return;
+            }
+            ("loaded", other.map(|value| value.to_string()))
+        }
+    };
     if matches!(
         app.overlays.local_panel,
         Some(LocalPanel::SkillsList(_) | LocalPanel::ThemeList(_))
@@ -530,7 +579,7 @@ pub(super) fn handle_mcp_command<'a>(
         &mut app.rpc_pending,
         tx,
         PendingRpc::McpList { detail_id },
-        |tx, id| send_mcp_list(tx, id, Some("loaded")),
+        |tx, id| send_mcp_list(tx, id, Some(scope)),
     ) {
         app.push_error_report("send error", error.to_string());
     }

@@ -100,6 +100,7 @@ export type RunHandlersDeps = {
 	sessionStateStore: SessionStateStore;
 	appendSession: (record: SessionRecord) => void;
 	beforeRunStart?: () => Promise<void>;
+	drainMcpReminders?: () => string[];
 	goalStore?: SessionGoalStore;
 };
 
@@ -279,6 +280,7 @@ export const createRunHandlers = ({
 	sessionStateStore,
 	appendSession,
 	beforeRunStart,
+	drainMcpReminders,
 	goalStore,
 }: RunHandlersDeps): {
 	handleGoal: (
@@ -1161,6 +1163,9 @@ export const createRunHandlers = ({
 						}
 						for (const message of hidden) {
 							polled.push({ kind: "hidden", content: message });
+						}
+						for (const reminder of drainMcpReminders?.() ?? []) {
+							polled.push({ kind: "hidden", content: reminder });
 						}
 						return polled;
 					};

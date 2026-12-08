@@ -1,4 +1,8 @@
-import type { McpClient, McpRequestOptions } from "./client";
+import type {
+	McpClient,
+	McpRequestOptions,
+	McpServerNotification,
+} from "./client";
 import {
 	buildCancelParams,
 	CANCELLED_METHOD,
@@ -20,18 +24,23 @@ export type HttpClientOptions = {
 	refreshAccessToken?: (
 		failedAccessToken?: string,
 	) => Promise<string | undefined>;
+	onNotification?: (notification: McpServerNotification) => void;
 };
 
 export class McpHttpError extends Error {
 	readonly status: number;
 	readonly body: string;
 	readonly headers: Headers;
+	readonly hadSessionId: boolean;
+	readonly sessionGeneration: number;
 
 	constructor(
 		status: number,
 		serverId: string,
 		body: string,
 		headers: Headers,
+		hadSessionId = false,
+		sessionGeneration = 0,
 	) {
 		const snippet = body ? body.slice(0, 500) : "(empty)";
 		super(`MCP HTTP ${status} (${serverId}): ${snippet}`);
@@ -39,19 +48,40 @@ export class McpHttpError extends Error {
 		this.status = status;
 		this.body = body;
 		this.headers = headers;
+		this.hadSessionId = hadSessionId;
+		this.sessionGeneration = sessionGeneration;
 	}
 }
 
 export const isMcpHttpAuthError = (error: unknown): error is McpHttpError =>
 	error instanceof McpHttpError && error.status === 401;
 
+export const isMcpHttpSessionExpiredError = (
+	error: unknown,
+): error is McpHttpError =>
+	error instanceof McpHttpError && error.status === 404 && error.hadSessionId;
+
 export class HttpMcpClient implements McpClient {
 	private sequence = 0;
 	private sessionId: string | null = null;
+	private sessionGeneration = 0;
 	private closed = false;
 	private readonly activeRequests = new Set<AbortController>();
 
 	constructor(private readonly options: HttpClientOptions) {}
+
+	resetSession(): void {
+		this.sessionId = null;
+		this.sessionGeneration += 1;
+	}
+
+	getSessionGeneration(): number {
+		return this.sessionGeneration;
+	}
+
+	hasSessionId(): boolean {
+		return this.sessionId !== null;
+	}
 
 	private nextRequestId(): string {
 		this.sequence += 1;
@@ -86,6 +116,8 @@ export class HttpMcpClient implements McpClient {
 		signal?: AbortSignal,
 		accessToken?: string,
 	): Promise<unknown> {
+		const sentSessionId = this.sessionId !== null;
+		const sentSessionGeneration = this.sessionGeneration;
 		const response = await fetch(this.options.url, {
 			method: "POST",
 			headers: this.buildHeaders(accessToken),
@@ -109,13 +141,19 @@ export class HttpMcpClient implements McpClient {
 				this.options.serverId,
 				body,
 				response.headers,
+				sentSessionId,
+				sentSessionGeneration,
 			);
 		}
 		const expectedRequestId =
 			typeof payload.id === "string" || typeof payload.id === "number"
 				? String(payload.id)
 				: undefined;
-		return readJsonBody(response, expectedRequestId);
+		return readJsonBody(
+			response,
+			expectedRequestId,
+			this.options.onNotification,
+		);
 	}
 
 	private async postWithAuthRetry(
