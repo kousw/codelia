@@ -17,6 +17,10 @@ import {
 import { persistImageAttachments } from "../src/image-generation/attachments";
 import { ClientConnection } from "../src/rpc/connection";
 import { createHistoryHandlers } from "../src/rpc/history";
+import {
+	MAX_REPLAYED_INLINE_IMAGE_BYTES,
+	runStartInputToHiddenMessage,
+} from "../src/rpc/history-user-message";
 import { createRunHandlers } from "../src/rpc/run";
 import { withRpcConnection } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
@@ -261,5 +265,105 @@ test("session.history skips malformed persisted image parts but keeps the placeh
 	expect(message?.content).toBe("[image][image]");
 	expect(message?.images).toEqual([
 		{ type: "image_url", image_url: { url: pastedImageUrl } },
+	]);
+});
+
+const imageRef = (artifactId: string) => ({
+	artifact_id: artifactId,
+	sha256: "0".repeat(64),
+	media_type: "image/png" as const,
+	byte_size: 10,
+	width: 2,
+	height: 2,
+});
+const artifactA = "codelia-image-00000000-0000-4000-8000-00000000000a";
+const artifactB = "codelia-image-00000000-0000-4000-8000-00000000000b";
+
+test("replayed images keep input order and include uploaded image attachments", () => {
+	const message = runStartInputToHiddenMessage(
+		{
+			type: "parts",
+			parts: [
+				{ type: "image_ref", image_ref: imageRef(artifactA) },
+				{ type: "text", text: " and " },
+				{
+					type: "attachment_ref",
+					attachment_ref: {
+						attachment_id: "att_1",
+						sha256: "1".repeat(64),
+						byte_size: 10,
+						media_type: "image/png",
+						display_name: "shot.png",
+						origin: "file",
+					},
+					image_ref: imageRef(artifactB),
+				},
+				{ type: "image_url", image_url: { url: pastedImageUrl } },
+			],
+		},
+		true,
+	);
+	expect(message.content).toBe("[image] and [File: shot.png][image]");
+	expect(message.images).toEqual([
+		{ type: "image_ref", image_ref: imageRef(artifactA) },
+		{ type: "image_ref", image_ref: imageRef(artifactB) },
+		{ type: "image_url", image_url: { url: pastedImageUrl } },
+	]);
+	expect(
+		runStartInputToHiddenMessage(
+			{
+				type: "parts",
+				parts: [{ type: "image_ref", image_ref: imageRef(artifactA) }],
+			},
+			false,
+		).images,
+	).toEqual([]);
+});
+
+test("replayed images skip remote, non-raster and malformed references", () => {
+	const message = runStartInputToHiddenMessage(
+		{
+			type: "parts",
+			parts: [
+				"https://example.invalid/pixel.png",
+				"file:///etc/passwd",
+				"javascript:alert(1)",
+				"data:image/svg+xml;base64,PHN2Zy8+",
+				"",
+			]
+				.map((url) => ({ type: "image_url" as const, image_url: { url } }))
+				.concat([
+					{
+						type: "image_ref",
+						image_ref: imageRef("../escape"),
+					} as never,
+				]),
+		},
+		true,
+	);
+	expect(message.content).toBe("[image]".repeat(6));
+	expect(message.images).toEqual([]);
+});
+
+test("replayed inline images stay within the per-message byte budget", () => {
+	const half = `data:image/png;base64,${"A".repeat(
+		MAX_REPLAYED_INLINE_IMAGE_BYTES / 2,
+	)}`;
+	const message = runStartInputToHiddenMessage(
+		{
+			type: "parts",
+			parts: [
+				{ type: "image_url", image_url: { url: half } },
+				{ type: "image_url", image_url: { url: half } },
+				{ type: "image_ref", image_ref: imageRef(artifactA) },
+			],
+		},
+		true,
+	);
+	expect(message.content).toBe("[image][image][image]");
+	// The second inline image would exceed the budget; refs carry no bytes.
+	expect(message.images).toEqual([
+		{ type: "image_url", image_url: { url: half } },
+		{ type: "image_ref", image_ref: imageRef(artifactA) },
 	]);
 });

@@ -51,6 +51,8 @@
 {"case":"defaults","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.list","message":{"jsonrpc":"2.0","id":"1","method":"session.list","params":{}}}
 {"case":"unknown scope","expect":"typed","ts":"invalid","route":"ui_to_runtime_request","method":"session.list","message":{"jsonrpc":"2.0","id":"1","method":"session.list","params":{"scope":"everything"}}}
 {"case":"bounded","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.history","message":{"jsonrpc":"2.0","id":"1","method":"session.history","params":{"session_id":"session-1","max_events":500}}}
+{"case":"with user images","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.history","message":{"jsonrpc":"2.0","id":"1","method":"session.history","params":{"session_id":"session-1","include_user_images":true}}}
+{"case":"non-boolean user images opt-in","expect":"error","ts":"invalid","route":"ui_to_runtime_request","method":"session.history","message":{"jsonrpc":"2.0","id":"1","method":"session.history","params":{"session_id":"session-1","include_user_images":"yes"}}}
 {"case":"invalid limit","expect":"error","ts":"invalid","route":"ui_to_runtime_request","method":"session.history","message":{"jsonrpc":"2.0","id":"1","method":"session.history","params":{"limit":"many"}}}
 {"case":"open","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.open","message":{"jsonrpc":"2.0","id":"1","method":"session.open","params":{"session_id":"session-1"}}}
 {"case":"missing session id","expect":"error","ts":"invalid","route":"ui_to_runtime_request","method":"session.open","message":{"jsonrpc":"2.0","id":"1","method":"session.open","params":{}}}

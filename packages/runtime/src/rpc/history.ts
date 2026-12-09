@@ -15,10 +15,6 @@ import {
 	type SessionListResult,
 } from "@codelia/protocol";
 import {
-	type UserMessageImagePart,
-	UserMessageImagePartSchema,
-} from "@codelia/shared-types";
-import {
 	readRunLogLines,
 	resolveIndexedRunLog,
 	resolveStoragePaths,
@@ -26,6 +22,7 @@ import {
 	SessionStateStoreImpl,
 } from "@codelia/storage";
 import { repositorySessionMatcher } from "../worktree/session-roots";
+import { runStartInputToHiddenMessage } from "./history-user-message";
 import { sendRequestResult } from "./protocol";
 import { sendAsync, sendError } from "./transport";
 
@@ -89,57 +86,6 @@ type RunHeader = {
 	run_id?: string;
 	session_id?: string;
 	started_at?: string;
-};
-
-type ReplayedUserMessage = {
-	content: string;
-	images: UserMessageImagePart[];
-};
-
-/**
- * Persisted image parts are either inline `image_url` parts (data URLs when no
- * image store admitted them) or `image_ref` artifacts saved at run admission.
- * Parts that do not match the wire shape are not projected.
- */
-const projectUserImage = (part: unknown): UserMessageImagePart | null => {
-	const parsed = UserMessageImagePartSchema.safeParse(part);
-	return parsed.success ? parsed.data : null;
-};
-
-const runStartInputToHiddenMessage = (
-	input: Extract<SessionRecord, { type: "run.start" }>["input"] | undefined,
-): ReplayedUserMessage => {
-	const images: UserMessageImagePart[] = [];
-	if (!input) {
-		return { content: "", images };
-	}
-	if (input.type === "text") {
-		return { content: input.text, images };
-	}
-	if (!Array.isArray(input.parts)) {
-		return { content: "", images };
-	}
-	let message = "";
-	for (const part of input.parts) {
-		if (!part || typeof part !== "object") {
-			continue;
-		}
-		if (part.type === "text") {
-			message += part.text;
-			continue;
-		}
-		if (part.type === "attachment_ref") {
-			const name = part.attachment_ref?.display_name;
-			message += typeof name === "string" ? `[File: ${name}]` : "[file]";
-			continue;
-		}
-		if (part.type === "image_url" || part.type === "image_ref") {
-			message += "[image]";
-			const image = projectUserImage(part);
-			if (image) images.push(image);
-		}
-	}
-	return { content: message, images };
 };
 
 const parseRunHeader = (headerLine: string): RunHeader | null => {
@@ -474,7 +420,10 @@ export const createHistoryHandlers = ({
 				if (!record || typeof record !== "object") continue;
 				if (record.type === "run.start") {
 					if (record.source === "goal") continue;
-					const input = runStartInputToHiddenMessage(record.input);
+					const input = runStartInputToHiddenMessage(
+						record.input,
+						includeUserImages,
+					);
 					if (input.content) {
 						replayEvents.push({
 							runId: record.run_id,
@@ -482,9 +431,7 @@ export const createHistoryHandlers = ({
 							event: {
 								type: "hidden_user_message",
 								content: input.content,
-								...(includeUserImages && input.images.length > 0
-									? { images: input.images }
-									: {}),
+								...(input.images.length > 0 ? { images: input.images } : {}),
 							},
 						});
 					}
