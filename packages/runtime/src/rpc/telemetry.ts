@@ -1,20 +1,9 @@
 import { RPC_ERROR_CODE, type TelemetryGetResult } from "@codelia/protocol";
-import type { ContextUsage } from "@codelia/shared-types";
 import type { RuntimeState } from "../runtime-state";
 import type { AgentTreeCoordinator } from "../subagents/coordinator";
+import { resolveContextUsage } from "./context-usage";
 import { sendRequestResult } from "./protocol";
 import { sendError } from "./transport";
-
-const emptyUsage = (state: RuntimeState): ContextUsage => ({
-	provider: state.currentModelProvider,
-	model: state.currentModelName,
-	limit_tokens: null,
-	used_tokens: null,
-	input_tokens: null,
-	left_percent: null,
-	basis: "none",
-	breakdown: [],
-});
 
 export const createTelemetryHandlers = ({
 	state,
@@ -27,9 +16,7 @@ export const createTelemetryHandlers = ({
 }) => {
 	const handleTelemetryGet = async (id: string): Promise<void> => {
 		try {
-			const context = state.agent
-				? state.agent.getContextUsage()
-				: emptyUsage(state);
+			const context = resolveContextUsage(state);
 			const mem = process.memoryUsage();
 			const subagentStats = subagents?.getPerfStats() ?? {
 				active: 0,

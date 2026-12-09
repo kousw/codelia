@@ -45,7 +45,11 @@ import {
 	readTodosFromSessionMeta,
 	setTodosForSession,
 } from "../tools/todo-store";
-import { createRunContextUsageEmitter } from "./context-usage";
+import {
+	CONTEXT_USAGE_SESSION_META_KEY,
+	createRunContextUsageEmitter,
+	mergeContextUsageIntoSessionMeta,
+} from "./context-usage";
 import { GoalController, type GoalMethod, type GoalRun } from "./goals";
 import {
 	buildResumeDiff,
@@ -537,8 +541,12 @@ export const createRunHandlers = ({
 			let runtimeAgent: Agent;
 			let normalizedInput: NormalizedRunInput;
 			try {
-				// Direct run.start can bind a saved model before session.open.
+				// Direct run.start can bind a saved model or switch sessions before session.open.
+				const switchingSession = Boolean(
+					requestedSessionId && requestedSessionId !== state.sessionId,
+				);
 				if (modelOverrideChanged) state.invalidateAgentCache("session");
+				else if (switchingSession) state.agent = null;
 				runtimeAgent = await getAgent();
 				normalizedInput = await resolveRunInputAttachments(initialInput, {
 					service: state.attachments,
@@ -1064,15 +1072,32 @@ export const createRunHandlers = ({
 									sessionMetaWithWorkspace,
 									state,
 								);
+							let contextUsage: ReturnType<Agent["getContextUsage"]> | null =
+								null;
+							if (typeof runtimeAgent.getContextUsage === "function") {
+								try {
+									contextUsage = runtimeAgent.getContextUsage();
+								} catch (error) {
+									// Derived snapshot: never skip persisting session history if estimation fails.
+									log(`session.save context usage failed: ${String(error)}`);
+								}
+							}
+							const sessionMetaWithContextUsage =
+								mergeContextUsageIntoSessionMeta(
+									sessionMetaWithResumeContext,
+									contextUsage,
+								);
 							const snapshot = buildSessionState(
 								sessionId,
 								runId,
 								snapshotMessages,
 								session.invoke_seq,
-								sessionMetaWithResumeContext,
+								sessionMetaWithContextUsage,
 							);
 							await sessionStateStore.save(snapshot);
-							state.sessionMeta = sessionMetaWithResumeContext ?? null;
+							if (state.sessionId === sessionId) {
+								state.sessionMeta = sessionMetaWithContextUsage ?? null;
+							}
 							logRunDebug(log, runId, `session.save ${reason}`);
 							return true;
 						})
@@ -1217,6 +1242,9 @@ export const createRunHandlers = ({
 						if (event.type === "compaction_complete") {
 							if (event.compacted) {
 								state.telemetry.recordCompaction(runId, event.duration_ms ?? 0);
+								if (state.sessionMeta) {
+									delete state.sessionMeta[CONTEXT_USAGE_SESSION_META_KEY];
+								}
 							}
 							logCompactionSnapshot(log, runId, runtimeAgent, event.compacted);
 							if (event.compacted) await queueSessionSave("compaction");

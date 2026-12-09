@@ -962,12 +962,16 @@ export const createRuntimeHandlers = ({
 			case "context.usage": {
 				const parsed = parseRequestParams("context.usage", req.params);
 				if (!parsed.ok) return sendError(req.id, parsed.error);
-				return contextUsageHandlers.handleContextUsage(req.id);
+				return afterSessionOpen(() =>
+					contextUsageHandlers.handleContextUsage(req.id),
+				);
 			}
 			case "telemetry.get": {
 				const parsed = parseRequestParams("telemetry.get", req.params);
 				if (!parsed.ok) return sendError(req.id, parsed.error);
-				return telemetryHandlers.handleTelemetryGet(req.id);
+				return afterSessionOpen(() =>
+					telemetryHandlers.handleTelemetryGet(req.id),
+				);
 			}
 			case "theme.set":
 				if (!themeSetEnabled)

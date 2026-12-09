@@ -1,12 +1,16 @@
 import type { Agent } from "@codelia/core";
 import { type ContextUsageResult, RPC_ERROR_CODE } from "@codelia/protocol";
-import type { ContextUsage } from "@codelia/shared-types";
+import { type ContextUsage, ContextUsageSchema } from "@codelia/shared-types";
 import type { RuntimeState } from "../runtime-state";
 import { notificationMessage, sendRequestResult } from "./protocol";
 import { sendError, sendNotificationAsync } from "./transport";
 
-/** Usage before any agent exists; never builds one (no auth prompts). */
-const emptyUsage = (state: RuntimeState): ContextUsage => ({
+export const CONTEXT_USAGE_SESSION_META_KEY = "codelia_context_usage";
+
+/** Usage before any agent or persisted session snapshot exists; never builds an agent. */
+const emptyUsage = (
+	state: Pick<RuntimeState, "currentModelProvider" | "currentModelName">,
+): ContextUsage => ({
 	provider: state.currentModelProvider,
 	model: state.currentModelName,
 	limit_tokens: null,
@@ -17,6 +21,43 @@ const emptyUsage = (state: RuntimeState): ContextUsage => ({
 	breakdown: [],
 });
 
+export const readContextUsageFromSessionMeta = (
+	meta: Record<string, unknown> | null | undefined,
+): ContextUsage | null => {
+	const raw = meta?.[CONTEXT_USAGE_SESSION_META_KEY];
+	if (!raw || typeof raw !== "object") return null;
+	const parsed = ContextUsageSchema.safeParse(raw);
+	if (!parsed.success || parsed.data.basis !== "provider") return null;
+	return parsed.data;
+};
+
+export const mergeContextUsageIntoSessionMeta = (
+	meta: Record<string, unknown> | undefined,
+	usage: ContextUsage | null | undefined,
+): Record<string, unknown> | undefined => {
+	if (usage?.basis !== "provider") return meta;
+	return {
+		...(meta ?? {}),
+		[CONTEXT_USAGE_SESSION_META_KEY]: usage,
+	};
+};
+
+export const resolveContextUsage = (
+	state: Pick<
+		RuntimeState,
+		"agent" | "sessionMeta" | "currentModelProvider" | "currentModelName"
+	>,
+): ContextUsage => {
+	if (state.agent) {
+		const live = state.agent.getContextUsage();
+		if (live.basis === "provider") return live;
+		return readContextUsageFromSessionMeta(state.sessionMeta) ?? live;
+	}
+	return (
+		readContextUsageFromSessionMeta(state.sessionMeta) ?? emptyUsage(state)
+	);
+};
+
 export const createContextUsageHandlers = ({
 	state,
 	log,
@@ -26,9 +67,7 @@ export const createContextUsageHandlers = ({
 }) => {
 	const handleContextUsage = async (id: string): Promise<void> => {
 		try {
-			const usage = state.agent
-				? state.agent.getContextUsage()
-				: emptyUsage(state);
+			const usage = resolveContextUsage(state);
 			const result: ContextUsageResult = {
 				...usage,
 				...(state.sessionId ? { session_id: state.sessionId } : {}),
