@@ -2978,6 +2978,7 @@ pub enum ImageModelConfigureParamsImageSize {
     V1K,
     V2K,
     V4K,
+    V8K,
     Unknown(String),
 }
 impl ImageModelConfigureParamsImageSize {
@@ -2986,6 +2987,7 @@ impl ImageModelConfigureParamsImageSize {
             Self::V1K => "1K",
             Self::V2K => "2K",
             Self::V4K => "4K",
+            Self::V8K => "8K",
             Self::Unknown(value) => value,
         }
     }
@@ -2996,6 +2998,7 @@ impl From<String> for ImageModelConfigureParamsImageSize {
             "1K" => Self::V1K,
             "2K" => Self::V2K,
             "4K" => Self::V4K,
+            "8K" => Self::V8K,
             _ => Self::Unknown(value),
         }
     }
@@ -3013,12 +3016,14 @@ impl From<ImageModelConfigureParamsImageSize> for String {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum ImageModelConfigureParamsOutputFormat {
+    Png,
     Jpeg,
     Unknown(String),
 }
 impl ImageModelConfigureParamsOutputFormat {
     pub fn as_str(&self) -> &str {
         match self {
+            Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::Unknown(value) => value,
         }
@@ -3027,6 +3032,7 @@ impl ImageModelConfigureParamsOutputFormat {
 impl From<String> for ImageModelConfigureParamsOutputFormat {
     fn from(value: String) -> Self {
         match value.as_str() {
+            "png" => Self::Png,
             "jpeg" => Self::Jpeg,
             _ => Self::Unknown(value),
         }

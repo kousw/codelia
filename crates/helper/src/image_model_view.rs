@@ -6,10 +6,10 @@ use std::io::{Cursor, Read};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const INPUT_LIMIT: u64 = 32 * 1024 * 1024;
-const MAX_DIMENSION: u32 = 12_288;
-const PIXEL_LIMIT: u64 = 20_000_000;
-const JPEG_ALLOC_LIMIT: u64 = 128 * 1024 * 1024;
+const INPUT_LIMIT: u64 = 128 * 1024 * 1024;
+const MAX_DIMENSION: u32 = 24_576;
+const PIXEL_LIMIT: u64 = 70_000_000;
+const DECODE_ALLOC_LIMIT: u64 = 320 * 1024 * 1024;
 
 struct DecodedImage {
     width: u32,
@@ -22,7 +22,7 @@ pub fn convert(input: impl Read) -> Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     input.take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > INPUT_LIMIT {
-        return Err("image input exceeds 32 MiB".into());
+        return Err("image input exceeds 128 MiB".into());
     }
 
     let decoded = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -78,7 +78,8 @@ fn decode_png(bytes: &[u8]) -> Result<Option<DecodedImage>> {
     // until the opacity check so values such as 0xfffe still cause a skip.
     decoder.set_transformations(Transformations::EXPAND);
     let header = decoder.read_header_info()?;
-    check_dimensions(header.width, header.height)?;
+    let (width, height) = (header.width, header.height);
+    check_dimensions(width, height)?;
     let mut reader = decoder.read_info()?;
     if reader.info().animation_control().is_some() {
         return Ok(None);
@@ -93,7 +94,59 @@ fn decode_png(bytes: &[u8]) -> Result<Option<DecodedImage>> {
         return Ok(None);
     }
 
-    let mut pixels = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
+    let rgb_len = usize::try_from(
+        u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(3))
+            .ok_or("invalid PNG size")?,
+    )
+    .map_err(|_| "invalid PNG size")?;
+    if (rgb_len as u64) > DECODE_ALLOC_LIMIT {
+        return Ok(None);
+    }
+
+    let color_type = reader.output_color_type();
+    let bytes_per_sample = if color_type.1 == BitDepth::Sixteen {
+        2
+    } else {
+        1
+    };
+    let channels = color_type.0.samples();
+    let samples_per_pixel = channels * bytes_per_sample;
+    let has_alpha = matches!(color_type.0, ColorType::GrayscaleAlpha | ColorType::Rgba);
+
+    if !reader.info().interlaced {
+        // Stream non-interlaced PNGs row-by-row so 8K RGBA never holds both
+        // a 256 MiB RGBA frame and a 192 MiB RGB buffer simultaneously.
+        let mut rgb = Vec::with_capacity(rgb_len);
+        while let Some(row) = reader.next_row()? {
+            if !append_rgb_pixels(
+                row.data(),
+                color_type.0,
+                color_type.1,
+                channels,
+                bytes_per_sample,
+                samples_per_pixel,
+                has_alpha,
+                &mut rgb,
+            ) {
+                return Ok(None);
+            }
+        }
+        reader.finish()?;
+        return Ok(Some(DecodedImage {
+            width,
+            height,
+            pixels: rgb,
+            icc_profile,
+        }));
+    }
+
+    let frame_bytes = reader.output_buffer_size().ok_or("invalid PNG size")?;
+    if (frame_bytes as u64).saturating_add(rgb_len as u64) > DECODE_ALLOC_LIMIT {
+        return Ok(None);
+    }
+    let mut pixels = vec![0; frame_bytes];
     let frame = reader.next_frame(&mut pixels)?;
     reader.finish()?;
     pixels.truncate(frame.buffer_size());
@@ -106,25 +159,49 @@ fn decode_png(bytes: &[u8]) -> Result<Option<DecodedImage>> {
         }));
     }
 
-    let bytes_per_sample = if frame.bit_depth == BitDepth::Sixteen {
-        2
-    } else {
-        1
-    };
-    let channels = frame.color_type.samples();
-    let samples_per_pixel = channels * bytes_per_sample;
-    let has_alpha = matches!(
+    let mut rgb = Vec::with_capacity(rgb_len);
+    if !append_rgb_pixels(
+        &pixels,
         frame.color_type,
-        ColorType::GrayscaleAlpha | ColorType::Rgba
-    );
-    let mut rgb = Vec::with_capacity(frame.width as usize * frame.height as usize * 3);
-    for pixel in pixels.chunks_exact(samples_per_pixel) {
+        frame.bit_depth,
+        channels,
+        bytes_per_sample,
+        samples_per_pixel,
+        has_alpha,
+        &mut rgb,
+    ) {
+        return Ok(None);
+    }
+    Ok(Some(DecodedImage {
+        width: frame.width,
+        height: frame.height,
+        pixels: rgb,
+        icc_profile,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_rgb_pixels(
+    source: &[u8],
+    color_type: ColorType,
+    bit_depth: BitDepth,
+    channels: usize,
+    bytes_per_sample: usize,
+    samples_per_pixel: usize,
+    has_alpha: bool,
+    rgb: &mut Vec<u8>,
+) -> bool {
+    if color_type == ColorType::Rgb && bit_depth == BitDepth::Eight {
+        rgb.extend_from_slice(source);
+        return true;
+    }
+    for pixel in source.chunks_exact(samples_per_pixel) {
         if has_alpha
             && pixel[(channels - 1) * bytes_per_sample..]
                 .iter()
                 .any(|&byte| byte != 255)
         {
-            return Ok(None);
+            return false;
         }
         if channels <= 2 {
             rgb.extend_from_slice(&[pixel[0]; 3]);
@@ -136,12 +213,7 @@ fn decode_png(bytes: &[u8]) -> Result<Option<DecodedImage>> {
             ]);
         }
     }
-    Ok(Some(DecodedImage {
-        width: frame.width,
-        height: frame.height,
-        pixels: rgb,
-        icc_profile,
-    }))
+    true
 }
 
 fn decode_jpeg(bytes: &[u8]) -> Result<DecodedImage> {
@@ -156,7 +228,7 @@ fn decode_jpeg(bytes: &[u8]) -> Result<DecodedImage> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(JPEG_ALLOC_LIMIT);
+    limits.max_alloc = Some(DECODE_ALLOC_LIMIT);
     limits.reserve(decoder.total_bytes())?;
     decoder.set_limits(limits)?;
     let icc_profile = decoder.icc_profile()?;

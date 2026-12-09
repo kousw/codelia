@@ -16,11 +16,18 @@ fn model_params(args: &str) -> Result<(&'static str, Value), &'static str> {
         ["builtin", model] => Ok(("image.model.configure", json!({"mode":"builtin", "model":model}))),
         [provider, model] if *provider == "openai" => Ok(("image.model.configure", json!({"mode":"custom", "provider":provider, "model":model}))),
         ["google", model] => Ok(("image.model.configure", json!({"mode":"custom", "provider":"google", "model":model}))),
-        ["google", model, size] if ["1K", "2K", "4K"].contains(size) => Ok(("image.model.configure", json!({"mode":"custom", "provider":"google", "model":model, "image_size":size}))),
-        ["google", model, size, ratio] if ["1K", "2K", "4K"].contains(size) => Ok(("image.model.configure", json!({"mode":"custom", "provider":"google", "model":model, "image_size":size, "aspect_ratio":ratio}))),
-		["google", model, size, ratio, "jpeg"] if ["1K", "2K", "4K"].contains(size) => Ok(("image.model.configure", json!({"mode":"custom", "provider":"google", "model":model, "image_size":size, "aspect_ratio":ratio, "output_format":"jpeg"}))),
+        ["google", model, size] if ["1K", "2K", "4K", "8K"].contains(size) => Ok(("image.model.configure", json!({"mode":"custom", "provider":"google", "model":model, "image_size":size}))),
+        ["google", model, size, ratio] if ["1K", "2K", "4K", "8K"].contains(size) => Ok(("image.model.configure", json!({"mode":"custom", "provider":"google", "model":model, "image_size":size, "aspect_ratio":ratio}))),
+        ["google", model, size, ratio, format]
+            if ["1K", "2K", "4K", "8K"].contains(size) && ["png", "jpeg"].contains(format) =>
+        {
+            Ok((
+                "image.model.configure",
+                json!({"mode":"custom", "provider":"google", "model":model, "image_size":size, "aspect_ratio":ratio, "output_format":format}),
+            ))
+        }
         [provider, model, endpoint] if *provider == "openrouter" => Ok(("image.model.configure", json!({"mode":"custom", "provider":provider, "model":model, "endpoint":endpoint}))),
-        _ => Err("usage: /image-model [status|off|builtin [model]|openai <model>|openrouter <model> <endpoint>|google <model> [1K|2K|4K [ratio [jpeg]]]]"),
+        _ => Err("usage: /image-model [status|off|builtin [model]|openai <model>|openrouter <model> <endpoint>|google <model> [1K|2K|4K|8K [ratio [png|jpeg]]]]"),
     }
 }
 
@@ -113,12 +120,25 @@ mod tests {
             "builtin",
             "openai gpt-image-2.5-sunburst",
             "openrouter owner/model endpoint",
+            "google gemini-nano-banana-3 8K 1:1 png",
             "google gemini-nano-banana-2.1 4K 1:1 jpeg",
         ] {
             let (method, params) = model_params(args).unwrap();
             assert!(method.starts_with("image.model."));
             assert!(params.get("api_key").is_none());
         }
+        let (_, nb3_params) = model_params("google gemini-nano-banana-3 8K 1:8 png").unwrap();
+        assert_eq!(
+            nb3_params,
+            json!({
+                "mode": "custom",
+                "provider": "google",
+                "model": "gemini-nano-banana-3",
+                "image_size": "8K",
+                "aspect_ratio": "1:8",
+                "output_format": "png",
+            })
+        );
         assert!(model_params("openrouter owner/model").is_err());
         assert!(model_params("off extra").is_err());
     }

@@ -24,7 +24,8 @@ export async function materializeImageReferences(
 				if (!image) continue;
 				if (!(part.type === "attachment_ref" ? resolveAttachment : resolve))
 					continue;
-				const size = image.image_ref.byte_size;
+				const size =
+					image.image_ref.model_view?.byte_size ?? image.image_ref.byte_size;
 				if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_IMAGE_BYTES)
 					throw new Error(
 						"Invalid or oversized image reference; model request was not sent.",

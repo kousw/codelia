@@ -18,12 +18,12 @@ export const ImageModelConfigureParamsSchema = z
 		/** OpenRouter endpoint to pin. */
 		endpoint: z.string().optional(),
 		api_key_env: z.string().optional(),
-		/** Google only. */
-		image_size: z.enum(["1K", "2K", "4K"]).optional(),
+		/** Google only (`8K` requires `gemini-nano-banana-3`). */
+		image_size: z.enum(["1K", "2K", "4K", "8K"]).optional(),
 		/** Google only. */
 		aspect_ratio: z.string().optional(),
-		/** Google only. */
-		output_format: z.enum(["jpeg"]).optional(),
+		/** Google only (`png` requires `gemini-nano-banana-3`). */
+		output_format: z.enum(["png", "jpeg"]).optional(),
 	})
 	.meta({ id: "ImageModelConfigureParams" });
 export type ImageModelConfigureParams = z.infer<

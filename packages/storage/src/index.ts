@@ -77,7 +77,13 @@ export {
 	validateImageAttachment,
 } from "./image-attachment";
 export { ImageModelViewUnavailableError } from "./image-model-view";
-export { IMAGE_MAX_BYTES, validateImagePng } from "./image-png";
+export {
+	IMAGE_ATTACHMENT_MAX_BYTES,
+	IMAGE_MAX_BYTES,
+	IMAGE_MAX_PIXELS,
+	IMAGE_MAX_SIDE,
+	validateImagePng,
+} from "./image-png";
 export {
 	resolveInstallLayout,
 	resolveStandaloneInstallation,

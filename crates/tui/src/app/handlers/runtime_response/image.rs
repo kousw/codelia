@@ -69,7 +69,7 @@ pub(super) fn artifact(
             *media_type,
             "image/png" | "image/jpeg" | "image/webp" | "image/gif"
         ) && data.starts_with(&format!("data:{media_type};base64,"))
-            && data.len() <= 48 * 1024 * 1024
+            && data.len() <= 180 * 1024 * 1024
             && *id == expected
     }) else {
         app.push_line(

@@ -37,7 +37,7 @@ export function isImageModelView(value: unknown): value is ImageModelView {
 		typeof view.byte_size === "number" &&
 		Number.isSafeInteger(view.byte_size) &&
 		view.byte_size > 0 &&
-		view.byte_size <= 32 * 1024 * 1024
+		view.byte_size <= 128 * 1024 * 1024
 	);
 }
 

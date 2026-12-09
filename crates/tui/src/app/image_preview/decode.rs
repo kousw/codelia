@@ -10,8 +10,8 @@ use std::{
 
 use image::{DynamicImage, ImageFormat, ImageReader};
 
-pub(crate) const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_DECODE_BYTES: u64 = 320 * 1024 * 1024;
 const PREVIEW_DIMENSION: u32 = 1024;
 
 pub(crate) struct LoadedImage {
@@ -49,7 +49,7 @@ pub(crate) fn load_file(path: &Path) -> io::Result<LoadedImage> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return Err(io::Error::other(
-            "Image must be a regular file of at most 32 MiB",
+            "Image must be a regular file of at most 128 MiB",
         ));
     }
     let mut bytes = Vec::new();
@@ -83,7 +83,7 @@ fn reader(bytes: &[u8]) -> io::Result<ImageReader<Cursor<&[u8]>>> {
 
 pub(crate) fn decode(bytes: &[u8]) -> io::Result<(DynamicImage, u32, u32)> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(io::Error::other("Image exceeds 32 MiB"));
+        return Err(io::Error::other("Image exceeds 128 MiB"));
     }
     let (width, height) = reader(bytes)?.into_dimensions().map_err(io::Error::other)?;
     validate_dimensions(width, height)?;

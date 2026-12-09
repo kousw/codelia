@@ -117,10 +117,16 @@ test.skipIf(process.platform === "win32")(
 			{ mode: 0o700 },
 		);
 		await expect(
-			prepareModelView(artifactDir, metadata, bytes, () => ({
-				file,
-				identity: "fixture",
-			})),
+			prepareModelView(
+				artifactDir,
+				metadata,
+				bytes,
+				() => ({
+					file,
+					identity: "fixture",
+				}),
+				1_000,
+			),
 		).rejects.toThrow("Image model view helper timed out");
 		const pid = Number(await readFile(pidFile, "utf8"));
 		expect(pid).toBeGreaterThan(0);

@@ -78,7 +78,8 @@ coding chat picker. It shares Google API-key auth with chat.
 
 | Model | Role | Published input/output token limits | Image sizes | Decision |
 | --- | --- | --- | --- | --- |
-| [`gemini-nano-banana-2.1`](https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1) | General generation and multi-reference editing | 131,072 / 32,768 | 1K, 2K, 4K | Include; Google image default |
+| [`gemini-nano-banana-3`](https://ai.google.dev/gemini-api/docs/image-generation) | Precision generation, transparent PNG, hard-mask editing, 8K, and layer decomposition | Paid tier (`v1beta` Interactions) | 1K, 2K, 4K, 8K | Include; supports explicit `png`/`jpeg`, `background`, hard `mask`, extended ratios (`1:4`/`4:1`/`1:8`/`8:1`), and up to 8 final PNG outputs; live execution unverified |
+| [`gemini-nano-banana-2.1`](https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1) | General generation and multi-reference editing | 131,072 / 32,768 | 1K, 2K, 4K | Include; 4K JPEG and PNG-reference edit live verified |
 | [`gemini-3.1-flash-lite-image`](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image) | Low-latency, low-cost edits/generation | 65,536 / 4,096 | 1K only | Include; limit size options and test edit quality |
 | [`gemini-3-pro-image`](https://ai.google.dev/gemini-api/docs/models/gemini-3-pro-image) | Complex designs/precision editing | 65,536 / 32,768 | 1K, 2K, 4K | Include; premium choice |
 
@@ -100,12 +101,25 @@ only `image/jpeg` for the output-format MIME enum. The current generated
 [`@google/genai` type](https://github.com/googleapis/js-genai/blob/main/src/gaos/models/interactions/image-response-format.ts)
 also names JPEG but permits other strings; that does not establish server
 acceptance. The Codelia adapter supports both returned formats, while
-The live API rejects explicit `image/png` with HTTP 400 `invalid_request` and
-lists only `image/jpeg` as supported. The picker therefore offers Google
-default or explicit JPEG. Returned PNG/JPEG originals remain supported; an
-explicit JPEG choice is sent exactly and a mismatched response is rejected.
-The documented 1K/2K/4K choices are available for Nano Banana 2.1 and Pro,
-and 1K for Lite. The selected size is sent exactly without downgrading.
+The live API previously rejected explicit `image/png` with HTTP 400 `invalid_request`
+on older Google image models while Nano Banana 3 (`gemini-nano-banana-3`) accepts
+`mime_type: "image/png"` (required for `background: "transparent"`) and `8K`. The
+picker and config validator therefore permit explicit `png` and `8K` only for
+`gemini-nano-banana-3`, keeping Google default or explicit JPEG (and up to 4K)
+for older models.
+Returned PNG/JPEG originals remain supported; an explicit PNG/JPEG choice (or
+`background: "transparent"` implying PNG) is sent exactly and a mismatched
+response is rejected. On `gemini-nano-banana-3`, generic `image_generate`
+`background` (`auto|transparent|opaque`) maps to `response_format.background`,
+and generic `mask` maps `images[0]` and `mask` to Interactions `image_metadata`
+annotations (`reference_type: "base_image"` and `"mask"`), placed after any
+additional references so 1-based `images` ordering stays intact. Up to 8 final
+image blocks are accepted per interaction within a 384 MiB transport bound so
+prompt-driven layer decomposition and 8K outputs work within the raster artifact
+pipeline; layered SVG (`image/svg+xml`) remains deferred.
+The documented 1K/2K/4K/8K choices are available for Nano Banana 3, 1K/2K/4K for
+Nano Banana 2.1 and Pro, and 1K for Lite. The selected size is sent exactly
+without downgrading.
 Prompt-only generation and explicit reference-image editing preserve
 source originals and immutable output artifacts. Parse all `model_output`
 blocks rather than relying only on `output_image`, which returns the last image. If multiple
@@ -118,10 +132,11 @@ return interleaved text and images and may not honor an exact requested image
 count. [Image generation guide](https://ai.google.dev/gemini-api/docs/image-generation).
 
 Generated-image artifacts preserve returned PNG/JPEG original bytes and export
-with matching file extensions. The shared bounds are 32 MiB per image,
-12,288 pixels per side, 20 MP, and 128 MiB combined reference bytes. The
-Google image response transport is bounded at 192 MiB. These bounds cover
-documented 4K square and 1:8 / 8:1 dimensions. Google references are capped
+with matching file extensions. The shared bounds are 128 MiB per image,
+24,576 pixels per side, 70 MP, and 256 MiB combined reference bytes. The
+Google image response transport is bounded at 384 MiB. These bounds cover
+documented 8K square (`8192x8192`), 8K 16:9, and 1:8 / 8:1 dimensions as well as
+multi-layer outputs. Google references (including an optional mask) are capped
 at 14; model-specific quality limits still apply. Peak memory and real API
 payload behavior remain unmeasured. Do not silently transcode,
 change the model, or fall back to another billed image route. Record requested

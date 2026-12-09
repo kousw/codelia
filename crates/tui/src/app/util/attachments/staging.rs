@@ -211,8 +211,8 @@ fn describe(bytes: &[u8]) -> io::Result<(&'static str, Option<(u32, u32)>)> {
         }
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format.unwrap());
         let mut limits = image::Limits::default();
-        limits.max_image_width = Some(12_288);
-        limits.max_image_height = Some(12_288);
+        limits.max_image_width = Some(crate::app::util::image::MAX_DIMENSION);
+        limits.max_image_height = Some(crate::app::util::image::MAX_DIMENSION);
         limits.max_alloc = Some(128 * 1024 * 1024);
         reader.limits(limits);
         let (width, height) = reader.into_dimensions().map_err(io::Error::other)?;
