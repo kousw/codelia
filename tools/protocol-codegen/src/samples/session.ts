@@ -126,6 +126,14 @@ export const sessionSamples: Sample[] = [
 	]),
 	...group("ui_to_runtime_request", "session.history", [
 		typed("bounded", { session_id: "session-1", max_events: 500 }),
+		typed("with user images", {
+			session_id: "session-1",
+			include_user_images: true,
+		}),
+		invalid("non-boolean user images opt-in", {
+			session_id: "session-1",
+			include_user_images: "yes",
+		}),
 		invalid("invalid limit", { limit: "many" }),
 	]),
 	...group("runtime_to_ui_response", "session.history", [

@@ -744,6 +744,7 @@ pub fn send_session_history(
         session_id: session_id.to_owned(),
         max_runs: max_runs.map(|value| value as i64),
         max_events: max_events.map(|value| value as i64),
+        include_user_images: None,
     };
     send_request::<methods::SessionHistory>(tx, id, &params)
 }

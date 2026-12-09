@@ -397,6 +397,38 @@ export const coreSamples: Sample[] = [
 			event({ type: "hidden_user_message", content: "context" }),
 		),
 		typed(
+			"hidden user message with replayed images",
+			event({
+				type: "hidden_user_message",
+				content: "look [image][image]",
+				images: [
+					{
+						type: "image_url",
+						image_url: { url: "data:image/png;base64,AAAA" },
+					},
+					{
+						type: "image_ref",
+						image_ref: {
+							artifact_id: "img-1",
+							sha256: "0".repeat(64),
+							media_type: "image/png",
+							byte_size: 10,
+							width: 2,
+							height: 2,
+						},
+					},
+				],
+			}),
+		),
+		invalid(
+			"hidden user message image without url",
+			event({
+				type: "hidden_user_message",
+				content: "[image]",
+				images: [{ type: "image_url", image_url: {} }],
+			}),
+		),
+		typed(
 			"steer applied with text",
 			event({
 				type: "steer_applied",

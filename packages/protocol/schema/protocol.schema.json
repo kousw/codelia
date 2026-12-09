@@ -3237,6 +3237,12 @@
 				},
 				"content": {
 					"type": "string"
+				},
+				"images": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/UserMessageImagePart"
+					}
 				}
 			},
 			"required": [
@@ -5961,6 +5967,9 @@
 				"supports_session_list_repository": {
 					"type": "boolean"
 				},
+				"supports_session_history_user_images": {
+					"type": "boolean"
+				},
 				"supports_worktree_management": {
 					"type": "boolean"
 				},
@@ -6081,6 +6090,9 @@
 				"max_events": {
 					"type": "number",
 					"x-codelia-encode": "integer"
+				},
+				"include_user_images": {
+					"type": "boolean"
 				}
 			},
 			"required": [
@@ -8500,6 +8512,17 @@
 				"path",
 				"range"
 			]
+		},
+		"UserMessageImagePart": {
+			"oneOf": [
+				{
+					"$ref": "#/$defs/ImagePart"
+				},
+				{
+					"$ref": "#/$defs/ImageRefPart"
+				}
+			],
+			"x-codelia-tag": "type"
 		},
 		"WorktreeCreateParams": {
 			"type": "object",

@@ -22,6 +22,7 @@ import {
 	SessionStateStoreImpl,
 } from "@codelia/storage";
 import { repositorySessionMatcher } from "../worktree/session-roots";
+import { runStartInputToHiddenMessage } from "./history-user-message";
 import { sendRequestResult } from "./protocol";
 import { sendAsync, sendError } from "./transport";
 
@@ -85,39 +86,6 @@ type RunHeader = {
 	run_id?: string;
 	session_id?: string;
 	started_at?: string;
-};
-
-const runStartInputToHiddenMessage = (
-	input: Extract<SessionRecord, { type: "run.start" }>["input"] | undefined,
-): string => {
-	if (!input) {
-		return "";
-	}
-	if (input.type === "text") {
-		return input.text;
-	}
-	if (!Array.isArray(input.parts)) {
-		return "";
-	}
-	let message = "";
-	for (const part of input.parts) {
-		if (!part || typeof part !== "object") {
-			continue;
-		}
-		if (part.type === "text") {
-			message += part.text;
-			continue;
-		}
-		if (part.type === "attachment_ref") {
-			const name = part.attachment_ref?.display_name;
-			message += typeof name === "string" ? `[File: ${name}]` : "[file]";
-			continue;
-		}
-		if (part.type === "image_url" || part.type === "image_ref") {
-			message += "[image]";
-		}
-	}
-	return message;
 };
 
 const parseRunHeader = (headerLine: string): RunHeader | null => {
@@ -429,6 +397,7 @@ export const createHistoryHandlers = ({
 		}
 		const maxRuns = Math.max(0, params?.max_runs ?? DEFAULT_HISTORY_RUNS);
 		const maxEvents = Math.max(0, params?.max_events ?? DEFAULT_HISTORY_EVENTS);
+		const includeUserImages = params?.include_user_images === true;
 		if (maxRuns === 0 || maxEvents === 0) {
 			const result: SessionHistoryResult = {
 				runs: 0,
@@ -451,14 +420,18 @@ export const createHistoryHandlers = ({
 				if (!record || typeof record !== "object") continue;
 				if (record.type === "run.start") {
 					if (record.source === "goal") continue;
-					const input = runStartInputToHiddenMessage(record.input);
-					if (input) {
+					const input = runStartInputToHiddenMessage(
+						record.input,
+						includeUserImages,
+					);
+					if (input.content) {
 						replayEvents.push({
 							runId: record.run_id,
 							seq: -1,
 							event: {
 								type: "hidden_user_message",
-								content: input,
+								content: input.content,
+								...(input.images.length > 0 ? { images: input.images } : {}),
 							},
 						});
 					}

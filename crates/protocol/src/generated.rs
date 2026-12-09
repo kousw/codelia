@@ -2784,6 +2784,8 @@ impl_object_serde!(GoalTarget);
 #[serde(remote = "Self")]
 pub struct HiddenUserMessageEvent {
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub images: Option<Vec<UserMessageImagePart>>,
 }
 impl_object_serde!(HiddenUserMessageEvent);
 
@@ -6098,6 +6100,8 @@ pub struct ServerCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_session_list_repository: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_session_history_user_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_worktree_management: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_image_generation: Option<bool>,
@@ -6207,6 +6211,8 @@ pub struct SessionHistoryParams {
     pub max_runs: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub max_events: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub include_user_images: Option<bool>,
 }
 impl_object_serde!(SessionHistoryParams);
 
@@ -8204,6 +8210,43 @@ pub struct UiSelection {
     pub selected_text: Option<String>,
 }
 impl_object_serde!(UiSelection);
+
+/// Tagged on the string `type`. A known tag decodes strictly; an unknown
+/// string decodes as `Unknown` with the raw value. A missing or non-string
+/// tag is an error.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type")]
+pub enum UserMessageImagePart {
+    #[serde(rename = "image_url")]
+    ImageUrl(ImagePart),
+    #[serde(rename = "image_ref")]
+    ImageRef(ImageRefPart),
+    #[serde(untagged)]
+    Unknown(serde_json::Value),
+}
+impl<'de> Deserialize<'de> for UserMessageImagePart {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let tag = match value.get("type") {
+            Some(serde_json::Value::String(tag)) => tag.clone(),
+            _ => return Err(D::Error::custom("missing or non-string tag `type`")),
+        };
+        Ok(match tag.as_str() {
+            "image_url" => Self::ImageUrl(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "type", "image_url", error))
+                })?,
+            ),
+            "image_ref" => Self::ImageRef(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "type", "image_ref", error))
+                })?,
+            ),
+            _ => Self::Unknown(value),
+        })
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]

@@ -237,7 +237,12 @@ export type CompactionCompleteEvent = {
   compacted: boolean;
 };
 
-export type HiddenUserMessageEvent = { type: 'hidden_user_message'; content: string };
+export type HiddenUserMessageEvent = {
+  type: 'hidden_user_message';
+  content: string;
+  // Replay-only (`session.history` with `include_user_images: true`).
+  images?: Array<ImagePart | ImageRefPart>;
+};
 
 export type FinalResponseEvent = { type: 'final'; content: string };
 

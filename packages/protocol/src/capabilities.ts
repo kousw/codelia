@@ -40,6 +40,8 @@ export const ServerCapabilitiesSchema = z
 		/** `session.open` binds the runtime to an existing session. */
 		supports_session_open: flag(),
 		supports_session_list_repository: flag(),
+		/** `session.history` accepts `include_user_images` for replayed user images. */
+		supports_session_history_user_images: flag(),
 		supports_worktree_management: flag(),
 		supports_image_generation: flag(),
 		supports_run_cancel: flag(),
