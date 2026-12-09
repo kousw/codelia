@@ -803,4 +803,197 @@ rl.on("line", (line) => {
 		expect(state.pendingAgentInvalidation).toBe(true);
 		expect(state.approvalAuthorityGeneration).toBe(beforeGen);
 	});
+
+	test("McpReminderAccumulator bounds tracked per-group sets while preserving overflow count", () => {
+		const acc = new McpReminderAccumulator();
+		for (let batch = 0; batch < 10; batch++) {
+			const added = Array.from(
+				{ length: 50 },
+				(_, idx) => `tool_${String(batch * 50 + idx).padStart(4, "0")}`,
+			);
+			acc.record("noisy", { added, removed: [], updated: [] });
+		}
+		// Inspect internal group size via cast to ensure memory stays strictly bounded.
+		const internalMap = (
+			acc as unknown as {
+				byServer: Map<
+					string,
+					{ added: { names: Set<string>; overflow: number } }
+				>;
+			}
+		).byServer;
+		const entry = internalMap.get("noisy");
+		expect(entry).toBeDefined();
+		expect(entry?.added.names.size).toBeLessThanOrEqual(64);
+		expect(entry?.added.overflow).toBe(500 - (entry?.added.names.size ?? 0));
+
+		const drained = acc.drain();
+		expect(drained).toHaveLength(1);
+		expect(drained[0]).toContain("(+490 more)");
+		expect(Buffer.byteLength(drained[0] ?? "", "utf8")).toBeLessThanOrEqual(
+			4096,
+		);
+
+		// Overflow count must still appear when total <= MAX_REMINDER_NAMES_PER_GROUP (10).
+		acc.record("mixed", {
+			added: ["ping", "   ", "\u0000\n"],
+			removed: [],
+			updated: [],
+		});
+		const mixedDrained = acc.drain();
+		expect(mixedDrained).toHaveLength(1);
+		expect(mixedDrained[0]).toContain("added: ping (+2 more)");
+
+		// Control-only names with zero printable names still emit a count summary.
+		acc.record("blank", {
+			added: ["\u0000\t"],
+			removed: [],
+			updated: [],
+		});
+		const blankDrained = acc.drain();
+		expect(blankDrained).toHaveLength(1);
+		expect(blankDrained[0]).toContain("added: 1 tool(s)");
+	});
+
+	test("bulk reload reconciles successful servers and calls onReconciled when another server fails close", async () => {
+		const dir = await createTempWorkspace("codelia-mcp-partial-reload-");
+		tempDirs.push(dir);
+		const prevConfigPath = process.env.CODELIA_CONFIG_PATH;
+		process.env.CODELIA_CONFIG_PATH = path.join(dir, "global.json");
+		try {
+			const markerFile = path.join(dir, "tool-version.txt");
+			await fs.writeFile(markerFile, "v1", "utf8");
+			const scriptPath = await writeFakeStdioServer(
+				dir,
+				"versioned.mjs",
+				`
+import fs from "node:fs";
+import readline from "node:readline";
+const markerFile = ${JSON.stringify(markerFile)};
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } } }) + "\\n");
+  } else if (msg.method === "tools/list") {
+    const version = fs.readFileSync(markerFile, "utf8").trim();
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping_" + version, description: "Ping " + version, inputSchema: { type: "object", properties: {} } }] } }) + "\\n");
+  }
+});
+`,
+			);
+
+			await writeProjectConfig(dir, {
+				mcp: {
+					servers: {
+						s1: {
+							transport: "stdio",
+							tool_loading: "eager",
+							command: process.execPath,
+							args: [scriptPath],
+						},
+						s2: {
+							transport: "stdio",
+							tool_loading: "deferred",
+							command: process.execPath,
+							args: [scriptPath],
+						},
+						s3: {
+							transport: "stdio",
+							tool_loading: "eager",
+							command: process.execPath,
+							args: [scriptPath],
+						},
+					},
+				},
+			});
+
+			const catalogEvents: Array<{ serverId: string; added: string[] }> = [];
+			const manager = new McpManager({
+				workingDir: dir,
+				log: () => {},
+				onCatalogChanged: (event) => {
+					catalogEvents.push({ serverId: event.serverId, added: event.added });
+				},
+			});
+			managers.push(manager);
+			await manager.start();
+			manager.setServerLoadingModes(
+				new Map([
+					["s1", "eager"],
+					["s2", "deferred"],
+					["s3", "eager"],
+				]),
+				true,
+			);
+
+			// Inject a close failure on s3 only.
+			const s3Runtime = (
+				manager as unknown as {
+					servers: Map<string, { client?: { close: () => Promise<void> } }>;
+				}
+			).servers.get("s3");
+			const realS3Close = s3Runtime?.client?.close.bind(s3Runtime.client);
+			if (!s3Runtime?.client || !realS3Close) {
+				throw new Error("missing s3 client");
+			}
+			s3Runtime.client.close = async () => {
+				throw new Error("close boom on s3");
+			};
+
+			await fs.writeFile(markerFile, "v2", "utf8");
+			let reconciled:
+				| { reloaded: string[]; eagerAffected: boolean }
+				| undefined;
+			try {
+				await expect(
+					manager.reload({
+						onReconciled: (outcome) => {
+							reconciled = {
+								reloaded: outcome.reloaded,
+								eagerAffected: outcome.eagerAffected,
+							};
+						},
+					}),
+				).rejects.toThrow("close boom on s3");
+
+				expect(reconciled).toEqual({
+					reloaded: ["s1", "s2"],
+					eagerAffected: true,
+				});
+				const loaded = manager.list("loaded").servers;
+				expect(loaded.find((s) => s.id === "s1")?.dirty).toBe(true);
+				expect(catalogEvents).toEqual([{ serverId: "s2", added: ["ping_v2"] }]);
+				const reminders = manager.drainCatalogChangeReminders();
+				expect(reminders).toHaveLength(1);
+				expect(reminders[0]).toContain('MCP server "s2"');
+				expect(reminders[0]).toContain("ping_v2");
+
+				// A subsequent deferred-only reload must not clear dirty=true on untouched eager s1.
+				await manager.reload({ serverId: "s2" });
+				expect(
+					manager.list("loaded").servers.find((s) => s.id === "s1")?.dirty,
+				).toBe(true);
+
+				// Single-server failure with reloaded.length === 0 must not invoke onReconciled.
+				let calledOnZeroReload = false;
+				await expect(
+					manager.reload({
+						serverId: "s3",
+						onReconciled: () => {
+							calledOnZeroReload = true;
+						},
+					}),
+				).rejects.toThrow("close boom on s3");
+				expect(calledOnZeroReload).toBe(false);
+			} finally {
+				// Restore real close so afterEach cleans up s3 process cleanly.
+				s3Runtime.client.close = realS3Close;
+			}
+		} finally {
+			if (prevConfigPath === undefined) delete process.env.CODELIA_CONFIG_PATH;
+			else process.env.CODELIA_CONFIG_PATH = prevConfigPath;
+		}
+	});
 });

@@ -983,6 +983,17 @@ export const createRuntimeHandlers = ({
 					});
 				}
 				try {
+					let effectsApplied = false;
+					const applyReloadEffects = (applied: { eagerAffected: boolean }) => {
+						if (effectsApplied) return;
+						effectsApplied = true;
+						if (mcpManager.computeCurrentCatalogDigest) {
+							state.mcpCatalogDigest = mcpManager.computeCurrentCatalogDigest();
+						}
+						if (applied.eagerAffected) {
+							state.requestAgentInvalidation();
+						}
+					};
 					const outcome = await mcpManager.reload({
 						serverId: parsed.params.server_id,
 						connectOptions: {
@@ -996,15 +1007,11 @@ export const createRuntimeHandlers = ({
 									signal,
 								),
 						},
+						onReconciled: applyReloadEffects,
 					});
-					if (mcpManager.computeCurrentCatalogDigest) {
-						state.mcpCatalogDigest = mcpManager.computeCurrentCatalogDigest();
-					}
+					applyReloadEffects(outcome);
 					const deferredAgentUpdate =
 						outcome.eagerAffected && state.activeRunId !== null;
-					if (outcome.eagerAffected) {
-						state.requestAgentInvalidation();
-					}
 					return sendRequestResult("mcp.reload", req.id, {
 						servers: outcome.result.servers,
 						reloaded: outcome.reloaded,

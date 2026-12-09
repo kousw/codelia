@@ -6,7 +6,10 @@ import { parseImageGenerationConfig } from "@codelia/config";
 import { ImageArtifactStore } from "@codelia/storage";
 import { generateImage } from "../src/image-generation/adapter";
 import { exportImageBytes } from "../src/image-generation/export";
-import { parseGoogleImageInteraction } from "../src/image-generation/google";
+import {
+	jsonStringUtf8ByteLength,
+	parseGoogleImageInteraction,
+} from "../src/image-generation/google";
 import { validateImageReference } from "../src/image-generation/references";
 import { resolveImageRoute } from "../src/image-generation/route";
 import { referenceJpeg64, referencePng64 } from "./image-source-fixtures";
@@ -597,4 +600,44 @@ test("Google rejects >100 MB inline requests before encoding and cancels non-OK 
 	).rejects.toThrow("HTTP 500");
 	expect(cancelled).toBe(true);
 	expect(pulled).toBeLessThanOrEqual(1);
+});
+
+test("jsonStringUtf8ByteLength matches JSON.stringify and rejects heavily escaped prompts exceeding 100 MB before request", async () => {
+	const samples = [
+		"",
+		"hello world",
+		'quote"slash\\newline\ntab\tbackspace\bform\fcr\rctrl\u0000\u001f',
+		"café naïve",
+		"日本語テキスト",
+		"emoji 🎨🚀",
+		"lone high \ud800 and low \udc00 surrogates",
+		"\ud800\ud800\udc00\ud800",
+	];
+	for (const sample of samples) {
+		expect(jsonStringUtf8ByteLength(sample)).toBe(
+			Buffer.byteLength(JSON.stringify(sample), "utf8"),
+		);
+	}
+
+	const route = await resolveImageRoute(
+		parseImageGenerationConfig({
+			mode: "custom",
+			provider: "google",
+			model: "gemini-nano-banana-3",
+		}),
+		{ storedKey: async () => "fixture", env: () => undefined },
+	);
+	if (!route) throw new Error("missing route");
+
+	// 17M raw NUL bytes expand 6x to 102 MB once JSON-escaped (\u0000),
+	// exceeding Google's 100 MB inline payload cap even though raw UTF-8 is 17 MB.
+	const escapedPrompt = "\u0000".repeat(17_000_000);
+	let calls = 0;
+	await expect(
+		generateImage(route, escapedPrompt, [], undefined, async () => {
+			calls++;
+			throw new Error("must not send");
+		}),
+	).rejects.toThrow("100 MB");
+	expect(calls).toBe(0);
 });

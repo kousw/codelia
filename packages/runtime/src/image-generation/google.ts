@@ -213,6 +213,44 @@ function buildGoogleImageInput(
 	];
 }
 
+/** Compute exact UTF-8 byte length of JSON.stringify(value) without allocating. */
+export function jsonStringUtf8ByteLength(value: string): number {
+	let bytes = 2; // opening and closing quotes
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (
+			code === 0x22 || // "
+			code === 0x5c || // \
+			code === 0x08 || // \b
+			code === 0x0c || // \f
+			code === 0x0a || // \n
+			code === 0x0d || // \r
+			code === 0x09 // \t
+		) {
+			bytes += 2;
+		} else if (code < 0x20) {
+			bytes += 6; // \u00XX
+		} else if (code < 0x80) {
+			bytes += 1;
+		} else if (code < 0x800) {
+			bytes += 2;
+		} else if (code >= 0xd800 && code <= 0xdbff) {
+			const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				bytes += 4;
+				i++;
+			} else {
+				bytes += 6; // lone high surrogate -> \uXXXX
+			}
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			bytes += 6; // lone low surrogate -> \uXXXX
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
 export async function generateGoogleImage(
 	route: GoogleImageRoute,
 	prompt: string,
@@ -254,7 +292,7 @@ export async function generateGoogleImage(
 			`Selected Google image model does not support explicit ${requestedFormat.toUpperCase()} output format; no generation was attempted.`,
 		);
 	const estimatedInlineBytes =
-		Buffer.byteLength(prompt, "utf8") +
+		jsonStringUtf8ByteLength(prompt) +
 		4096 +
 		references.reduce(
 			(sum, ref) => sum + Math.ceil(ref.bytes.length / 3) * 4 + 256,
@@ -312,18 +350,6 @@ export async function generateGoogleImage(
 				timeout_ms: timeoutMs,
 			},
 		);
-		const estimatedInlineBytes =
-			Buffer.byteLength(prompt, "utf8") +
-			4096 +
-			references.reduce(
-				(sum, ref) => sum + Math.ceil(ref.bytes.length / 3) * 4 + 256,
-				0,
-			) +
-			(mask ? Math.ceil(mask.bytes.length / 3) * 4 + 256 : 0);
-		if (estimatedInlineBytes > MAX_GOOGLE_INLINE_REQUEST_BYTES)
-			throw new ImageGenerationError(
-				"Google inline image request exceeds the 100 MB payload limit; no generation was attempted.",
-			);
 		signal?.throwIfAborted();
 		const parsed = parseGoogleImageInteraction(response);
 		const requestedMime = requestedFormat

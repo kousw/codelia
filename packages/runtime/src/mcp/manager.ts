@@ -303,6 +303,7 @@ export class McpManager {
 	setServerLoadingModes(
 		modes: ReadonlyMap<string, McpServerToolLoading>,
 		discoveryToolsRegistered?: boolean,
+		options?: { clearDirty?: boolean },
 	): void {
 		this.serverLoadingModes.clear();
 		for (const [id, mode] of modes.entries()) {
@@ -315,8 +316,10 @@ export class McpManager {
 				(mode) => mode === "deferred",
 			);
 		}
-		for (const runtime of this.servers.values()) {
-			runtime.dirty = false;
+		if (options?.clearDirty !== false) {
+			for (const runtime of this.servers.values()) {
+				runtime.dirty = false;
+			}
 		}
 	}
 
@@ -494,6 +497,7 @@ export class McpManager {
 	async reload(params?: {
 		serverId?: string;
 		connectOptions?: McpConnectOptions;
+		onReconciled?: (outcome: McpReloadOutcome) => void;
 	}): Promise<McpReloadOutcome> {
 		if (this.closed) {
 			throw new Error("MCP manager is closed");
@@ -572,7 +576,7 @@ export class McpManager {
 		let eagerAffected = false;
 		const reloaded: string[] = [];
 
-		await Promise.all(
+		const settled = await Promise.allSettled(
 			targetIds.map((id) =>
 				this.lifecycle.runSerialized(id, async () => {
 					if (this.closed) return;
@@ -621,6 +625,28 @@ export class McpManager {
 				}),
 			),
 		);
+		const rejected = settled.filter(
+			(result): result is PromiseRejectedResult => result.status === "rejected",
+		);
+		const rethrowFirstRejection = (): never => {
+			for (const extra of rejected.slice(1)) {
+				this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
+			}
+			throw rejected[0].reason;
+		};
+		if (this.closed) {
+			if (rejected.length > 0) {
+				rethrowFirstRejection();
+			}
+			return {
+				result: this.list("loaded"),
+				reloaded: [],
+				eagerAffected: false,
+			};
+		}
+		if (rejected.length > 0 && reloaded.length === 0) {
+			rethrowFirstRejection();
+		}
 
 		reloaded.sort();
 		const nextPlan = resolveMcpToolLoadingPlan(
@@ -668,17 +694,33 @@ export class McpManager {
 				if (runtime) runtime.dirty = true;
 			}
 		} else {
+			// Do not clear dirty flags on untouched/failed servers; only an agent rebuild clears them.
 			this.setServerLoadingModes(
 				nextPlan.loadingByServer,
 				nextPlan.registerDiscoveryTools,
+				{ clearDirty: false },
 			);
 		}
 
-		return {
+		const outcome: McpReloadOutcome = {
 			result: this.list("loaded"),
 			reloaded,
 			eagerAffected,
 		};
+		if (rejected.length > 0) {
+			try {
+				params?.onReconciled?.(outcome);
+			} catch (error) {
+				// Preserve the primary reload failure when the caller's post-reconcile hook throws.
+				this.options.log(
+					`mcp reload onReconciled failed during partial reload: ${describeError(error)}`,
+				);
+			}
+			rethrowFirstRejection();
+		}
+		params?.onReconciled?.(outcome);
+
+		return outcome;
 	}
 
 	async close(): Promise<void> {
