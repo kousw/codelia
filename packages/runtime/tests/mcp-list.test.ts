@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { Agent } from "@codelia/core";
-import type { RpcRequest, RpcResponse } from "@codelia/protocol";
+import {
+	RPC_ERROR_CODE,
+	type RpcRequest,
+	type RpcResponse,
+} from "@codelia/protocol";
+import { McpServerBusyError } from "../src/mcp/lifecycle";
 import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { RuntimeState } from "../src/runtime-state";
 
@@ -97,5 +102,50 @@ describe("mcp.list rpc", () => {
 				},
 			],
 		});
+	});
+
+	test("mcp.reload updates digest and invalidates agent on partial reload failure", async () => {
+		const state = new RuntimeState();
+		state.agent = {} as Agent;
+		state.mcpCatalogDigest = "old-digest";
+		let currentDigest = "old-digest";
+		const handlers = createRuntimeHandlers({
+			state,
+			getAgent: async () => ({}) as Agent,
+			log: () => {},
+			mcpManager: {
+				start: async () => undefined,
+				list: () => ({ servers: [] }),
+				computeCurrentCatalogDigest: () => currentDigest,
+				reload: async (params?: {
+					onReconciled?: (outcome: {
+						result: { servers: [] };
+						reloaded: string[];
+						eagerAffected: boolean;
+					}) => void;
+				}) => {
+					currentDigest = "new-digest";
+					params?.onReconciled?.({
+						result: { servers: [] },
+						reloaded: ["s1"],
+						eagerAffected: true,
+					});
+					throw new McpServerBusyError("s2", 1);
+				},
+			} as unknown as never,
+		});
+
+		const response = await captureResponse(() => {
+			handlers.processMessage({
+				jsonrpc: "2.0",
+				id: "mcp-reload-partial",
+				method: "mcp.reload",
+				params: {},
+			} satisfies RpcRequest);
+		}, "mcp-reload-partial");
+
+		expect(response.error?.code).toBe(RPC_ERROR_CODE.RUNTIME_BUSY);
+		expect(state.mcpCatalogDigest).toBe("new-digest");
+		expect(state.agent).toBeNull();
 	});
 });

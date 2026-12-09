@@ -494,6 +494,7 @@ export class McpManager {
 	async reload(params?: {
 		serverId?: string;
 		connectOptions?: McpConnectOptions;
+		onReconciled?: (outcome: McpReloadOutcome) => void;
 	}): Promise<McpReloadOutcome> {
 		if (this.closed) {
 			throw new Error("MCP manager is closed");
@@ -572,7 +573,7 @@ export class McpManager {
 		let eagerAffected = false;
 		const reloaded: string[] = [];
 
-		await Promise.all(
+		const settled = await Promise.allSettled(
 			targetIds.map((id) =>
 				this.lifecycle.runSerialized(id, async () => {
 					if (this.closed) return;
@@ -621,6 +622,28 @@ export class McpManager {
 				}),
 			),
 		);
+		const rejected = settled.filter(
+			(result): result is PromiseRejectedResult => result.status === "rejected",
+		);
+		if (this.closed) {
+			if (rejected.length > 0) {
+				for (const extra of rejected.slice(1)) {
+					this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
+				}
+				throw rejected[0].reason;
+			}
+			return {
+				result: this.list("loaded"),
+				reloaded: [],
+				eagerAffected: false,
+			};
+		}
+		if (rejected.length > 0 && reloaded.length === 0) {
+			for (const extra of rejected.slice(1)) {
+				this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
+			}
+			throw rejected[0].reason;
+		}
 
 		reloaded.sort();
 		const nextPlan = resolveMcpToolLoadingPlan(
@@ -674,11 +697,20 @@ export class McpManager {
 			);
 		}
 
-		return {
+		const outcome: McpReloadOutcome = {
 			result: this.list("loaded"),
 			reloaded,
 			eagerAffected,
 		};
+		params?.onReconciled?.(outcome);
+		if (rejected.length > 0) {
+			for (const extra of rejected.slice(1)) {
+				this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
+			}
+			throw rejected[0].reason;
+		}
+
+		return outcome;
 	}
 
 	async close(): Promise<void> {

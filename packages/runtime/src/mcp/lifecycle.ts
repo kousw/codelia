@@ -2,6 +2,7 @@ import type { McpListResult } from "@codelia/protocol";
 import type { McpToolDescriptor } from "./tooling";
 
 const MAX_REMINDER_NAMES_PER_GROUP = 10;
+const MAX_TRACKED_REMINDER_NAMES_PER_GROUP = 64;
 const MAX_REMINDER_BYTES = 4096;
 const MAX_PENDING_REMINDER_SERVERS = 32;
 
@@ -110,10 +111,39 @@ export const diffToolDescriptors = (
 export const hasToolDiffChanges = (diff: McpToolDiff): boolean =>
 	diff.added.length > 0 || diff.removed.length > 0 || diff.updated.length > 0;
 
+type PendingReminderGroup = {
+	names: Set<string>;
+	overflow: number;
+};
+
 type PendingServerDiff = {
-	added: Set<string>;
-	removed: Set<string>;
-	updated: Set<string>;
+	added: PendingReminderGroup;
+	removed: PendingReminderGroup;
+	updated: PendingReminderGroup;
+};
+
+const createPendingReminderGroup = (): PendingReminderGroup => ({
+	names: new Set(),
+	overflow: 0,
+});
+
+const groupTotal = (group: PendingReminderGroup): number =>
+	group.names.size + group.overflow;
+
+const addToPendingReminderGroup = (
+	group: PendingReminderGroup,
+	normalizedName: string,
+): void => {
+	if (normalizedName.length === 0) {
+		group.overflow += 1;
+		return;
+	}
+	if (group.names.has(normalizedName)) return;
+	if (group.names.size < MAX_TRACKED_REMINDER_NAMES_PER_GROUP) {
+		group.names.add(normalizedName);
+		return;
+	}
+	group.overflow += 1;
 };
 
 const formatSanitizedReminder = (
@@ -121,31 +151,35 @@ const formatSanitizedReminder = (
 	diff: PendingServerDiff,
 ): string => {
 	const safeServer = xmlEscapeMcp(sanitizeMcpText(serverId, 64));
-	const cap = (items: Set<string>): string => {
-		const sorted = Array.from(items)
-			.map((name) => xmlEscapeMcp(sanitizeMcpText(name, 128)))
-			.filter((name) => name.length > 0)
+	const cap = (group: PendingReminderGroup): string => {
+		const sorted = Array.from(group.names)
+			.map((name) => xmlEscapeMcp(name))
 			.sort();
-		if (sorted.length <= MAX_REMINDER_NAMES_PER_GROUP) {
+		const total = sorted.length + group.overflow;
+		if (sorted.length === 0) {
+			return `${total} tool(s)`;
+		}
+		if (total <= MAX_REMINDER_NAMES_PER_GROUP) {
 			return sorted.join(", ");
 		}
-		return `${sorted.slice(0, MAX_REMINDER_NAMES_PER_GROUP).join(", ")} (+${sorted.length - MAX_REMINDER_NAMES_PER_GROUP} more)`;
+		const shown = sorted.slice(0, MAX_REMINDER_NAMES_PER_GROUP);
+		return `${shown.join(", ")} (+${total - shown.length} more)`;
 	};
 	const parts: string[] = [];
-	if (diff.added.size > 0) parts.push(`added: ${cap(diff.added)}`);
-	if (diff.updated.size > 0) parts.push(`updated: ${cap(diff.updated)}`);
-	if (diff.removed.size > 0) parts.push(`removed: ${cap(diff.removed)}`);
+	if (groupTotal(diff.added) > 0) parts.push(`added: ${cap(diff.added)}`);
+	if (groupTotal(diff.updated) > 0) parts.push(`updated: ${cap(diff.updated)}`);
+	if (groupTotal(diff.removed) > 0) parts.push(`removed: ${cap(diff.removed)}`);
 	const full = `<system-reminder type="mcp.tools.changed">\nMCP server "${safeServer}" updated its tool list (${parts.join("; ")}). Use tool_search before calling newly added or updated tools.\n</system-reminder>`;
 	if (Buffer.byteLength(full, "utf8") <= MAX_REMINDER_BYTES) {
 		return full;
 	}
-	return `<system-reminder type="mcp.tools.changed">\nMCP server "${safeServer}" updated its tool list (added=${diff.added.size}, updated=${diff.updated.size}, removed=${diff.removed.size}). Use tool_search before calling newly added or updated tools.\n</system-reminder>`;
+	return `<system-reminder type="mcp.tools.changed">\nMCP server "${safeServer}" updated its tool list (added=${groupTotal(diff.added)}, updated=${groupTotal(diff.updated)}, removed=${groupTotal(diff.removed)}). Use tool_search before calling newly added or updated tools.\n</system-reminder>`;
 };
 
 /**
  * Coalesces pending catalog-change reminders per server with XML escaping
- * and strict byte/server caps so untrusted servers cannot inject markup or
- * grow the queue unboundedly while idle.
+ * and strict byte/server/per-group caps so untrusted servers cannot inject
+ * markup or grow the queue unboundedly while idle.
  */
 export class McpReminderAccumulator {
 	private readonly byServer = new Map<string, PendingServerDiff>();
@@ -161,26 +195,35 @@ export class McpReminderAccumulator {
 				}
 			}
 			entry = {
-				added: new Set(),
-				removed: new Set(),
-				updated: new Set(),
+				added: createPendingReminderGroup(),
+				removed: createPendingReminderGroup(),
+				updated: createPendingReminderGroup(),
 			};
 			this.byServer.set(serverId, entry);
 		}
-		for (const name of diff.added) {
-			entry.removed.delete(name);
-			entry.added.add(name);
+		for (const rawName of diff.added) {
+			const name = sanitizeMcpText(rawName, 128);
+			if (name.length > 0) {
+				entry.removed.names.delete(name);
+			}
+			addToPendingReminderGroup(entry.added, name);
 		}
-		for (const name of diff.updated) {
-			entry.removed.delete(name);
-			if (!entry.added.has(name)) {
-				entry.updated.add(name);
+		for (const rawName of diff.updated) {
+			const name = sanitizeMcpText(rawName, 128);
+			if (name.length > 0) {
+				entry.removed.names.delete(name);
+			}
+			if (name.length === 0 || !entry.added.names.has(name)) {
+				addToPendingReminderGroup(entry.updated, name);
 			}
 		}
-		for (const name of diff.removed) {
-			entry.added.delete(name);
-			entry.updated.delete(name);
-			entry.removed.add(name);
+		for (const rawName of diff.removed) {
+			const name = sanitizeMcpText(rawName, 128);
+			if (name.length > 0) {
+				entry.added.names.delete(name);
+				entry.updated.names.delete(name);
+			}
+			addToPendingReminderGroup(entry.removed, name);
 		}
 	}
 
@@ -197,9 +240,9 @@ export class McpReminderAccumulator {
 		const reminders: string[] = [];
 		for (const [serverId, diff] of this.byServer.entries()) {
 			if (
-				diff.added.size === 0 &&
-				diff.removed.size === 0 &&
-				diff.updated.size === 0
+				groupTotal(diff.added) === 0 &&
+				groupTotal(diff.removed) === 0 &&
+				groupTotal(diff.updated) === 0
 			) {
 				continue;
 			}
