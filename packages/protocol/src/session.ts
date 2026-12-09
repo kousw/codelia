@@ -33,6 +33,59 @@ export const SessionUpdateResultSchema = z
 	.meta({ id: "SessionUpdateResult" });
 export type SessionUpdateResult = z.infer<typeof SessionUpdateResultSchema>;
 
+export const SessionDeleteParamsSchema = z
+	.object({
+		session_id: z.string(),
+		/**
+		 * Must be `true`: the client already confirmed the permanent deletion
+		 * with the user. Anything else is refused with `confirmation_required`.
+		 */
+		confirmed: z.boolean().optional(),
+	})
+	.meta({ id: "SessionDeleteParams" });
+export type SessionDeleteParams = z.infer<typeof SessionDeleteParamsSchema>;
+
+export const SessionDeleteResultSchema = z
+	.object({
+		/** The requested session first, then its delegated (subagent) child sessions. */
+		deleted_session_ids: z.array(z.string()),
+		/** True when the deleted session was bound to this runtime and was unbound. */
+		session_cleared: z.boolean(),
+		/**
+		 * Stored files that could not be removed after the session records were
+		 * deleted (the session is already gone from `session.list`).
+		 */
+		failed_file_count: wireInt(),
+	})
+	.meta({ id: "SessionDeleteResult" });
+export type SessionDeleteResult = z.infer<typeof SessionDeleteResultSchema>;
+
+export const SessionDeleteErrorReasonSchema = z
+	.enum([
+		"confirmation_required",
+		"invalid_session_id",
+		"session_not_found",
+		"delegated_session",
+		"session_running",
+		"session_in_use",
+		"delete_failed",
+	])
+	.meta({ id: "SessionDeleteErrorReason" });
+export type SessionDeleteErrorReason = z.infer<
+	typeof SessionDeleteErrorReasonSchema
+>;
+
+export const SessionDeleteErrorDataSchema = z
+	.object({
+		reason: SessionDeleteErrorReasonSchema,
+		/** The session that blocked deletion (the target or one of its children). */
+		session_id: z.string().optional(),
+	})
+	.meta({ id: "SessionDeleteErrorData" });
+export type SessionDeleteErrorData = z.infer<
+	typeof SessionDeleteErrorDataSchema
+>;
+
 export const SessionListResultSchema = z
 	.object({
 		sessions: z.array(SessionStateSummarySchema),

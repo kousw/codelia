@@ -1,5 +1,9 @@
 import path from "node:path";
-import { FileAttachmentStore, resolveStoragePaths } from "@codelia/storage";
+import {
+	ATTACHMENTS_DIRNAME,
+	FileAttachmentStore,
+	resolveStoragePaths,
+} from "@codelia/storage";
 import { isTuiLocalEnvironment } from "../environment";
 import { createLocalImageStore } from "../image-generation/local-store";
 import type { RuntimeState } from "../runtime-state";
@@ -13,7 +17,7 @@ export function createRuntimeAttachmentService(
 	const localStore = () =>
 		isTuiLocalEnvironment(environment) && workspaceRoot
 			? new FileAttachmentStore(
-					path.join(resolveStoragePaths().sessionsDir, "attachments"),
+					path.join(resolveStoragePaths().sessionsDir, ATTACHMENTS_DIRNAME),
 					createLocalImageStore(workspaceRoot, () => state.sessionId),
 				)
 			: undefined;

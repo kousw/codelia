@@ -51,6 +51,8 @@ export const ServerCapabilitiesSchema = z
 		/** Always-on structured run.metrics / run.summary and telemetry.get pull RPC. */
 		supports_telemetry: flag(),
 		supports_session_lifecycle: flag(),
+		/** `session.delete` permanently removes a stored session and its subagent children. */
+		supports_session_delete: flag(),
 		supports_shell_exec: flag(),
 		supports_shell_tasks: flag(),
 		supports_shell_detach: flag(),

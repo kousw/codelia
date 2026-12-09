@@ -396,3 +396,42 @@ Session state example:
    (e.g. `x.<org>.foo`) to avoid collisions.
  - `schema_version` increments only on breaking changes; compatible changes
    should not bump it.
+
+---
+
+## 10. Permanent deletion (`session.delete`)
+
+`session.delete` (protocol contract in
+[ui-protocol.md §5.4](./ui-protocol.md#54-sessionlist-recommended)) is the only
+path that removes stored session data. It is user-initiated and never exposed
+as a model-callable tool. Archive/pin retention never deletes these records.
+
+- **Scope**: the requested root session plus every delegated session whose
+  `meta.codelia_subagent.owner_session_id` names it. Deleting a delegated session
+  directly is refused (`delegated_session`). Unknown sessions are refused
+  (`session_not_found`); a legacy `state/<id>.json`-only session is migrated into
+  the index first so it can be deleted like any other.
+- **In-use refusal (nothing removed)**: an active run of one of the sessions in
+  this runtime (`session_running`); a non-terminal task record (shell task or
+  subagent) that names one of the sessions as parent, owner or child in the
+  shared task registry (`session_in_use`); or a live run-log writer marker for one
+  of the sessions in any process sharing the store (`session_in_use`, checked
+  inside the same `BEGIN IMMEDIATE` transaction that removes the rows). A runtime
+  in another process that merely has the session open while idle is not
+  detectable; its next save would recreate the session as a new entry.
+- **Removed**: every `state.db` row keyed by the session ids (`session_state`,
+  `session_runs`, `session_run_checks`, `session_run_rescans`,
+  `session_approval_steers`, `session_goals`, `goal_continuations`; one
+  transaction, so the sessions leave `session.list` atomically), then
+  `messages/<id>.jsonl`, `contexts/<id>.json`, legacy `state/<id>.json`, each
+  indexed run log (plain and `.gz`), its `diagnostics/` dump (plain and `.gz`)
+  and `<storage-root>/usage/` record, dead-process `active-runs/` markers,
+  copied-file attachments whose metadata names the session (batch marker first),
+  image attachments whose `owner_session_id` names it, and the terminal task
+  records (lineage, mailbox, result) that reference the sessions.
+- **Not removed**: git worktrees and any workspace file, workspace-scoped
+  generated images (no session owner), and tool-output cache entries (keyed by
+  tool call/output id, not by session).
+- File removal after the row transaction is best effort; failures are logged and
+  counted in `failed_file_count`.
+

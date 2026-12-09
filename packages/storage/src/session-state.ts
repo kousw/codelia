@@ -42,6 +42,16 @@ const STATE_DB_FILENAME = "state.db";
 const SESSION_WORKSPACE_ROOT_META_KEY = "codelia_workspace_root";
 /** storage_meta key set once a store-wide header scan has filled session_runs. */
 const RUN_INDEX_BACKFILL_KEY = "session_runs_backfilled_at";
+/** Every state.db table keyed by `session_id`; `session.delete` clears all of them. */
+const SESSION_ROW_TABLES = [
+	"session_state",
+	"session_approval_steers",
+	"session_runs",
+	"session_run_checks",
+	"session_run_rescans",
+	"session_goals",
+	"goal_continuations",
+] as const;
 
 const resolveLegacyStateDir = (paths: StoragePaths): string =>
 	path.join(paths.sessionsDir, LEGACY_STATE_DIRNAME);
@@ -242,6 +252,15 @@ export class SessionStateStoreImpl
 
 	private contextPath(sessionId: string): string {
 		return path.join(this.contextsDir, `${validateRunLogId(sessionId)}.json`);
+	}
+
+	/** Per-session files: original archive, active checkpoint and legacy snapshot. */
+	sessionFilePaths(sessionId: string): string[] {
+		return [
+			this.resolveMessagePath(sessionId),
+			this.contextPath(sessionId),
+			this.resolveLegacyPath(validateRunLogId(sessionId)),
+		];
 	}
 
 	private writeContext(
@@ -739,6 +758,83 @@ export class SessionStateStoreImpl
 				archived_at: archivedAt,
 			};
 		});
+	}
+
+	/** Indexed session metadata without reading its messages; null when not indexed. */
+	async getMeta(sessionId: string): Promise<Record<string, unknown> | null> {
+		const db = await this.requireDb("meta", sessionId);
+		const row = db.get<{ meta_json: string | null }>(
+			"SELECT meta_json FROM session_state WHERE session_id = ?",
+			[sessionId],
+		);
+		if (!row) return null;
+		try {
+			const meta = row.meta_json ? JSON.parse(row.meta_json) : {};
+			return meta && typeof meta === "object" ? meta : {};
+		} catch (error) {
+			this.onError?.(error, { action: "index.meta.parse", detail: sessionId });
+			return {};
+		}
+	}
+
+	/** Delegated (subagent) sessions whose lineage names `ownerSessionId`. */
+	async listDelegatedSessionIds(ownerSessionId: string): Promise<string[]> {
+		const db = await this.requireDb("delegated.list", ownerSessionId);
+		const rows = db.all<{ session_id: string; meta_json: string | null }>(
+			`SELECT session_id, meta_json FROM session_state
+			WHERE meta_json LIKE '%codelia_subagent%'
+			ORDER BY updated_at DESC, session_id`,
+		);
+		const ids: string[] = [];
+		for (const row of rows) {
+			if (row.session_id === ownerSessionId || !row.meta_json) continue;
+			try {
+				const lineage = (
+					JSON.parse(row.meta_json) as {
+						codelia_subagent?: { owner_session_id?: unknown };
+					}
+				)?.codelia_subagent;
+				if (lineage?.owner_session_id === ownerSessionId)
+					ids.push(row.session_id);
+			} catch (error) {
+				this.onError?.(error, {
+					action: "delegated.meta.parse",
+					detail: row.session_id,
+				});
+			}
+		}
+		return ids;
+	}
+
+	/**
+	 * Removes every `state.db` row of the sessions in one transaction and
+	 * returns their indexed run-log paths. `guard` runs inside the transaction
+	 * before anything is removed; throwing from it rolls back and removes nothing.
+	 */
+	async deleteSessionRows(
+		sessionIds: readonly string[],
+		guard: () => void,
+	): Promise<string[]> {
+		const db = await this.requireDb("delete", sessionIds[0]);
+		db.exec("BEGIN IMMEDIATE");
+		try {
+			guard();
+			const relPaths: string[] = [];
+			for (const sessionId of sessionIds) {
+				for (const row of db.all<{ rel_path: string }>(
+					"SELECT rel_path FROM session_runs WHERE session_id = ?",
+					[sessionId],
+				))
+					relPaths.push(row.rel_path);
+				for (const table of SESSION_ROW_TABLES)
+					db.run(`DELETE FROM ${table} WHERE session_id = ?`, [sessionId]);
+			}
+			db.exec("COMMIT");
+			return relPaths;
+		} catch (error) {
+			db.exec("ROLLBACK");
+			throw error;
+		}
 	}
 
 	/** Records a run log; idempotent, safe across concurrent runtimes. */
