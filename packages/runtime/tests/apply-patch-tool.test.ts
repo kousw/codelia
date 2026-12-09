@@ -470,7 +470,7 @@ describe("apply_patch tool", () => {
 				"Error applying patch: failed on M second.txt: Error: simulated write failure on second",
 			);
 			expect(caught).toContain(
-				"Patch apply state: 1 applied, 1 failed, 1 remaining (applied changes remain on disk).",
+				"Patch apply state: 1 applied, 1 failed, 1 remaining (applied changes remain on disk; inspect the failed target before retrying).",
 			);
 			expect(caught).toContain("Applied:\n- M first.txt");
 			expect(caught).toContain(
@@ -486,7 +486,7 @@ describe("apply_patch tool", () => {
 		}
 	});
 
-	test("reports zero applied files when the very first file fails during apply", async () => {
+	test("does not claim disk is unchanged when the first file fails after partial write", async () => {
 		const tempRoot = await createTempDir();
 		try {
 			const firstPath = path.join(tempRoot, "first.txt");
@@ -515,7 +515,8 @@ describe("apply_patch tool", () => {
 				options,
 			) => {
 				if (filePath === firstPath) {
-					throw new Error("simulated write failure on first");
+					await realWriteFile(firstPath, "PARTIAL", "utf8");
+					throw new Error("simulated failure after partial write on first");
 				}
 				return realWriteFile(filePath, data, options);
 			}) as typeof fs.writeFile);
@@ -529,10 +530,12 @@ describe("apply_patch tool", () => {
 			}
 
 			expect(caught).toContain(
-				"Patch apply state: 0 applied (no files were modified on disk), 1 failed, 1 remaining.",
+				"Patch apply state: 0 changes completed; inspect the failed target before retrying (1 failed, 1 remaining).",
 			);
+			expect(caught).not.toContain("no files were modified on disk");
 			expect(caught).not.toContain("Applied:\n");
 			expect(caught).toContain("Remaining (not applied):\n- M second.txt");
+			expect(await fs.readFile(firstPath, "utf8")).toBe("PARTIAL");
 		} finally {
 			await fs.rm(tempRoot, { recursive: true, force: true });
 		}

@@ -755,8 +755,8 @@ const formatPartialApplyError = (
 	const failedLabel = formatChangeLabel(failed);
 	const stateLine =
 		applied.length === 0
-			? `Patch apply state: 0 applied (no files were modified on disk), 1 failed, ${remaining.length} remaining.`
-			: `Patch apply state: ${applied.length} applied, 1 failed, ${remaining.length} remaining (applied changes remain on disk).`;
+			? `Patch apply state: 0 changes completed; inspect the failed target before retrying (1 failed, ${remaining.length} remaining).`
+			: `Patch apply state: ${applied.length} applied, 1 failed, ${remaining.length} remaining (applied changes remain on disk; inspect the failed target before retrying).`;
 	const lines = [
 		`Error applying patch: failed on ${failedLabel}: ${reason}`,
 		stateLine,
