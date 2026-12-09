@@ -47,6 +47,8 @@ export type PermissionRule = {
 	command?: string;
 	command_glob?: string;
 	skill_name?: string;
+	mcp_server?: string;
+	mcp_tool?: string;
 };
 
 export type PermissionsConfig = {
@@ -359,11 +361,30 @@ const parsePermissionRule = (value: unknown): PermissionRule | null => {
 		rawSkillName && SKILL_NAME_PATTERN.test(rawSkillName)
 			? rawSkillName
 			: undefined;
+	const hasMcpServer =
+		Object.hasOwn(value, "mcp_server") && value.mcp_server !== undefined;
+	const rawMcpServer = pickString(value.mcp_server)?.trim();
+	const mcpServer =
+		rawMcpServer && MCP_SERVER_ID_PATTERN.test(rawMcpServer)
+			? rawMcpServer
+			: undefined;
+	if (hasMcpServer && !mcpServer) return null;
+
+	const hasMcpTool =
+		Object.hasOwn(value, "mcp_tool") && value.mcp_tool !== undefined;
+	const rawMcpTool = pickString(value.mcp_tool)?.trim();
+	const mcpTool =
+		rawMcpTool && rawMcpTool.length <= 128 && !/\s/.test(rawMcpTool)
+			? rawMcpTool
+			: undefined;
+	if (hasMcpTool && !mcpTool) return null;
 	return {
 		tool,
 		...(command ? { command } : {}),
 		...(commandGlob ? { command_glob: commandGlob } : {}),
 		...(skillName ? { skill_name: skillName } : {}),
+		...(mcpServer ? { mcp_server: mcpServer } : {}),
+		...(mcpTool ? { mcp_tool: mcpTool } : {}),
 	};
 };
 

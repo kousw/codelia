@@ -142,10 +142,14 @@ const isSameRule = (entry: unknown, rule: PermissionRule): boolean => {
 	const command = pickString(entry.command);
 	const commandGlob = pickString(entry.command_glob);
 	const skillName = pickString(entry.skill_name);
+	const mcpServer = pickString(entry.mcp_server);
+	const mcpTool = pickString(entry.mcp_tool);
 	return (
 		command === rule.command &&
 		commandGlob === rule.command_glob &&
-		skillName === rule.skill_name
+		skillName === rule.skill_name &&
+		mcpServer === rule.mcp_server &&
+		mcpTool === rule.mcp_tool
 	);
 };
 

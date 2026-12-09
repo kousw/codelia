@@ -478,11 +478,15 @@ export const createAgentFactory = (
 								getCatalogSnapshot: () =>
 									mcpManager.getCurrentCatalogSnapshot(),
 								config: discoveryConfig,
-								isToolDenied: (publicName) =>
+								isToolDenied: (publicName, mcpContext) =>
 									permissionsConfig?.deny?.some(
 										(rule) =>
-											matchToolRule(rule, publicName, "{}") ||
-											matchToolRule(rule, "mcp_call", "{}"),
+											matchToolRule(rule, publicName, "{}", mcpContext, {
+												mode: "deny",
+											}) ||
+											matchToolRule(rule, "mcp_call", "{}", undefined, {
+												mode: "deny",
+											}),
 									) === true,
 							});
 							mcpCallTool = createMcpCallTool({

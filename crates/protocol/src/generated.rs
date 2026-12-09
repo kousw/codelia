@@ -4758,6 +4758,10 @@ pub struct PermissionRuleRemovalSpec {
     pub command_glob: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub skill_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_tool: Option<String>,
 }
 impl_object_serde!(PermissionRuleRemovalSpec);
 
@@ -4806,6 +4810,10 @@ pub struct PermissionRuleSpec {
     pub command_glob: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub skill_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_tool: Option<String>,
 }
 impl_object_serde!(PermissionRuleSpec);
 

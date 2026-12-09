@@ -26,6 +26,7 @@ export type McpInvocationAuthorizer = <T>(params: {
 	serverId: string;
 	toolName: string;
 	publicName: string;
+	serverSource?: "global" | "project";
 	rawArgs: string;
 	wrapperToolName?: string;
 	stillCurrent?: () => boolean;
@@ -36,7 +37,10 @@ export type McpInvocationAuthorizer = <T>(params: {
 export const createMcpToolSearchTool = (deps: {
 	getCatalogSnapshot: () => McpCatalogSnapshot;
 	config: ResolvedMcpToolDiscoveryConfig;
-	isToolDenied?: (publicName: string) => boolean;
+	isToolDenied?: (
+		publicName: string,
+		mcpContext: { serverId: string; toolName: string },
+	) => boolean;
 }): Tool => {
 	const tool = defineTool({
 		name: MCP_TOOL_SEARCH_NAME,
@@ -86,7 +90,10 @@ export const createMcpToolSearchTool = (deps: {
 					...result,
 					results: result.results.map((entry) => ({
 						...entry,
-						...(deps.isToolDenied?.(entry.public_name)
+						...(deps.isToolDenied?.(entry.public_name, {
+							serverId: entry.server,
+							toolName: entry.tool,
+						})
 							? { blocked_by_policy: true }
 							: {}),
 					})),
@@ -218,6 +225,7 @@ export const createMcpCallTool = (deps: {
 				serverId,
 				toolName,
 				publicName: expectedPublicName,
+				serverSource: lookup.server.source,
 				rawArgs: JSON.stringify(args),
 				wrapperToolName: MCP_CALL_TOOL_NAME,
 				stillCurrent: isBindingStillCurrent,

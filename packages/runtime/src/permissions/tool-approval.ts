@@ -13,6 +13,7 @@ import {
 import { ProjectsPolicyStore } from "@codelia/storage";
 import {
 	configurableToolInvocations,
+	localAllowPermitsMcpSource,
 	localAllowStillCurrent,
 } from "../local-permission-allows";
 import { getMcpToolIdentity } from "../mcp/tooling";
@@ -104,7 +105,11 @@ type Registration = Readonly<{
 	id: string;
 	name: string;
 	kind: "builtin" | "mcp" | "host" | "client";
-	mcp?: Readonly<{ serverId: string; toolName: string }>;
+	mcp?: Readonly<{
+		serverId: string;
+		toolName: string;
+		source?: "global" | "project";
+	}>;
 	wrapperToolName?: string;
 	paidExternal?: true;
 	nativeClientUi?: true;
@@ -373,16 +378,19 @@ export const createRuntimeToolApproval = ({
 						shellPolicyVersion(state, root),
 					)
 				: undefined;
-		const matchesTool = (rule: PermissionRule) =>
-			matchToolRule(rule, tool, raw);
+		const matchesAllow = (rule: PermissionRule) =>
+			matchToolRule(rule, tool, raw, registration.mcp, { mode: "allow" });
 		const matchesDeny = (rule: PermissionRule) =>
-			matchesTool(rule) ||
+			matchToolRule(rule, tool, raw, registration.mcp, { mode: "deny" }) ||
 			(registration.wrapperToolName !== undefined &&
-				matchToolRule(rule, registration.wrapperToolName, raw));
+				matchToolRule(rule, registration.wrapperToolName, raw, undefined, {
+					mode: "deny",
+				}));
 		const allowed = (rule: PermissionRule) =>
-			registration.kind !== "mcp" &&
-			matchesTool(rule) &&
-			localAllowStillCurrent(rule);
+			matchesAllow(rule) &&
+			localAllowStillCurrent(rule) &&
+			(registration.kind !== "mcp" ||
+				localAllowPermitsMcpSource(rule, registration.mcp?.source));
 		let configuredInvocation = configuredPolicy?.allow.find(allowed);
 		const explicitlyDenied =
 			deny?.some(matchesDeny) || configuredPolicy?.deny?.some(matchesDeny);
@@ -487,7 +495,7 @@ export const createRuntimeToolApproval = ({
 			workspace,
 			workspaceAccess,
 			configuredPolicy,
-			matchesTool,
+			matchesDeny,
 			allowed,
 			explicitlyDenied,
 			getConfiguredInvocation: () => configuredInvocation,
@@ -543,7 +551,7 @@ export const createRuntimeToolApproval = ({
 			workspace,
 			workspaceAccess,
 			configuredPolicy,
-			matchesTool,
+			matchesDeny,
 			allowed,
 			explicitlyDenied,
 			current,
@@ -593,7 +601,7 @@ export const createRuntimeToolApproval = ({
 						const version = shellPolicyVersion(state, root);
 						const latest = await shellPolicySnapshot(state, root, version);
 						const saved = latest.allow.find(allowed);
-						if (latest.deny?.some(matchesTool) || !saved)
+						if (latest.deny?.some(matchesDeny) || !saved)
 							throw new Error("approval_expired");
 						evaluated.updateSavedInvocation(version, saved);
 					},
@@ -761,6 +769,7 @@ export const createRuntimeToolApproval = ({
 						mcp: Object.freeze({
 							serverId: mcpIdentity.serverId,
 							toolName: mcpIdentity.toolName,
+							source: mcpIdentity.serverSource,
 						}),
 					}
 				: {}),
@@ -969,6 +978,7 @@ export const createRuntimeToolApproval = ({
 		serverId: string;
 		toolName: string;
 		publicName: string;
+		serverSource?: "global" | "project";
 		rawArgs: string;
 		wrapperToolName?: string;
 		stillCurrent?: () => boolean;
@@ -979,6 +989,7 @@ export const createRuntimeToolApproval = ({
 			serverId,
 			toolName,
 			publicName,
+			serverSource,
 			rawArgs,
 			wrapperToolName,
 			stillCurrent,
@@ -991,7 +1002,11 @@ export const createRuntimeToolApproval = ({
 			id: `mcp/${serverId}/${toolName}/1`,
 			name: publicName,
 			kind: "mcp",
-			mcp: Object.freeze({ serverId, toolName }),
+			mcp: Object.freeze({
+				serverId,
+				toolName,
+				...(serverSource ? { source: serverSource } : {}),
+			}),
 			...(wrapperToolName ? { wrapperToolName } : {}),
 		});
 		return dispatch(

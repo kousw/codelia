@@ -23,6 +23,7 @@ export type McpCatalogToolEntry = {
 export type McpCatalogServerSnapshot = {
 	id: string;
 	transport: McpServerTransport;
+	source?: "global" | "project";
 	enabled: boolean;
 	state: McpServerState;
 	configuredLoading?: McpToolLoadingMode;

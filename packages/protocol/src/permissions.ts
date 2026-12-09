@@ -13,6 +13,8 @@ const permissionRuleFields = {
 	command: z.string().optional(),
 	command_glob: z.string().optional(),
 	skill_name: z.string().optional(),
+	mcp_server: z.string().optional(),
+	mcp_tool: z.string().optional(),
 };
 export const PermissionRuleSpecSchema = z
 	.object(permissionRuleFields)

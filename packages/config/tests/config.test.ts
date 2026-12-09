@@ -131,6 +131,38 @@ describe("@codelia/config", () => {
 		expect(parsed.permissions?.allow).toEqual([{ tool: "skill_load" }]);
 	});
 
+	test("parseConfig parses valid mcp_server/mcp_tool rules and rejects rules with invalid MCP fields", () => {
+		const parsed = parseConfig(
+			{
+				version: CONFIG_VERSION,
+				permissions: {
+					allow: [
+						{ tool: "mcp", mcp_server: "github" },
+						{ tool: "mcp", mcp_server: "github", mcp_tool: "list_*" },
+						{ tool: "mcp", mcp_server: "bad server!" },
+						{ tool: "mcp", mcp_server: "github", mcp_tool: "with space" },
+					],
+					deny: [
+						{ tool: "mcp", mcp_server: "prod-db", mcp_tool: "drop_*" },
+						{ tool: "mcp_*" },
+					],
+				},
+			},
+			"test.json",
+		);
+
+		expect(parsed.permissions).toEqual({
+			allow: [
+				{ tool: "mcp", mcp_server: "github" },
+				{ tool: "mcp", mcp_server: "github", mcp_tool: "list_*" },
+			],
+			deny: [
+				{ tool: "mcp", mcp_server: "prod-db", mcp_tool: "drop_*" },
+				{ tool: "mcp_*" },
+			],
+		});
+	});
+
 	test("parseConfig returns mcp server config", () => {
 		const parsed = parseConfig(
 			{

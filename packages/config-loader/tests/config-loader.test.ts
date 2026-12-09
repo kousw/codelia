@@ -283,6 +283,10 @@ describe("@codelia/config-loader", () => {
 				{ tool: "skill_load", skill_name: "repo-review" },
 				{ tool: "skill_load", skill_name: "repo-review" },
 				{ tool: "skill_load", skill_name: "release-notes" },
+				{ tool: "mcp", mcp_server: "github", mcp_tool: "list_*" },
+				{ tool: "mcp", mcp_server: "github", mcp_tool: "list_*" },
+				{ tool: "mcp", mcp_server: "github", mcp_tool: "get_*" },
+				{ tool: "mcp", mcp_server: "linear", mcp_tool: "list_*" },
 			]);
 
 			const loaded = await loadConfig(configPath);
@@ -290,6 +294,9 @@ describe("@codelia/config-loader", () => {
 				{ tool: "bash", command: "git status" },
 				{ tool: "skill_load", skill_name: "repo-review" },
 				{ tool: "skill_load", skill_name: "release-notes" },
+				{ tool: "mcp", mcp_server: "github", mcp_tool: "list_*" },
+				{ tool: "mcp", mcp_server: "github", mcp_tool: "get_*" },
+				{ tool: "mcp", mcp_server: "linear", mcp_tool: "list_*" },
 			]);
 		} finally {
 			await cleanupTempDir(dir);
