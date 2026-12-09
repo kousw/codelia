@@ -15,6 +15,10 @@ import {
 	type SessionListResult,
 } from "@codelia/protocol";
 import {
+	type UserMessageImagePart,
+	UserMessageImagePartSchema,
+} from "@codelia/shared-types";
+import {
 	readRunLogLines,
 	resolveIndexedRunLog,
 	resolveStoragePaths,
@@ -87,17 +91,33 @@ type RunHeader = {
 	started_at?: string;
 };
 
+type ReplayedUserMessage = {
+	content: string;
+	images: UserMessageImagePart[];
+};
+
+/**
+ * Persisted image parts are either inline `image_url` parts (data URLs when no
+ * image store admitted them) or `image_ref` artifacts saved at run admission.
+ * Parts that do not match the wire shape are not projected.
+ */
+const projectUserImage = (part: unknown): UserMessageImagePart | null => {
+	const parsed = UserMessageImagePartSchema.safeParse(part);
+	return parsed.success ? parsed.data : null;
+};
+
 const runStartInputToHiddenMessage = (
 	input: Extract<SessionRecord, { type: "run.start" }>["input"] | undefined,
-): string => {
+): ReplayedUserMessage => {
+	const images: UserMessageImagePart[] = [];
 	if (!input) {
-		return "";
+		return { content: "", images };
 	}
 	if (input.type === "text") {
-		return input.text;
+		return { content: input.text, images };
 	}
 	if (!Array.isArray(input.parts)) {
-		return "";
+		return { content: "", images };
 	}
 	let message = "";
 	for (const part of input.parts) {
@@ -115,9 +135,11 @@ const runStartInputToHiddenMessage = (
 		}
 		if (part.type === "image_url" || part.type === "image_ref") {
 			message += "[image]";
+			const image = projectUserImage(part);
+			if (image) images.push(image);
 		}
 	}
-	return message;
+	return { content: message, images };
 };
 
 const parseRunHeader = (headerLine: string): RunHeader | null => {
@@ -429,6 +451,7 @@ export const createHistoryHandlers = ({
 		}
 		const maxRuns = Math.max(0, params?.max_runs ?? DEFAULT_HISTORY_RUNS);
 		const maxEvents = Math.max(0, params?.max_events ?? DEFAULT_HISTORY_EVENTS);
+		const includeUserImages = params?.include_user_images === true;
 		if (maxRuns === 0 || maxEvents === 0) {
 			const result: SessionHistoryResult = {
 				runs: 0,
@@ -452,13 +475,16 @@ export const createHistoryHandlers = ({
 				if (record.type === "run.start") {
 					if (record.source === "goal") continue;
 					const input = runStartInputToHiddenMessage(record.input);
-					if (input) {
+					if (input.content) {
 						replayEvents.push({
 							runId: record.run_id,
 							seq: -1,
 							event: {
 								type: "hidden_user_message",
-								content: input,
+								content: input.content,
+								...(includeUserImages && input.images.length > 0
+									? { images: input.images }
+									: {}),
 							},
 						});
 					}

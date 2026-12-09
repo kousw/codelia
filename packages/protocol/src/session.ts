@@ -46,6 +46,12 @@ export const SessionHistoryParamsSchema = z
 		session_id: z.string(),
 		max_runs: wireCount().optional(),
 		max_events: wireCount().optional(),
+		/**
+		 * Attach user input images to replayed `hidden_user_message.images`
+		 * (gated by `supports_session_history_user_images`). Omitted: only the
+		 * `[image]` placeholders in `content`.
+		 */
+		include_user_images: z.boolean().optional(),
 	})
 	.meta({ id: "SessionHistoryParams" });
 export type SessionHistoryParams = z.infer<typeof SessionHistoryParamsSchema>;

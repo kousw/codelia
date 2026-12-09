@@ -103,6 +103,7 @@ See [`tui-operation-reference.md`](./tui-operation-reference.md) and [`llm-call-
 ### 5.5 `session.history` & `session.open`
 
 - **`session.history`**: Streams stored `agent.event` history (bounded by `max_runs` / `max_events`) without triggering onboarding or agent initialization. Populates optional `resume_diff` only when structured resume metadata reveals material differences.
+- **User input images** (`supports_session_history_user_images`): Each replayed `run.start` input becomes a `hidden_user_message` whose `content` renders images as `[image]` placeholders. With `include_user_images: true`, the event also carries `images`: the persisted image parts of that input, in input order, as `image_url` (the data URL or URL stored in the run log, used when no image store admitted the image, e.g. embedded hosts) or `image_ref` (an artifact saved at run admission; fetch its bytes with `image.artifact.get` after binding the session with `session.open`). Malformed persisted parts are skipped, so clients must not assume one entry per placeholder. Without the opt-in (or on older runtimes, which ignore the param), only the placeholders are sent. No image bytes are stored beyond what `run.start` admission already persists.
 
 ### 5.5.1 `session.open` (recommended)
 

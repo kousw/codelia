@@ -569,6 +569,7 @@ export const createRuntimeHandlers = ({
 				supports_session_open: true,
 				supports_session_list_repository:
 					environment.workspace.filesystem === "enabled",
+				supports_session_history_user_images: true,
 				supports_worktree_management: supportsWorktreeManagement(environment),
 				supports_run_cancel: true,
 				supports_run_steer: true,

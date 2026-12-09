@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { ContentPartSchema } from "./content";
+import {
+	ContentPartSchema,
+	ImagePartSchema,
+	ImageRefPartSchema,
+} from "./content";
 import { ProviderNameSchema } from "./provider";
 import { nullish, tagged, wireInt } from "./wire";
 
@@ -215,10 +219,24 @@ export type CompactionCompleteEvent = z.infer<
 	typeof CompactionCompleteEventSchema
 >;
 
+/** Image of a replayed user message: an inline `image_url` or an artifact ref. */
+export const UserMessageImagePartSchema = tagged(
+	"type",
+	[ImagePartSchema, ImageRefPartSchema],
+	{ id: "UserMessageImagePart" },
+);
+export type UserMessageImagePart = z.infer<typeof UserMessageImagePartSchema>;
+
 export const HiddenUserMessageEventSchema = z
 	.object({
 		type: z.literal("hidden_user_message"),
 		content: z.string(),
+		/**
+		 * Images of the user input, in input order. Set only by `session.history`
+		 * replay when the client passes `include_user_images: true`; `content`
+		 * keeps its `[image]` placeholders either way.
+		 */
+		images: z.array(UserMessageImagePartSchema).optional(),
 	})
 	.meta({ id: "HiddenUserMessageEvent" });
 export type HiddenUserMessageEvent = z.infer<
