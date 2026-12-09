@@ -469,6 +469,15 @@ export class TaskRegistryStore {
 		);
 	}
 
+	/** Removes a task record; a missing record is not an error. */
+	async remove(taskId: string): Promise<void> {
+		try {
+			await fs.unlink(this.taskPath(taskId));
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	}
+
 	async patch(
 		taskId: string,
 		patch: Partial<Omit<TaskRecord, "version" | "task_id" | "created_at">>,

@@ -126,6 +126,16 @@ export {
 } from "./run-log-retention";
 export { StoragePathServiceImpl } from "./service";
 export {
+	ATTACHMENTS_DIRNAME,
+	deleteStoredSessions,
+	IMAGE_ARTIFACTS_DIRNAME,
+	planStoredSessionDelete,
+	type SessionDeleteRefusalReason,
+	SessionDeleteRefusedError,
+	type StoredSessionDeletePlan,
+	type StoredSessionDeleteResult,
+} from "./session-delete";
+export {
 	type GoalRunClaim,
 	SessionGoalStore,
 	type StoredSessionGoal,

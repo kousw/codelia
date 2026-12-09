@@ -1,9 +1,12 @@
 import { realpath, stat } from "node:fs/promises";
 import {
 	cleanupRunLogs,
+	deleteStoredSessions,
 	isTrustedGlobalConfigLocationSync,
+	planStoredSessionDelete,
 	RunEventStoreFactoryImpl,
 	resolveStoragePaths,
+	SessionDeleteRefusedError,
 	SessionStateStoreImpl,
 } from "@codelia/storage";
 import {
@@ -294,6 +297,19 @@ export const startRuntime = async (
 							sessions: sessionStateStore,
 							sessionId,
 						});
+					},
+					deleteSessionData: {
+						isRefusal: (error) => error instanceof SessionDeleteRefusedError,
+						plan: (sessionId) =>
+							planStoredSessionDelete(sessionStateStore, sessionId),
+						delete: (sessionIds) =>
+							deleteStoredSessions({
+								paths: resolveStoragePaths(),
+								sessions: sessionStateStore,
+								sessionIds,
+								onError: (error) =>
+									log(`session.delete file removal failed: ${String(error)}`),
+							}),
 					},
 				}
 			: {}),

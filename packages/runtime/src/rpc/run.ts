@@ -293,6 +293,8 @@ export const createRunHandlers = ({
 	handleRunCancel: (id: string, params: RunCancelParams) => void;
 	handleSessionOpen: (id: string, params: SessionOpenParams) => Promise<void>;
 	afterSessionOpen: <T>(task: () => Promise<T>) => Promise<T>;
+	serializeSessionChange: (action: () => Promise<void>) => Promise<void>;
+	clearBoundSession: () => void;
 	cancelActiveRun: () => Promise<void>;
 } => {
 	let runAdmissionClosed = false;
@@ -1808,6 +1810,32 @@ export const createRunHandlers = ({
 	const afterSessionOpen = <T>(task: () => Promise<T>): Promise<T> =>
 		sessionOpenSettled.then(task);
 
+	// Idle-only session management (session.delete) shares the session.open /
+	// run.start queue and the admission lock, so it never interleaves with them.
+	const serializeSessionChange = (
+		action: () => Promise<void>,
+	): Promise<void> => {
+		const queued = serializeAdmission(action);
+		sessionOpenSettled = runStartQueue;
+		return queued;
+	};
+
+	// Unbinds the idle runtime from its session (deleted); the next run.start
+	// starts a fresh session in a fresh Agent.
+	const clearBoundSession = (): void => {
+		const sessionId = state.sessionId;
+		state.attachments?.discardDraft();
+		goals?.disarm();
+		if (sessionId) clearTodosForSession(sessionId);
+		state.sessionId = null;
+		state.sessionMeta = null;
+		state.sessionAppend = null;
+		if (state.sessionModelOverride) {
+			state.sessionModelOverride = null;
+			state.invalidateAgentCache("session");
+		} else state.agent = null;
+	};
+
 	return {
 		handleGoal,
 		handleRunStart,
@@ -1815,6 +1843,8 @@ export const createRunHandlers = ({
 		handleRunCancel,
 		handleSessionOpen,
 		afterSessionOpen,
+		serializeSessionChange,
+		clearBoundSession,
 		cancelActiveRun,
 	};
 };

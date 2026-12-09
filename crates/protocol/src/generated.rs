@@ -6114,6 +6114,8 @@ pub struct ServerCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_session_lifecycle: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_session_delete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_shell_exec: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_shell_tasks: Option<bool>,
@@ -6198,6 +6200,84 @@ impl From<ServerCapabilitiesSupportedTaskKindsItem> for String {
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct SessionDeleteErrorData {
+    pub reason: SessionDeleteErrorReason,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub session_id: Option<String>,
+}
+impl_object_serde!(SessionDeleteErrorData);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum SessionDeleteErrorReason {
+    ConfirmationRequired,
+    InvalidSessionId,
+    SessionNotFound,
+    DelegatedSession,
+    SessionRunning,
+    SessionInUse,
+    DeleteFailed,
+    Unknown(String),
+}
+impl SessionDeleteErrorReason {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ConfirmationRequired => "confirmation_required",
+            Self::InvalidSessionId => "invalid_session_id",
+            Self::SessionNotFound => "session_not_found",
+            Self::DelegatedSession => "delegated_session",
+            Self::SessionRunning => "session_running",
+            Self::SessionInUse => "session_in_use",
+            Self::DeleteFailed => "delete_failed",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for SessionDeleteErrorReason {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "confirmation_required" => Self::ConfirmationRequired,
+            "invalid_session_id" => Self::InvalidSessionId,
+            "session_not_found" => Self::SessionNotFound,
+            "delegated_session" => Self::DelegatedSession,
+            "session_running" => Self::SessionRunning,
+            "session_in_use" => Self::SessionInUse,
+            "delete_failed" => Self::DeleteFailed,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<SessionDeleteErrorReason> for String {
+    fn from(value: SessionDeleteErrorReason) -> Self {
+        match value {
+            SessionDeleteErrorReason::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct SessionDeleteParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub confirmed: Option<bool>,
+}
+impl_object_serde!(SessionDeleteParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct SessionDeleteResult {
+    pub deleted_session_ids: Vec<String>,
+    pub session_cleared: bool,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub failed_file_count: i64,
+}
+impl_object_serde!(SessionDeleteResult);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
@@ -9070,6 +9150,15 @@ pub mod methods {
         type Result = SandboxGetResult;
     }
 
+    /// `session.delete` request (UI -> runtime).
+    pub struct SessionDelete;
+    impl ClientRequest for SessionDelete {
+        const METHOD: &'static str = "session.delete";
+        const CAPABILITY: Option<&'static str> = Some("supports_session_delete");
+        type Params = SessionDeleteParams;
+        type Result = SessionDeleteResult;
+    }
+
     /// `session.history` request (UI -> runtime).
     pub struct SessionHistory;
     impl ClientRequest for SessionHistory {
@@ -9521,6 +9610,7 @@ pub mod fixture_support {
             "run.steer" => roundtrip::<RunSteerParams>(value),
             "sandbox.get" => roundtrip::<SandboxGetParams>(value),
             "sandbox.set" => roundtrip::<SandboxSetParams>(value),
+            "session.delete" => roundtrip::<SessionDeleteParams>(value),
             "session.history" => roundtrip::<SessionHistoryParams>(value),
             "session.list" => roundtrip::<SessionListParams>(value),
             "session.open" => roundtrip::<SessionOpenParams>(value),
@@ -9594,6 +9684,7 @@ pub mod fixture_support {
             "run.steer" => roundtrip::<RunSteerResult>(value),
             "sandbox.get" => roundtrip::<SandboxGetResult>(value),
             "sandbox.set" => roundtrip::<SandboxGetResult>(value),
+            "session.delete" => roundtrip::<SessionDeleteResult>(value),
             "session.history" => roundtrip::<SessionHistoryResult>(value),
             "session.list" => roundtrip::<SessionListResult>(value),
             "session.open" => roundtrip::<SessionOpenResult>(value),

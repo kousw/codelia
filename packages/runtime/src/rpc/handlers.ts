@@ -85,6 +85,10 @@ import {
 } from "./resume-context";
 import { createRunHandlers } from "./run";
 import { handleSandbox, supportsSandboxModeManagement } from "./sandbox";
+import {
+	createSessionDeleteHandler,
+	type SessionDataDeleter,
+} from "./session-delete";
 import { createSessionUpdateHandler } from "./session-lifecycle";
 import { createShellHandlers } from "./shell";
 import {
@@ -158,6 +162,8 @@ export type RuntimeHandlerDeps = {
 	onInitialized?: () => void;
 	sessionStateStore?: SessionStateStore;
 	cleanupSessionLogs?: (sessionId: string) => Promise<void>;
+	/** Local-store session deletion; absent disables `session.delete`. */
+	deleteSessionData?: SessionDataDeleter;
 	runEventStoreFactory?: RunEventStoreFactory;
 	buildProviderModelList?: typeof buildProviderModelListDefault;
 	taskManager?: TaskManager;
@@ -172,6 +178,7 @@ export const createRuntimeHandlers = ({
 	onInitialized,
 	sessionStateStore: injectedSessionStateStore,
 	cleanupSessionLogs,
+	deleteSessionData,
 	runEventStoreFactory: injectedRunEventStoreFactory,
 	buildProviderModelList: injectedBuildProviderModelList,
 	taskManager: injectedTaskManager,
@@ -410,6 +417,8 @@ export const createRuntimeHandlers = ({
 		handleRunCancel,
 		handleSessionOpen,
 		afterSessionOpen,
+		serializeSessionChange,
+		clearBoundSession,
 		cancelActiveRun,
 	} = createRunHandlers({
 		state,
@@ -575,6 +584,7 @@ export const createRuntimeHandlers = ({
 				supports_goals: Boolean(goalStore),
 				supports_telemetry: true,
 				supports_session_lifecycle: !!sessionStateStore.updateMetadata,
+				supports_session_delete: !!deleteSessionData,
 				supports_shell_exec: !!shellBackend,
 				supports_shell_tasks: processEnabled,
 				supports_shell_detach: processEnabled,
@@ -698,6 +708,19 @@ export const createRuntimeHandlers = ({
 		log,
 		cleanup: cleanupSessionLogs,
 	});
+	const handleSessionDelete = deleteSessionData
+		? createSessionDeleteHandler({
+				deleter: deleteSessionData,
+				tasks: injectedTaskManager,
+				serialize: serializeSessionChange,
+				boundSession: () => ({
+					sessionId: state.sessionId,
+					running: state.activeRunId !== null,
+				}),
+				clearBoundSession,
+				log,
+			})
+		: undefined;
 	const authHandlers = createAuthManagementHandlers({ state, log });
 	const configHandlers = createConfigHandlers({ state, log });
 	const permissionsHandlers = createPermissionsHandlers({ state, log });
@@ -803,6 +826,10 @@ export const createRuntimeHandlers = ({
 			}
 			case "session.update":
 				return handleSessionUpdate(req.id, req.params);
+			case "session.delete":
+				if (!handleSessionDelete)
+					return rejectDisabled("Session deletion is unavailable");
+				return handleSessionDelete(req.id, req.params);
 			case "auth.logout":
 				return handleAuthLogout(req.id, req.params);
 			case "auth.status":

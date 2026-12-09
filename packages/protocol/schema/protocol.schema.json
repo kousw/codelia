@@ -253,6 +253,20 @@
 			},
 			"capability": "supports_session_lifecycle"
 		},
+		"session.delete": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/SessionDeleteParams"
+			},
+			"result": {
+				"$ref": "#/$defs/SessionDeleteResult"
+			},
+			"errorData": {
+				"$ref": "#/$defs/SessionDeleteErrorData"
+			},
+			"capability": "supports_session_delete"
+		},
 		"auth.status": {
 			"kind": "request",
 			"from": "ui",
@@ -5985,6 +5999,9 @@
 				"supports_session_lifecycle": {
 					"type": "boolean"
 				},
+				"supports_session_delete": {
+					"type": "boolean"
+				},
 				"supports_shell_exec": {
 					"type": "boolean"
 				},
@@ -6067,6 +6084,70 @@
 					"type": "boolean"
 				}
 			}
+		},
+		"SessionDeleteErrorData": {
+			"type": "object",
+			"properties": {
+				"reason": {
+					"$ref": "#/$defs/SessionDeleteErrorReason"
+				},
+				"session_id": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"reason"
+			]
+		},
+		"SessionDeleteErrorReason": {
+			"type": "string",
+			"enum": [
+				"confirmation_required",
+				"invalid_session_id",
+				"session_not_found",
+				"delegated_session",
+				"session_running",
+				"session_in_use",
+				"delete_failed"
+			]
+		},
+		"SessionDeleteParams": {
+			"type": "object",
+			"properties": {
+				"session_id": {
+					"type": "string"
+				},
+				"confirmed": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"session_id"
+			]
+		},
+		"SessionDeleteResult": {
+			"type": "object",
+			"properties": {
+				"deleted_session_ids": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"session_cleared": {
+					"type": "boolean"
+				},
+				"failed_file_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				}
+			},
+			"required": [
+				"deleted_session_ids",
+				"session_cleared",
+				"failed_file_count"
+			]
 		},
 		"SessionHistoryParams": {
 			"type": "object",

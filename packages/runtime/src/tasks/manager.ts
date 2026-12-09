@@ -777,6 +777,57 @@ export class TaskManager {
 		return Promise.all(visible.map((task) => this.reconcileObservedTask(task)));
 	}
 
+	/** Owned by, or delegating to, any of the sessions. */
+	private referencesSession(
+		task: TaskRecord,
+		sessionIds: ReadonlySet<string>,
+	): boolean {
+		return [
+			task.parent_session_id,
+			task.subagent?.owner_session_id,
+			task.child_session_id,
+			task.result?.child_session_id,
+		].some((id) => id !== undefined && sessionIds.has(id));
+	}
+
+	/**
+	 * Non-terminal tasks that keep any of the sessions in use, across every
+	 * runtime sharing this registry (orphans are reconciled first).
+	 */
+	async activeSessionTasks(
+		sessionIds: readonly string[],
+	): Promise<TaskRecord[]> {
+		const ids = new Set(sessionIds);
+		return (await this.list()).filter(
+			(task) =>
+				!isTerminalTaskState(task.state) && this.referencesSession(task, ids),
+		);
+	}
+
+	/**
+	 * Removes the terminal task records (lineage, mailbox, result) of deleted
+	 * sessions. Active records are kept; returns how many were removed.
+	 */
+	async removeSessionTasks(sessionIds: readonly string[]): Promise<number> {
+		const ids = new Set(sessionIds);
+		return this.enqueueMutation(async () => {
+			let removed = 0;
+			for (const task of await this.registry.list()) {
+				if (
+					!this.referencesSession(task, ids) ||
+					!isTerminalTaskState(task.state) ||
+					this.activeTasks.has(task.task_id)
+				)
+					continue;
+				await this.registry.remove(task.task_id);
+				this.progressByTask.delete(task.task_id);
+				this.terminalTaskIds.delete(task.task_id);
+				removed++;
+			}
+			return removed;
+		});
+	}
+
 	async status(
 		taskId: string,
 		owner?: { sessionId: string | null | undefined },

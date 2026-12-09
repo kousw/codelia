@@ -104,6 +104,9 @@ import {
 	RunSummaryNotifySchema,
 } from "./run";
 import {
+	SessionDeleteErrorDataSchema,
+	SessionDeleteParamsSchema,
+	SessionDeleteResultSchema,
 	SessionHistoryParamsSchema,
 	SessionHistoryResultSchema,
 	SessionListParamsSchema,
@@ -352,6 +355,13 @@ export const protocolMethods = defineMethods({
 		params: SessionUpdateParamsSchema,
 		result: SessionUpdateResultSchema,
 		capability: "supports_session_lifecycle",
+	}),
+	"session.delete": request({
+		from: "ui",
+		params: SessionDeleteParamsSchema,
+		result: SessionDeleteResultSchema,
+		capability: "supports_session_delete",
+		errorData: SessionDeleteErrorDataSchema,
 	}),
 	"auth.status": request({
 		from: "ui",

@@ -120,6 +120,8 @@ Windows uses the home directory layout by default (e.g. `C:\Users\<User>\.codeli
   unpinned sessions after removing diagnostic snapshots, including from legacy gzip.
   Explicit diagnostic dumps may expire. See `conversation-archive.md`.
   Originals, active contexts, indexes, references, tasks and usage are preserved.
+- Only the user-initiated `session.delete` RPC removes a session's stored data
+  (see `session-store.md` §10).
 
 ### Delegated task metadata (implemented MVP, 2026-09-05)
 
