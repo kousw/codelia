@@ -9,8 +9,10 @@ import {
 	type ToolContext,
 	ToolPermissionDenied,
 	type ToolPermissionHook,
+	type ToolResult,
 } from "@codelia/core";
 import { ProjectsPolicyStore } from "@codelia/storage";
+import type { ToolLifecycleHooks } from "../hooks";
 import {
 	configurableToolInvocations,
 	localAllowStillCurrent,
@@ -48,6 +50,12 @@ import {
 	runtimeWorkspaceGrant,
 } from "./runtime-approval";
 import { isWithin } from "./shell-backend";
+import {
+	appendHookFeedbackToToolResult,
+	extractToolResponseForHook,
+	runPostToolHookOnError,
+	runPreToolHookGate,
+} from "./tool-hook-bridge";
 import { matchToolRule, parseRawArgsForPrompt } from "./utils";
 
 export const immediateBuiltins: ReadonlySet<string> = new Set([
@@ -230,18 +238,31 @@ const previewInvocation = (
 		: name;
 };
 
+const executionStartedCallbacks = new WeakMap<ToolContext, () => void>();
+
+/**
+ * Marks that an internal-approval tool has passed its admission gate and begun
+ * execution, enabling `PostToolUse` error hooks without firing on pre-admission
+ * validation or denial errors.
+ */
+export const markToolExecutionStarted = (ctx: ToolContext): void => {
+	executionStartedCallbacks.get(ctx)?.();
+};
+
 export const createRuntimeToolApproval = ({
 	state,
 	builtinNames,
 	deny,
 	sandboxKey,
 	verifyWorktreeLease,
+	lifecycleHooks,
 }: {
 	state: RuntimeState;
 	builtinNames: ReadonlySet<string>;
 	deny?: readonly PermissionRule[];
 	sandboxKey?: DependencyKey<SandboxContext> | null;
 	verifyWorktreeLease?: VerifyWorktreeLease;
+	lifecycleHooks?: ToolLifecycleHooks;
 }) => {
 	const dispatcher = runtimeApprovalDispatcher(state);
 	const adapters = state.effectiveEnvironment.adapters;
@@ -600,7 +621,7 @@ export const createRuntimeToolApproval = ({
 		)
 			return { decision: "deny" as const, reason: "unregistered_tool" };
 		try {
-			return await dispatch(
+			const decision = await dispatch(
 				bound?.registration ?? {
 					id: `internal/${name}/1`,
 					name,
@@ -612,6 +633,10 @@ export const createRuntimeToolApproval = ({
 				() => ({ decision: "allow" as const }),
 				bound?.files,
 			);
+			if (decision.decision === "allow" && name !== "task_spawn") {
+				markToolExecutionStarted(ctx);
+			}
+			return decision;
 		} catch (error) {
 			if (error instanceof ToolPermissionDenied) return error.decision;
 			throw error;
@@ -742,6 +767,30 @@ export const createRuntimeToolApproval = ({
 				const invocationInput = prepared
 					? serializeApprovalInput(prepared.input)
 					: raw;
+				const parentRunId = operatorId ? null : state.activeRunId;
+				const hasPreHooks =
+					lifecycleHooks?.hasPreHooksForTool(tool.name) === true;
+				const hasPostHooks =
+					lifecycleHooks?.hasPostHooksForTool(tool.name) === true;
+				const toolUseId =
+					hasPreHooks || hasPostHooks ? randomUUID() : undefined;
+				let preHookCheck:
+					| { policyRoot?: string; prePolicyVersion?: string }
+					| undefined;
+				if (lifecycleHooks && hasPreHooks && toolUseId) {
+					preHookCheck = await runPreToolHookGate({
+						state,
+						lifecycleHooks,
+						deny,
+						toolName: tool.name,
+						toolKind: kind,
+						toolUseId,
+						invocationInput,
+						operatorId,
+						parentRunId,
+						signal: context.signal,
+					});
+				}
 				const resolved = await resolveInvocationFiles(
 					"execute",
 					tool,
@@ -755,72 +804,163 @@ export const createRuntimeToolApproval = ({
 				const files = resolved.files;
 				if (
 					state.approvalContext() !== invocationContext ||
-					context.signal?.aborted
+					context.signal?.aborted ||
+					(preHookCheck?.prePolicyVersion !== undefined &&
+						preHookCheck.policyRoot &&
+						shellPolicyVersion(state, preHookCheck.policyRoot) !==
+							preHookCheck.prePolicyVersion)
 				)
 					throw new Error("approval_expired");
-				if (internal) {
-					// This exact handler has its own gate and receives the bound operands.
-					ctx = { ...ctx };
-					if (operatorId) setOperatorContext(ctx, operatorId);
-					internalCalls.set(ctx, { registration, files });
-					return prepared ? prepared.execute(ctx) : tool.executeRaw(raw, ctx);
-				}
-				return dispatch(
-					registration,
-					operatorId ? "operator" : "parent_agent",
-					invocationInput,
-					ctx,
-					(consume) => {
-						if (patchUsesRegisteredHandler && files?.deferConsumption)
-							bindPatchAdmission(ctx, consume);
+
+				let executed = false;
+				const execStartedAt = performance.now();
+				const runPostHook = async (
+					toolResponse: string,
+					isError: boolean,
+				): Promise<string | undefined> => {
+					if (
+						!lifecycleHooks ||
+						!toolUseId ||
+						!hasPostHooks ||
+						context.signal?.aborted
+					) {
+						return undefined;
+					}
+					const outcome = await lifecycleHooks.afterTool(
+						{
+							toolUseId,
+							toolName: tool.name,
+							toolKind: kind,
+							actor: operatorId ? "operator" : "parent",
+							rawArgs: invocationInput,
+							toolResponse,
+							isError,
+							durationMs: Math.max(
+								0,
+								Math.round(performance.now() - execStartedAt),
+							),
+							sandboxMode:
+								state.appliedSandboxMode?.value ?? state.sandboxMode.value,
+							sessionId: state.sessionId,
+							runId: parentRunId,
+						},
+						context.signal,
+					);
+					return outcome.feedback;
+				};
+
+				const runInner = async (): Promise<ToolResult> => {
+					if (internal) {
+						// This exact handler has its own gate and receives the bound operands.
+						// `executed` is marked true only after the internal admission gate admits the call.
+						ctx = { ...ctx };
+						if (operatorId) setOperatorContext(ctx, operatorId);
+						internalCalls.set(ctx, { registration, files });
+						executionStartedCallbacks.set(ctx, () => {
+							executed = true;
+						});
 						return prepared ? prepared.execute(ctx) : tool.executeRaw(raw, ctx);
-					},
-					files,
-				);
+					}
+					return dispatch(
+						registration,
+						operatorId ? "operator" : "parent_agent",
+						invocationInput,
+						ctx,
+						(consume) => {
+							if (patchUsesRegisteredHandler && files?.deferConsumption) {
+								bindPatchAdmission(ctx, () => {
+									executed = true;
+									consume();
+								});
+							} else {
+								executed = true;
+							}
+							return prepared
+								? prepared.execute(ctx)
+								: tool.executeRaw(raw, ctx);
+						},
+						files,
+					);
+				};
+
+				try {
+					const result = await runInner();
+					const feedback = hasPostHooks
+						? await runPostHook(extractToolResponseForHook(tool, result), false)
+						: undefined;
+					return feedback && !operatorId
+						? appendHookFeedbackToToolResult(result, feedback)
+						: result;
+				} catch (error) {
+					if (
+						error instanceof ToolPermissionDenied &&
+						error.decision.stop_turn &&
+						!operatorId &&
+						parentRunId !== null &&
+						state.activeRunId === parentRunId
+					) {
+						state.stopTurnRunId = parentRunId;
+					}
+					const wrappedError = await runPostToolHookOnError({
+						error,
+						executed,
+						operatorId,
+						signal: context.signal,
+						runPostHook,
+					});
+					if (wrappedError) throw wrappedError;
+					throw error;
+				}
 			},
 		};
 		// Only verified built-ins propagate concurrency classifiers into the
 		// Agent scheduling policy (which runs exclusively for parent_agent turns).
+		// Tools matching an enabled lifecycle hook remain exclusive so Pre/Post hooks
+		// run sequentially without racing concurrent tool executions.
 		// If policy/context mutates between preflight and execution (TOCTOU),
 		// `executeRaw` still re-evaluates full admission and `requestUiConfirm`
 		// serializes any fallback modal dialog.
-		if (kind === "builtin" && builtinNames.has(tool.name) && !internal) {
-			propagateBuiltinToolConcurrency(tool, wrapped, async (raw, ctx) => {
-				if (ctx.signal?.aborted) return false;
-				try {
-					const prepared = prepareToolInvocation(tool, raw);
-					if (!prepared) tool.validateRaw?.(raw);
-					const invocationInput = prepared
-						? serializeApprovalInput(prepared.input)
-						: raw;
-					const { files } = await resolveInvocationFiles(
-						"preflight",
-						tool,
-						kind,
-						builtinPatch && prepared !== undefined,
-						invocationInput,
-					);
-					return await preflightImmediate(
-						registration,
-						"parent_agent",
-						invocationInput,
-						files,
-						ctx.signal,
-					);
-				} catch {
-					// Preflight errors fail closed so the call runs exclusively.
-					return false;
-				}
-			});
-		} else if (
-			kind === "builtin" &&
-			builtinNames.has(tool.name) &&
-			internal &&
-			tool.name === "shell"
-		) {
-			// `shell` is an internal-approval built-in whose own `authorizeShell.classifyConcurrency`
-			// performs the full side-effect-free `routeApproval(...).kind === "immediate"` preflight.
-			propagateBuiltinToolConcurrency(tool, wrapped);
+		const hasLifecycleHooks =
+			lifecycleHooks?.hasHooksForTool(tool.name) === true;
+		if (!hasLifecycleHooks) {
+			if (kind === "builtin" && builtinNames.has(tool.name) && !internal) {
+				propagateBuiltinToolConcurrency(tool, wrapped, async (raw, ctx) => {
+					if (ctx.signal?.aborted) return false;
+					try {
+						const prepared = prepareToolInvocation(tool, raw);
+						if (!prepared) tool.validateRaw?.(raw);
+						const invocationInput = prepared
+							? serializeApprovalInput(prepared.input)
+							: raw;
+						const { files } = await resolveInvocationFiles(
+							"preflight",
+							tool,
+							kind,
+							builtinPatch && prepared !== undefined,
+							invocationInput,
+						);
+						return await preflightImmediate(
+							registration,
+							"parent_agent",
+							invocationInput,
+							files,
+							ctx.signal,
+						);
+					} catch {
+						// Preflight errors fail closed so the call runs exclusively.
+						return false;
+					}
+				});
+			} else if (
+				kind === "builtin" &&
+				builtinNames.has(tool.name) &&
+				internal &&
+				tool.name === "shell"
+			) {
+				// `shell` is an internal-approval built-in whose own `authorizeShell.classifyConcurrency`
+				// performs the full side-effect-free `routeApproval(...).kind === "immediate"` preflight.
+				propagateBuiltinToolConcurrency(tool, wrapped);
+			}
 		}
 		securedTools.add(wrapped);
 		return wrapped;

@@ -11,6 +11,7 @@ import {
 	CONFIG_VERSION,
 	isValidUpdateChannel,
 	normalizePermissionRule,
+	type ParseConfigOptions,
 	parseConfig,
 	parseUpdateMode,
 	type UpdateConfig,
@@ -137,6 +138,7 @@ const isSameRule = (entry: unknown, rule: PermissionRule): boolean => {
 
 export const loadConfig = async (
 	configPath: string,
+	options?: ParseConfigOptions,
 ): Promise<CodeliaConfig | null> => {
 	const explorer = cosmiconfig(MODULE_NAME);
 	let result: { config: unknown; filepath: string } | null = null;
@@ -147,12 +149,13 @@ export const loadConfig = async (
 		throw error;
 	}
 	if (!result?.config) return null;
-	return parseConfig(result.config, result.filepath);
+	return parseConfig(result.config, result.filepath, options);
 };
 
 export const updateModelConfig = async (
 	configPath: string,
 	model: ModelConfig,
+	options?: ParseConfigOptions,
 ): Promise<CodeliaConfig> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = (await readConfigRaw(configPath)) ?? {};
@@ -167,15 +170,17 @@ export const updateModelConfig = async (
 			version,
 			model: nextModel,
 		};
+		const parsed = parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 
 export const loadMcpServers = async (
 	configPath: string,
+	options?: ParseConfigOptions,
 ): Promise<Record<string, McpServerConfig>> => {
-	const config = await loadConfig(configPath);
+	const config = await loadConfig(configPath, options);
 	return config?.mcp?.servers ?? {};
 };
 
@@ -183,6 +188,7 @@ export const upsertMcpServerConfig = async (
 	configPath: string,
 	serverId: string,
 	server: McpServerConfig,
+	options?: ParseConfigOptions,
 ): Promise<CodeliaConfig> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = (await readConfigRaw(configPath)) ?? {};
@@ -190,8 +196,9 @@ export const upsertMcpServerConfig = async (
 		const servers = getRawMcpServerMap(raw);
 		servers[serverId] = server;
 		const nextRaw = setRawMcpServerMap({ ...raw, version }, servers);
+		const parsed = parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 
@@ -239,6 +246,7 @@ export const setMcpServerEnabled = async (
 export const appendPermissionAllowRules = async (
 	configPath: string,
 	rules: PermissionRule[],
+	options?: ParseConfigOptions,
 ): Promise<CodeliaConfig> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = (await readConfigRaw(configPath)) ?? {};
@@ -259,21 +267,24 @@ export const appendPermissionAllowRules = async (
 			version,
 			permissions: nextPermissions,
 		};
+		const parsed = parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 
 export const appendPermissionAllowRule = async (
 	configPath: string,
 	rule: PermissionRule,
+	options?: ParseConfigOptions,
 ): Promise<CodeliaConfig> => {
-	return appendPermissionAllowRules(configPath, [rule]);
+	return appendPermissionAllowRules(configPath, [rule], options);
 };
 
 export const updateTuiConfig = async (
 	configPath: string,
 	tui: TuiConfig,
+	options?: ParseConfigOptions,
 ): Promise<CodeliaConfig> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = (await readConfigRaw(configPath)) ?? {};
@@ -288,8 +299,9 @@ export const updateTuiConfig = async (
 			version,
 			tui: nextTui,
 		};
+		const parsed = parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
-		return parseConfig(nextRaw, configPath);
+		return parsed;
 	});
 };
 
@@ -297,12 +309,13 @@ export const updateTuiConfig = async (
 export const updateImageGenerationConfig = async (
 	configPath: string,
 	image: import("@codelia/config").ImageGenerationConfig,
+	options?: ParseConfigOptions,
 ): Promise<CodeliaConfig> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = (await readConfigRaw(configPath)) ?? {};
 		const version = ensureVersion(raw, configPath);
 		const nextRaw = { ...raw, version, image_generation: image };
-		const parsed = parseConfig(nextRaw, configPath);
+		const parsed = parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
 		return parsed;
 	});
@@ -317,6 +330,7 @@ export const updateConfigValue = async (
 	configPath: string,
 	keyPath: readonly string[],
 	value: string | number | boolean | undefined,
+	options?: ParseConfigOptions,
 ): Promise<boolean> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		if (keyPath.length === 0) throw new Error("config key path is empty");
@@ -351,7 +365,7 @@ export const updateConfigValue = async (
 		} else {
 			cursor[leaf] = value;
 		}
-		parseConfig(nextRaw, configPath);
+		parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
 		return true;
 	});
@@ -366,6 +380,7 @@ export const removePermissionRules = async (
 	configPath: string,
 	kind: "allow" | "deny",
 	rule: PermissionRule,
+	options?: ParseConfigOptions,
 ): Promise<number> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = await readConfigRaw(configPath);
@@ -388,7 +403,7 @@ export const removePermissionRules = async (
 		const nextRaw: Record<string, unknown> = { ...raw, version };
 		if (Object.keys(permissions).length > 0) nextRaw.permissions = permissions;
 		else delete nextRaw.permissions;
-		parseConfig(nextRaw, configPath);
+		parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
 		return removed;
 	});

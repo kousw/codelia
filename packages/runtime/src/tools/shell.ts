@@ -12,6 +12,7 @@ import { z } from "zod";
 import { debugLog } from "../logger";
 import { getOperatorContext } from "../permissions/operator-context";
 import { reviewHistoryReferences } from "../permissions/review-evidence";
+import { markToolExecutionStarted } from "../permissions/tool-approval";
 import { getSandboxContext, type SandboxContext } from "../sandbox/context";
 import { isTerminalTaskState, TaskManager, TaskManagerError } from "../tasks";
 import { MAX_STDIN_WRITE_BYTES, startShellTask } from "../tasks/shell-executor";
@@ -855,6 +856,7 @@ export const createShellTool = (
 						: {}),
 				},
 				async (admission) => {
+					markToolExecutionStarted(ctx);
 					try {
 						const taskId = crypto.randomUUID();
 						const taskKey = await buildShellTaskKey(

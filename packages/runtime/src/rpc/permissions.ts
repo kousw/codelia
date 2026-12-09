@@ -17,6 +17,7 @@ import {
 	resolveConfigPath,
 	resolveDistinctProjectConfigPath,
 	SHARED_PROJECT_CONFIG_ERROR,
+	shouldIgnoreHooksForConfigPath,
 } from "../config";
 import {
 	configurableToolInvocations,
@@ -127,7 +128,13 @@ export const createPermissionsHandlers = ({
 		const load = async (scope: PermissionRuleScope, path: string | null) => {
 			if (!path) return null;
 			try {
-				return await loadConfig(path);
+				const ignoreHooks =
+					scope === "project" ||
+					shouldIgnoreHooksForConfigPath(path, workspaceDir ?? undefined);
+				return await loadConfig(
+					path,
+					ignoreHooks ? { ignoreHooks: true } : undefined,
+				);
 			} catch {
 				errors.push({ scope, message: `${scope} config could not be parsed` });
 				return null;
@@ -401,7 +408,15 @@ export const createPermissionsHandlers = ({
 			// Recheck idleness under the admission lock so no run starts mid-write.
 			removed = await state.withAdmissionLock(async () => {
 				if (state.activeRunId) return "busy" as const;
-				const count = await removePermissionRules(path, kind, rule);
+				const ignoreHooks =
+					scope === "project" ||
+					shouldIgnoreHooksForConfigPath(path, workspaceDir ?? undefined);
+				const count = await removePermissionRules(
+					path,
+					kind,
+					rule,
+					ignoreHooks ? { ignoreHooks: true } : undefined,
+				);
 				// The agent snapshots the file-tool deny rules.
 				if (count > 0) state.invalidateAgentCache();
 				return count;

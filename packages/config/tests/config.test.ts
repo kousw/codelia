@@ -25,6 +25,7 @@ describe("@codelia/config", () => {
 			update: "global",
 			worktree: "global",
 			shell: "global",
+			hooks: "global",
 		});
 	});
 

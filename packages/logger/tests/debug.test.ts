@@ -31,6 +31,7 @@ describe("@codelia/logger debug config", () => {
 			expect(cfg.providerLog).toBe(false);
 			expect(cfg.sessionDump).toBe(false);
 			expect(cfg.ansiSyntax).toBe(false);
+			expect(cfg.hooks).toBe(false);
 		}
 	});
 
@@ -44,12 +45,13 @@ describe("@codelia/logger debug config", () => {
 			expect(cfg.providerLog).toBe(false);
 			expect(cfg.sessionDump).toBe(false);
 			expect(cfg.diagnostics).toBe(false);
+			expect(cfg.hooks).toBe(false);
 		}
 	});
 
 	test("parses comma-separated topics and CODELIA_DEBUG_DIR", () => {
 		const cfg = parseDebugConfig(
-			"perf, provider-log, session-dump, diff-highlight, keys, diagnostics, ansi-syntax",
+			"perf, provider-log, session-dump, diff-highlight, keys, diagnostics, ansi-syntax, hooks",
 			"  /tmp/codelia-debug  ",
 		);
 		expect(cfg.debug).toBe(false);
@@ -60,6 +62,7 @@ describe("@codelia/logger debug config", () => {
 		expect(cfg.keys).toBe(true);
 		expect(cfg.diagnostics).toBe(true);
 		expect(cfg.ansiSyntax).toBe(true);
+		expect(cfg.hooks).toBe(true);
 		expect(cfg.dir).toBe("/tmp/codelia-debug");
 	});
 
@@ -70,6 +73,7 @@ describe("@codelia/logger debug config", () => {
 		expect(cfg.keys).toBe(true);
 		expect(cfg.diff).toBe(true);
 		expect(cfg.diagnostics).toBe(true);
+		expect(cfg.hooks).toBe(true);
 		expect(cfg.providerLog).toBe(false);
 		expect(cfg.sessionDump).toBe(false);
 	});

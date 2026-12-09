@@ -1,14 +1,14 @@
-import {
-	type Agent,
-	type AgentSession,
-	type PolledMessage,
-	type RunEventStoreFactory,
-	type SessionRecord,
-	type SessionState,
-	type SessionStateStore,
-	type SessionStore,
-	type Tool,
-	type ToolChoice,
+import type {
+	Agent,
+	AgentSession,
+	PolledMessage,
+	RunEventStoreFactory,
+	SessionRecord,
+	SessionState,
+	SessionStateStore,
+	SessionStore,
+	Tool,
+	ToolChoice,
 } from "@codelia/core";
 import {
 	type GoalContinueParams,
@@ -47,6 +47,7 @@ import {
 } from "../tools/todo-store";
 import { createRunContextUsageEmitter } from "./context-usage";
 import { GoalController, type GoalMethod, type GoalRun } from "./goals";
+import { parseRequestParams, sendRequestResult } from "./protocol";
 import {
 	buildResumeDiff,
 	injectResumeDiffSystemReminder,
@@ -73,7 +74,6 @@ import {
 	runInputLengthForDebug,
 	type UnresolvedRunInput,
 } from "./run-input";
-import { parseRequestParams, sendRequestResult } from "./protocol";
 import { buildCallRunMetrics } from "./run-metrics";
 import {
 	createTextDeltaCoalescer,
@@ -989,8 +989,15 @@ export const createRunHandlers = ({
 			log(`run.start ${runId}`);
 			emitRunStatus(runId, "running");
 
+			// Capture client mode at run start before a mid-run disconnect clears `lastClientInfo`.
+			const isHeadlessClient =
+				state.lastClientInfo?.name === "codelia-cli-prompt";
 			runCompletion = (async () => {
 				let finalResponse: string | undefined;
+				let finalTerminationReason:
+					| "normal"
+					| "max_steps"
+					| "permission_stop_turn" = "normal";
 				let outcome: "completed" | "cancelled" | "error" = "error";
 				let sessionSaveChain = Promise.resolve(true);
 				let lastSessionSaveAt = 0;
@@ -1212,6 +1219,11 @@ export const createRunHandlers = ({
 						}
 						if (event.type === "final") {
 							finalResponse = event.content;
+							if (event.termination_reason === "max_steps") {
+								finalTerminationReason = "max_steps";
+							} else if (event.termination_reason === "permission_denied") {
+								finalTerminationReason = "permission_stop_turn";
+							}
 							await queueSessionSave("final");
 						}
 						if (event.type === "compaction_complete") {
@@ -1299,8 +1311,30 @@ export const createRunHandlers = ({
 					}
 					await queueSessionSave("terminal");
 					emitRunSummary();
+					// Commit terminal outcome and close run.cancel admission before awaiting Stop hooks.
+					state.beginFinalizeRun(runId);
 					const status = state.cancelRequested ? "cancelled" : "completed";
 					outcome = status;
+					const stopTerminationReason =
+						status === "cancelled"
+							? "cancelled"
+							: state.stopTurnRunId === runId
+								? "permission_stop_turn"
+								: finalTerminationReason;
+					await state.hookRunner?.runStop(
+						{
+							outcome: status,
+							terminationReason: stopTerminationReason,
+							sandboxMode:
+								state.appliedSandboxMode?.value ?? state.sandboxMode.value,
+							sessionId,
+							runId,
+						},
+						{
+							awaitCompletion: isHeadlessClient,
+							maxWaitMs: 5_000,
+						},
+					);
 					const terminalExtras = buildTerminalStatusExtras();
 					emitRunStatus(runId, status, undefined, undefined, terminalExtras);
 					emitRunEnd(
@@ -1313,10 +1347,25 @@ export const createRunHandlers = ({
 					deltaCoalescer?.dispose();
 					const err = error instanceof Error ? error : new Error(String(error));
 					if (state.cancelRequested || isAbortLikeError(err)) {
+						state.beginFinalizeRun(runId);
 						outcome = "cancelled";
 						normalizeRuntimeAgentHistory(`run.cancel ${runId}`, runtimeAgent);
 						await queueSessionSave("cancelled");
 						emitRunSummary();
+						await state.hookRunner?.runStop(
+							{
+								outcome: "cancelled",
+								terminationReason: "cancelled",
+								sandboxMode:
+									state.appliedSandboxMode?.value ?? state.sandboxMode.value,
+								sessionId,
+								runId,
+							},
+							{
+								awaitCompletion: isHeadlessClient,
+								maxWaitMs: 5_000,
+							},
+						);
 						const terminalExtras = buildTerminalStatusExtras();
 						emitRunStatus(
 							runId,
@@ -1328,10 +1377,40 @@ export const createRunHandlers = ({
 						emitRunEnd(runId, "cancelled", finalResponse);
 						return;
 					}
+					state.beginFinalizeRun(runId);
 					const safeFailure = normalizeRunFailure(err);
 					logRunDebug(log, runId, `stream.error ${safeFailure.debugMessage}`);
 					await queueSessionSave("error");
 					emitRunSummary();
+					const appliedMode =
+						state.appliedSandboxMode?.value ?? state.sandboxMode.value;
+					await state.hookRunner?.emitNotification(
+						{
+							notificationType: "run_error",
+							title: "Run failed",
+							message: safeFailure.statusMessage,
+							sandboxMode: appliedMode,
+							sessionId,
+							runId,
+						},
+						{
+							awaitCompletion: isHeadlessClient,
+							maxWaitMs: 5_000,
+						},
+					);
+					await state.hookRunner?.runStop(
+						{
+							outcome: "error",
+							terminationReason: "error",
+							sandboxMode: appliedMode,
+							sessionId,
+							runId,
+						},
+						{
+							awaitCompletion: isHeadlessClient,
+							maxWaitMs: 5_000,
+						},
+					);
 					const terminalExtras = buildTerminalStatusExtras();
 					emitRunStatus(
 						runId,
@@ -1554,6 +1633,7 @@ export const createRunHandlers = ({
 			interruptRun(activeRunAbort.runId, "runtime disconnected");
 		await runStartQueue;
 		await runCompletion;
+		await state.drainHooks(5_000);
 	};
 
 	const handleGoal = (

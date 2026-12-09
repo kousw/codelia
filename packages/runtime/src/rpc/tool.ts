@@ -120,6 +120,7 @@ export const createToolHandlers = ({
 					: createRuntimeToolApproval({
 							state,
 							builtinNames: new Set(),
+							lifecycleHooks: state.hookRunner,
 						}).wrap(tool, "host");
 				return {
 					ok: true,

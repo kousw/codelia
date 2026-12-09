@@ -218,6 +218,110 @@ const fixedBashBuiltins = new Set([
 	"set",
 ]);
 
+export const matchesExplicitShellDeny = (
+	source: string,
+	denyRules: readonly PermissionRule[],
+	options: {
+		cwd?: string;
+		shellPath?: string;
+		shellEpoch?: EnvironmentEpoch;
+		shellEnvPolicy?: ShellEnvPolicy;
+	} = {},
+): boolean => {
+	if (denyRules.length === 0) return false;
+	const original = source.trim();
+	if (!original) return false;
+	if (denyRules.some((rule) => matchBashRule(rule, original))) {
+		return true;
+	}
+	const invocation = options.shellEpoch
+		? platformShellSource(original, options.shellEpoch)
+		: ({
+				kind: "source",
+				dialect: "bash",
+				executable: "bash",
+				options: ["-c"],
+				source: original,
+			} as const);
+	const sourceEnv = options.shellEpoch?.env ?? process.env;
+	const resolvedLaunchEnv = resolveConfinedEnvironment(
+		sourceEnv,
+		options.shellEnvPolicy,
+	);
+	const effectivePathEnv =
+		options.shellPath ??
+		resolvedLaunchEnv.pathOverride ??
+		(options.shellEpoch?.pathEnv ? options.shellEpoch.pathEnv : undefined);
+	const binPaths = shellBinPaths(effectivePathEnv);
+	const effectiveCwd = options.cwd ?? process.cwd();
+	const { analyzed, activeManifest, analysis } = inspectShellInvocation({
+		invocation,
+		binPaths,
+		cwd: effectiveCwd,
+		shellEpoch: options.shellEpoch,
+	});
+	if (
+		activeManifest &&
+		evaluateManifestDenyTaint(analyzed.operations, activeManifest, denyRules)
+			.tainted
+	) {
+		return true;
+	}
+	const collect = (
+		operations: readonly ShellOperation[],
+		depth = 0,
+	): string[] => {
+		const matches: string[] = [];
+		for (const operation of operations) {
+			for (const unwrapped of unwrapShellCommandForDeny(operation.argv)) {
+				matches.push(unwrapped.join(" "));
+				const head = unwrapped[0];
+				if (
+					head &&
+					!head.includes("/") &&
+					!head.includes("\\") &&
+					options.cwd
+				) {
+					try {
+						const resolved = resolveShellExecutable(
+							head,
+							binPaths,
+							options.cwd,
+						);
+						if (resolved && resolved !== head) {
+							matches.push([resolved, ...unwrapped.slice(1)].join(" "));
+						}
+					} catch {
+						// Unresolvable command names still match against literal argv above.
+					}
+				}
+				if (depth < 2) {
+					const inlineScript = extractInlineShellScript(unwrapped);
+					if (inlineScript) {
+						matches.push(inlineScript);
+						const inner = analyzeShell({
+							kind: "source",
+							dialect: "bash",
+							executable: "bash",
+							options: ["-c"],
+							source: inlineScript,
+						});
+						if (inner.operations.length > 0) {
+							matches.push(...collect(inner.operations, depth + 1));
+						}
+					}
+				}
+			}
+		}
+		return matches;
+	};
+	// Collect from alias-expanded & normalized operations, matching createShellAuthorizer.
+	const candidates = collect(analysis.operations);
+	return denyRules.some((rule) =>
+		candidates.some((command) => matchBashRule(rule, command)),
+	);
+};
+
 export const createShellAuthorizer = ({
 	root,
 	backend: confinedBackend = selectProtectedShellBackend({

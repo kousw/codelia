@@ -14,6 +14,7 @@ import { AgentsResolver } from "./agents";
 import { createRuntimeAttachmentService } from "./attachments/local";
 import { resolveAgentsEnabled, resolveConfigPath } from "./config";
 import { isProcessEnabled, type RuntimeOptions } from "./environment";
+import { ensureRuntimeHooks } from "./hooks-bootstrap";
 import { log } from "./logger";
 import { McpManager } from "./mcp";
 import { spawnRuntimeMcpStdio } from "./mcp/protected-stdio";
@@ -373,6 +374,9 @@ export const startRuntime = async (
 	if (earlyDisconnectReason) onDisconnect(earlyDisconnectReason);
 
 	log("runtime started");
+	await ensureRuntimeHooks(state, log).catch(() =>
+		log("hooks startup initialization failed"),
+	);
 	if (!connection.isInputClosed) {
 		stopReading = attachRpcInput(input, handlers.processMessage, onDisconnect);
 		// A buffered request can fail its first write while attach is still returning.

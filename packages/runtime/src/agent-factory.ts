@@ -43,6 +43,7 @@ import {
 	describeExecutionEnvironmentHost,
 	logInitialExecutionEnvironmentDebug,
 } from "./execution-environment";
+import { ensureRuntimeHooks } from "./hooks-bootstrap";
 import { persistImageAttachments } from "./image-generation/attachments";
 import { exportImageBytes } from "./image-generation/export";
 import { ImageGenerationError } from "./image-generation/http";
@@ -74,7 +75,10 @@ import {
 	runtimeResourcePolicy,
 	runtimeResourceReader,
 } from "./permissions/runtime-resource-policy";
-import { createRuntimeToolApproval } from "./permissions/tool-approval";
+import {
+	createRuntimeToolApproval,
+	markToolExecutionStarted,
+} from "./permissions/tool-approval";
 import { matchToolRule } from "./permissions/utils";
 import {
 	buildConfiguredModelRegistry,
@@ -158,6 +162,17 @@ export const requestMcpOAuthTokens = async (
 				state.canOpenLocalBrowser,
 			),
 		openBrowser,
+		onAuthPrompt: () => {
+			void state.hookRunner?.emitNotification({
+				notificationType: "auth_prompt",
+				title: `MCP authentication required: ${serverId}`,
+				message:
+					errorMessage || `Authentication required for MCP server ${serverId}`,
+				sandboxMode: state.appliedSandboxMode?.value ?? state.sandboxMode.value,
+				sessionId: state.sessionId,
+				runId: state.activeRunId,
+			});
+		},
 		log,
 	};
 	return runMcpOAuthPrompt(
@@ -235,6 +250,9 @@ export const createAgentFactory = (
 			let agentsResolver: AgentsResolver | null = null;
 			let skillsResolver: SkillsResolver | null = null;
 			const sandboxRoot = workspaceRoot ?? process.cwd();
+			const hookRunner = await ensureRuntimeHooks(state, log, {
+				workspaceRoot: workspaceRoot ?? undefined,
+			});
 			if (localRuntimeEnabled) {
 				const createWorkspaceSandbox = async (
 					root: string,
@@ -698,6 +716,7 @@ export const createAgentFactory = (
 				deny: permissionsConfig?.deny,
 				sandboxKey,
 				verifyWorktreeLease,
+				lifecycleHooks: hookRunner,
 			});
 			const canExecuteTool: ToolPermissionHook = (call, raw, ctx) =>
 				authorize(
@@ -811,6 +830,7 @@ export const createAgentFactory = (
 						session_id: sessionId,
 						run_id: runId ?? undefined,
 						signal: toolContext.signal,
+						onAdmitted: () => markToolExecutionStarted(toolContext),
 					});
 				};
 			}
