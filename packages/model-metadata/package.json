@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/model-metadata",
-	"version": "0.1.103",
+	"version": "0.1.104",
 	"license": "MIT",
 	"type": "module",
 	"files": [
@@ -21,8 +21,8 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@codelia/core": "0.1.103",
-		"@codelia/storage": "0.1.103",
+		"@codelia/core": "0.1.104",
+		"@codelia/storage": "0.1.104",
 		"zod": "^4.3.5"
 	},
 	"publishConfig": {
