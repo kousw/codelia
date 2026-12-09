@@ -265,13 +265,15 @@ export const createEditTool = (
 					matchMode,
 				);
 				if (!matchResult || matchResult.matches.length === 0) {
-					throw new Error(`String not found in ${input.file_path}`);
+					throw new Error(
+						`String not found in ${input.file_path} (no changes made; re-read the file or verify surrounding context)`,
+					);
 				}
 				modeUsed = matchResult.mode;
 				let matches = matchResult.matches;
 				if (!replaceAll && matches.length > 1) {
 					throw new Error(
-						`Multiple matches (${matches.length}) found in ${input.file_path}`,
+						`Multiple matches (${matches.length}) found in ${input.file_path} (no changes made; include more surrounding context or set replace_all: true)`,
 					);
 				}
 				if (!replaceAll) {
@@ -329,7 +331,9 @@ export const createEditTool = (
 					await fs.writeFile(resolved, nextContent, "utf8");
 				}
 			} catch (error) {
-				throw new Error(`Error editing file: ${String(error)}`);
+				throw new Error(
+					`Error editing file ${input.file_path}: ${String(error)}`,
+				);
 			}
 
 			return {

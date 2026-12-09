@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -375,6 +375,164 @@ describe("apply_patch tool", () => {
 			expect(value.diff_cache_id).toBe("cached-apply-patch-diff");
 			expect(value.diff).toContain("lines omitted");
 			expect(outputCache.getSavedRecord()?.tool_name).toBe("apply_patch");
+		} finally {
+			await fs.rm(tempRoot, { recursive: true, force: true });
+		}
+	});
+
+	test("reports zero disk changes when patch preparation fails on a later file", async () => {
+		const tempRoot = await createTempDir();
+		try {
+			await fs.writeFile(path.join(tempRoot, "first.txt"), "before\n", "utf8");
+			await fs.writeFile(path.join(tempRoot, "second.txt"), "alpha\n", "utf8");
+			const sandbox = await SandboxContext.create(tempRoot);
+			const tool = createApplyPatchTool(createSandboxKey(sandbox));
+			const patch = [
+				"*** Begin Patch",
+				"*** Update File: first.txt",
+				"@@",
+				"-before",
+				"+after",
+				"*** Update File: second.txt",
+				"@@",
+				"-missing-line",
+				"+changed",
+				"*** End Patch",
+			].join("\n");
+
+			let caught = "";
+			try {
+				await tool.executeRaw(JSON.stringify({ patch }), createToolContext());
+			} catch (error) {
+				caught = error instanceof Error ? error.message : String(error);
+			}
+			expect(caught).toContain("second.txt");
+			expect(caught).toContain(
+				"No files were modified on disk (failed during patch preparation).",
+			);
+			expect(await fs.readFile(path.join(tempRoot, "first.txt"), "utf8")).toBe(
+				"before\n",
+			);
+		} finally {
+			await fs.rm(tempRoot, { recursive: true, force: true });
+		}
+	});
+
+	test("reports applied, failed, and remaining files explicitly when a multi-file patch fails partway", async () => {
+		const tempRoot = await createTempDir();
+		try {
+			const firstPath = path.join(tempRoot, "first.txt");
+			const secondPath = path.join(tempRoot, "second.txt");
+			const thirdPath = path.join(tempRoot, "third.txt");
+			await fs.writeFile(firstPath, "one\n", "utf8");
+			await fs.writeFile(secondPath, "two\n", "utf8");
+			await fs.writeFile(thirdPath, "three\n", "utf8");
+			const sandbox = await SandboxContext.create(tempRoot);
+			const tool = createApplyPatchTool(createSandboxKey(sandbox));
+			const patch = [
+				"*** Begin Patch",
+				"*** Update File: first.txt",
+				"@@",
+				"-one",
+				"+ONE",
+				"*** Update File: second.txt",
+				"@@",
+				"-two",
+				"+TWO",
+				"*** Update File: third.txt",
+				"@@",
+				"-three",
+				"+THREE",
+				"*** End Patch",
+			].join("\n");
+
+			const realWriteFile = fs.writeFile.bind(fs);
+			const spy = spyOn(fs, "writeFile").mockImplementation((async (
+				filePath,
+				data,
+				options,
+			) => {
+				if (filePath === secondPath) {
+					throw new Error("simulated write failure on second");
+				}
+				return realWriteFile(filePath, data, options);
+			}) as typeof fs.writeFile);
+			let caught = "";
+			try {
+				await tool.executeRaw(JSON.stringify({ patch }), createToolContext());
+			} catch (error) {
+				caught = error instanceof Error ? error.message : String(error);
+			} finally {
+				spy.mockRestore();
+			}
+
+			expect(caught).toContain(
+				"Error applying patch: failed on M second.txt: Error: simulated write failure on second",
+			);
+			expect(caught).toContain(
+				"Patch apply state: 1 applied, 1 failed, 1 remaining (applied changes remain on disk).",
+			);
+			expect(caught).toContain("Applied:\n- M first.txt");
+			expect(caught).toContain(
+				"Failed:\n- M second.txt: Error: simulated write failure on second",
+			);
+			expect(caught).toContain("Remaining (not applied):\n- M third.txt");
+
+			expect(await fs.readFile(firstPath, "utf8")).toBe("ONE\n");
+			expect(await fs.readFile(secondPath, "utf8")).toBe("two\n");
+			expect(await fs.readFile(thirdPath, "utf8")).toBe("three\n");
+		} finally {
+			await fs.rm(tempRoot, { recursive: true, force: true });
+		}
+	});
+
+	test("reports zero applied files when the very first file fails during apply", async () => {
+		const tempRoot = await createTempDir();
+		try {
+			const firstPath = path.join(tempRoot, "first.txt");
+			const secondPath = path.join(tempRoot, "second.txt");
+			await fs.writeFile(firstPath, "one\n", "utf8");
+			await fs.writeFile(secondPath, "two\n", "utf8");
+			const sandbox = await SandboxContext.create(tempRoot);
+			const tool = createApplyPatchTool(createSandboxKey(sandbox));
+			const patch = [
+				"*** Begin Patch",
+				"*** Update File: first.txt",
+				"@@",
+				"-one",
+				"+ONE",
+				"*** Update File: second.txt",
+				"@@",
+				"-two",
+				"+TWO",
+				"*** End Patch",
+			].join("\n");
+
+			const realWriteFile = fs.writeFile.bind(fs);
+			const spy = spyOn(fs, "writeFile").mockImplementation((async (
+				filePath,
+				data,
+				options,
+			) => {
+				if (filePath === firstPath) {
+					throw new Error("simulated write failure on first");
+				}
+				return realWriteFile(filePath, data, options);
+			}) as typeof fs.writeFile);
+			let caught = "";
+			try {
+				await tool.executeRaw(JSON.stringify({ patch }), createToolContext());
+			} catch (error) {
+				caught = error instanceof Error ? error.message : String(error);
+			} finally {
+				spy.mockRestore();
+			}
+
+			expect(caught).toContain(
+				"Patch apply state: 0 applied (no files were modified on disk), 1 failed, 1 remaining.",
+			);
+			expect(caught).not.toContain("Applied:\n");
+			expect(caught).toContain("Remaining (not applied):\n- M second.txt");
 		} finally {
 			await fs.rm(tempRoot, { recursive: true, force: true });
 		}

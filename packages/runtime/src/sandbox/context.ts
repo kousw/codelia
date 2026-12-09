@@ -324,8 +324,12 @@ export class SandboxContext {
 			debugLog(
 				`sandbox.opened_target_rejected reason=${reason} mode=${mode} access=${access}`,
 			);
+			const detail =
+				reason === "identity_mismatch"
+					? "file changed after approval; re-read and retry"
+					: "target is not a regular file";
 			throw new SecurityError(
-				`Opened file does not match approved target (${reason})`,
+				`Opened file does not match approved target (${reason}): ${detail}`,
 			);
 		};
 		const handle = await fs.open(selected.target, flags);

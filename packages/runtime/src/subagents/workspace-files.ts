@@ -173,7 +173,7 @@ export const createWorkspaceFiles = (
 				fileIdentity(stat) !== selection.identity
 			)
 				throw new Error(
-					"Opened file does not match approved target (identity_mismatch)",
+					"Opened file does not match approved target (identity_mismatch): file changed after approval; re-read and retry",
 				);
 			const before = expected === "missing" ? "" : await readContent(handle);
 			if (expected !== "missing" && hashUtf8Content(before) !== expected)

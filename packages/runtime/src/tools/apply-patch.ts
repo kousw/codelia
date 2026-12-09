@@ -9,7 +9,11 @@ import type {
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
 import { isWithin } from "../permissions/shell-backend";
-import { getSandboxContext, type SandboxContext } from "../sandbox/context";
+import {
+	getSandboxContext,
+	type SandboxContext,
+	SecurityError,
+} from "../sandbox/context";
 import { createUnifiedDiff } from "../utils/diff";
 import { buildDiffPayload } from "./diff-payload";
 
@@ -726,46 +730,112 @@ const preparePatchChanges = async (
 	return prepared;
 };
 
+const formatChangeLabel = (change: PreparedPatchChange): string => {
+	switch (change.kind) {
+		case "add":
+			return `A ${change.filePath}`;
+		case "delete":
+			return `D ${change.filePath}`;
+		case "move":
+			return `R ${change.filePath} -> ${change.moveTo}`;
+		case "update":
+			return `M ${change.moveTo ?? change.filePath}`;
+		default:
+			throw new Error(`Unsupported patch change kind: ${change.kind}`);
+	}
+};
+
+const formatPartialApplyError = (
+	applied: readonly PreparedPatchChange[],
+	failed: PreparedPatchChange,
+	remaining: readonly PreparedPatchChange[],
+	error: unknown,
+): Error => {
+	const reason = String(error);
+	const failedLabel = formatChangeLabel(failed);
+	const stateLine =
+		applied.length === 0
+			? `Patch apply state: 0 applied (no files were modified on disk), 1 failed, ${remaining.length} remaining.`
+			: `Patch apply state: ${applied.length} applied, 1 failed, ${remaining.length} remaining (applied changes remain on disk).`;
+	const lines = [
+		`Error applying patch: failed on ${failedLabel}: ${reason}`,
+		stateLine,
+	];
+	if (applied.length > 0) {
+		lines.push("Applied:");
+		for (const item of applied) {
+			lines.push(`- ${formatChangeLabel(item)}`);
+		}
+	}
+	lines.push("Failed:");
+	lines.push(`- ${failedLabel}: ${reason}`);
+	if (remaining.length > 0) {
+		lines.push("Remaining (not applied):");
+		for (const item of remaining) {
+			lines.push(`- ${formatChangeLabel(item)}`);
+		}
+	}
+	return new Error(lines.join("\n"));
+};
+
 const applyPreparedChanges = async (
 	changes: PreparedPatchChange[],
 	sandbox: SandboxContext,
 	signal?: AbortSignal,
 ): Promise<void> => {
-	for (const change of changes) {
-		signal?.throwIfAborted();
-		if (sandbox.hasResourceProtection) {
-			if (change.kind === "delete") {
-				await sandbox.deleteSelectedFile(change.filePath, signal);
-			} else if (change.kind === "move" && change.moveTo) {
-				await sandbox.moveSelectedFile(
-					change.filePath,
-					change.moveTo,
-					change.after,
-					change.sourceMode,
-					signal,
-				);
+	const applied: PreparedPatchChange[] = [];
+	for (let index = 0; index < changes.length; index += 1) {
+		const change = changes[index];
+		try {
+			signal?.throwIfAborted();
+			if (sandbox.hasResourceProtection) {
+				if (change.kind === "delete") {
+					await sandbox.deleteSelectedFile(change.filePath, signal);
+				} else if (change.kind === "move" && change.moveTo) {
+					await sandbox.moveSelectedFile(
+						change.filePath,
+						change.moveTo,
+						change.after,
+						change.sourceMode,
+						signal,
+					);
+				} else {
+					await sandbox.writeSelectedFile(
+						change.filePath,
+						change.after,
+						signal,
+					);
+				}
+			} else if (change.kind === "delete") {
+				await fs.unlink(change.resolvedPath);
+			} else if (change.kind === "move" && change.resolvedMoveTo) {
+				await fs.mkdir(path.dirname(change.resolvedMoveTo), {
+					recursive: true,
+				});
+				await fs.writeFile(change.resolvedMoveTo, change.after, "utf8");
+				try {
+					if (typeof change.sourceMode === "number") {
+						await fs.chmod(change.resolvedMoveTo, change.sourceMode);
+					}
+					await fs.unlink(change.resolvedPath);
+				} catch (moveError) {
+					// Best-effort rollback of destination preserves the original chmod/unlink error.
+					await fs.unlink(change.resolvedMoveTo).catch(() => {});
+					throw moveError;
+				}
 			} else {
-				await sandbox.writeSelectedFile(change.filePath, change.after, signal);
+				await fs.mkdir(path.dirname(change.resolvedPath), { recursive: true });
+				await fs.writeFile(change.resolvedPath, change.after, "utf8");
 			}
-			continue;
+			applied.push(change);
+		} catch (error) {
+			throw formatPartialApplyError(
+				applied,
+				change,
+				changes.slice(index + 1),
+				error,
+			);
 		}
-		if (change.kind === "delete") {
-			await fs.unlink(change.resolvedPath);
-			continue;
-		}
-
-		if (change.kind === "move" && change.resolvedMoveTo) {
-			await fs.mkdir(path.dirname(change.resolvedMoveTo), { recursive: true });
-			await fs.writeFile(change.resolvedMoveTo, change.after, "utf8");
-			if (typeof change.sourceMode === "number") {
-				await fs.chmod(change.resolvedMoveTo, change.sourceMode);
-			}
-			await fs.unlink(change.resolvedPath);
-			continue;
-		}
-
-		await fs.mkdir(path.dirname(change.resolvedPath), { recursive: true });
-		await fs.writeFile(change.resolvedPath, change.after, "utf8");
 	}
 };
 
@@ -774,31 +844,32 @@ const summarizeChanges = (
 	dryRun: boolean,
 ): { summary: string; files: PatchFileSummary[] } => {
 	const fileSummaries: PatchFileSummary[] = changes.map((change) => {
+		const summary = formatChangeLabel(change);
 		switch (change.kind) {
 			case "add":
 				return {
 					action: "add",
 					file_path: change.filePath,
-					summary: `A ${change.filePath}`,
+					summary,
 				};
 			case "delete":
 				return {
 					action: "delete",
 					file_path: change.filePath,
-					summary: `D ${change.filePath}`,
+					summary,
 				};
 			case "move":
 				return {
 					action: "move",
 					file_path: change.filePath,
 					move_to: change.moveTo,
-					summary: `R ${change.filePath} -> ${change.moveTo}`,
+					summary,
 				};
 			case "update":
 				return {
 					action: "update",
 					file_path: change.moveTo ?? change.filePath,
-					summary: `M ${change.moveTo ?? change.filePath}`,
+					summary,
 				};
 			default:
 				throw new Error(`Unsupported patch change kind: ${change.kind}`);
@@ -846,7 +917,17 @@ export const createApplyPatchTool = (
 			const dryRun = input.dry_run ?? false;
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
 			const patches = parsePatch(input.patch);
-			const prepared = await preparePatchChanges(patches, sandbox, dryRun);
+			let prepared: PreparedPatchChange[];
+			try {
+				prepared = await preparePatchChanges(patches, sandbox, dryRun);
+			} catch (error) {
+				if (dryRun) throw error;
+				const detail = error instanceof Error ? error.message : String(error);
+				const message = `${detail}\nNo files were modified on disk (failed during patch preparation).`;
+				throw error instanceof SecurityError
+					? new SecurityError(message)
+					: new Error(message);
+			}
 			const fullDiff = prepared
 				.map((change) => change.diff)
 				.filter((diff) => diff.length > 0)
@@ -855,11 +936,7 @@ export const createApplyPatchTool = (
 
 			patchAdmission.get(ctx)?.();
 			if (!dryRun) {
-				try {
-					await applyPreparedChanges(prepared, sandbox, ctx.signal);
-				} catch (error) {
-					throw new Error(`Error applying patch: ${String(error)}`);
-				}
+				await applyPreparedChanges(prepared, sandbox, ctx.signal);
 			}
 
 			const diffPayload = await buildDiffPayload({
