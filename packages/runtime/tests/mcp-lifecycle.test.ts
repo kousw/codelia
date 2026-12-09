@@ -833,6 +833,26 @@ rl.on("line", (line) => {
 		expect(Buffer.byteLength(drained[0] ?? "", "utf8")).toBeLessThanOrEqual(
 			4096,
 		);
+
+		// Overflow count must still appear when total <= MAX_REMINDER_NAMES_PER_GROUP (10).
+		acc.record("mixed", {
+			added: ["ping", "   ", "\u0000\n"],
+			removed: [],
+			updated: [],
+		});
+		const mixedDrained = acc.drain();
+		expect(mixedDrained).toHaveLength(1);
+		expect(mixedDrained[0]).toContain("added: ping (+2 more)");
+
+		// Control-only names with zero printable names still emit a count summary.
+		acc.record("blank", {
+			added: ["\u0000\t"],
+			removed: [],
+			updated: [],
+		});
+		const blankDrained = acc.drain();
+		expect(blankDrained).toHaveLength(1);
+		expect(blankDrained[0]).toContain("added: 1 tool(s)");
 	});
 
 	test("bulk reload reconciles successful servers and calls onReconciled when another server fails close", async () => {
@@ -949,6 +969,24 @@ rl.on("line", (line) => {
 				expect(reminders).toHaveLength(1);
 				expect(reminders[0]).toContain('MCP server "s2"');
 				expect(reminders[0]).toContain("ping_v2");
+
+				// A subsequent deferred-only reload must not clear dirty=true on untouched eager s1.
+				await manager.reload({ serverId: "s2" });
+				expect(
+					manager.list("loaded").servers.find((s) => s.id === "s1")?.dirty,
+				).toBe(true);
+
+				// Single-server failure with reloaded.length === 0 must not invoke onReconciled.
+				let calledOnZeroReload = false;
+				await expect(
+					manager.reload({
+						serverId: "s3",
+						onReconciled: () => {
+							calledOnZeroReload = true;
+						},
+					}),
+				).rejects.toThrow("close boom on s3");
+				expect(calledOnZeroReload).toBe(false);
 			} finally {
 				// Restore real close so afterEach cleans up s3 process cleanly.
 				s3Runtime.client.close = realS3Close;

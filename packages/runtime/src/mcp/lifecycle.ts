@@ -159,11 +159,11 @@ const formatSanitizedReminder = (
 		if (sorted.length === 0) {
 			return `${total} tool(s)`;
 		}
-		if (total <= MAX_REMINDER_NAMES_PER_GROUP) {
-			return sorted.join(", ");
-		}
 		const shown = sorted.slice(0, MAX_REMINDER_NAMES_PER_GROUP);
-		return `${shown.join(", ")} (+${total - shown.length} more)`;
+		const remaining = total - shown.length;
+		return remaining > 0
+			? `${shown.join(", ")} (+${remaining} more)`
+			: shown.join(", ");
 	};
 	const parts: string[] = [];
 	if (groupTotal(diff.added) > 0) parts.push(`added: ${cap(diff.added)}`);

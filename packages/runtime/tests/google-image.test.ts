@@ -606,10 +606,12 @@ test("jsonStringUtf8ByteLength matches JSON.stringify and rejects heavily escape
 	const samples = [
 		"",
 		"hello world",
-		'quote"slash\\newline\ntab\tctrl\u0000\u001f',
+		'quote"slash\\newline\ntab\tbackspace\bform\fcr\rctrl\u0000\u001f',
+		"café naïve",
 		"日本語テキスト",
 		"emoji 🎨🚀",
-		`lone high \ud800 and low \udc00 surrogates`,
+		"lone high \ud800 and low \udc00 surrogates",
+		"\ud800\ud800\udc00\ud800",
 	];
 	for (const sample of samples) {
 		expect(jsonStringUtf8ByteLength(sample)).toBe(

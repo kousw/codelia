@@ -303,6 +303,7 @@ export class McpManager {
 	setServerLoadingModes(
 		modes: ReadonlyMap<string, McpServerToolLoading>,
 		discoveryToolsRegistered?: boolean,
+		options?: { clearDirty?: boolean },
 	): void {
 		this.serverLoadingModes.clear();
 		for (const [id, mode] of modes.entries()) {
@@ -315,8 +316,10 @@ export class McpManager {
 				(mode) => mode === "deferred",
 			);
 		}
-		for (const runtime of this.servers.values()) {
-			runtime.dirty = false;
+		if (options?.clearDirty !== false) {
+			for (const runtime of this.servers.values()) {
+				runtime.dirty = false;
+			}
 		}
 	}
 
@@ -625,12 +628,15 @@ export class McpManager {
 		const rejected = settled.filter(
 			(result): result is PromiseRejectedResult => result.status === "rejected",
 		);
+		const rethrowFirstRejection = (): never => {
+			for (const extra of rejected.slice(1)) {
+				this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
+			}
+			throw rejected[0].reason;
+		};
 		if (this.closed) {
 			if (rejected.length > 0) {
-				for (const extra of rejected.slice(1)) {
-					this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
-				}
-				throw rejected[0].reason;
+				rethrowFirstRejection();
 			}
 			return {
 				result: this.list("loaded"),
@@ -639,10 +645,7 @@ export class McpManager {
 			};
 		}
 		if (rejected.length > 0 && reloaded.length === 0) {
-			for (const extra of rejected.slice(1)) {
-				this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
-			}
-			throw rejected[0].reason;
+			rethrowFirstRejection();
 		}
 
 		reloaded.sort();
@@ -691,9 +694,11 @@ export class McpManager {
 				if (runtime) runtime.dirty = true;
 			}
 		} else {
+			// Do not clear dirty flags on untouched/failed servers; only an agent rebuild clears them.
 			this.setServerLoadingModes(
 				nextPlan.loadingByServer,
 				nextPlan.registerDiscoveryTools,
+				{ clearDirty: false },
 			);
 		}
 
@@ -702,13 +707,18 @@ export class McpManager {
 			reloaded,
 			eagerAffected,
 		};
-		params?.onReconciled?.(outcome);
 		if (rejected.length > 0) {
-			for (const extra of rejected.slice(1)) {
-				this.options.log(`mcp reload failed: ${describeError(extra.reason)}`);
+			try {
+				params?.onReconciled?.(outcome);
+			} catch (error) {
+				// Preserve the primary reload failure when the caller's post-reconcile hook throws.
+				this.options.log(
+					`mcp reload onReconciled failed during partial reload: ${describeError(error)}`,
+				);
 			}
-			throw rejected[0].reason;
+			rethrowFirstRejection();
 		}
+		params?.onReconciled?.(outcome);
 
 		return outcome;
 	}
