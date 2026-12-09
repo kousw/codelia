@@ -1,11 +1,16 @@
 import { IMAGE_REFERENCE_MAX_COUNT } from "@codelia/shared-types";
-import type { ImageArtifactStore } from "@codelia/storage";
+import {
+	IMAGE_MAX_BYTES,
+	IMAGE_MAX_PIXELS,
+	IMAGE_MAX_SIDE,
+	type ImageArtifactStore,
+} from "@codelia/storage";
 import { imageSize } from "image-size";
 import { z } from "zod";
 import { ImageGenerationError } from "./http";
 
-export const IMAGE_REFERENCE_MAX_BYTES = 32 * 1024 * 1024;
-export const IMAGE_REFERENCE_TOTAL_BYTES = 128 * 1024 * 1024;
+export const IMAGE_REFERENCE_MAX_BYTES = IMAGE_MAX_BYTES;
+export const IMAGE_REFERENCE_TOTAL_BYTES = 256 * 1024 * 1024;
 export { IMAGE_REFERENCE_MAX_COUNT };
 export const imageArtifactId = z
 	.string()
@@ -51,16 +56,23 @@ export type ImageReference = {
 	bytes: Uint8Array;
 	media_type: ImageMediaType;
 };
+export type ImageReferenceInfo = ImageReference & {
+	width: number;
+	height: number;
+	orientation?: number;
+};
 export type ImageSourceReader = (
 	source: Exclude<ImageSource, { type: "artifact" }>,
 	signal?: AbortSignal,
 ) => Promise<Uint8Array>;
 
 /** Header validation only, not a full decoder; never re-encode input originals. */
-export function validateImageReference(bytes: Uint8Array): ImageReference {
+export function validateImageReferenceInfo(
+	bytes: Uint8Array,
+): ImageReferenceInfo {
 	if (!bytes.length || bytes.length > IMAGE_REFERENCE_MAX_BYTES)
 		throw new ImageGenerationError(
-			"Image reference is empty or exceeds 32 MiB; no generation was attempted.",
+			"Image reference is empty or exceeds 128 MiB; no generation was attempted.",
 		);
 	try {
 		const header = Buffer.from(bytes.subarray(0, 12));
@@ -85,17 +97,31 @@ export function validateImageReference(bytes: Uint8Array): ImageReference {
 			!media_type ||
 			!dimensions.width ||
 			!dimensions.height ||
-			dimensions.width > 12_288 ||
-			dimensions.height > 12_288 ||
-			dimensions.width * dimensions.height > 20_000_000
+			dimensions.width > IMAGE_MAX_SIDE ||
+			dimensions.height > IMAGE_MAX_SIDE ||
+			dimensions.width * dimensions.height > IMAGE_MAX_PIXELS
 		)
 			throw new Error("unsupported image headers");
-		return { type: "bytes", bytes, media_type };
+		return {
+			type: "bytes",
+			bytes,
+			media_type,
+			width: dimensions.width,
+			height: dimensions.height,
+			...(typeof dimensions.orientation === "number"
+				? { orientation: dimensions.orientation }
+				: {}),
+		};
 	} catch {
 		throw new ImageGenerationError(
-			"Image reference must have valid PNG/JPEG/WebP headers, at most 12288 pixels per side and 20 MP; no generation was attempted.",
+			"Image reference must have valid PNG/JPEG/WebP headers, at most 24576 pixels per side and 70 MP; no generation was attempted.",
 		);
 	}
+}
+
+export function validateImageReference(bytes: Uint8Array): ImageReference {
+	const { type, media_type } = validateImageReferenceInfo(bytes);
+	return { type, bytes, media_type };
 }
 
 export function imageReferenceDataUrl(reference: ImageReference): string {
@@ -132,7 +158,7 @@ export async function resolveImageSources(
 			total += bytes.length;
 			if (total > IMAGE_REFERENCE_TOTAL_BYTES)
 				throw new ImageGenerationError(
-					"Image references exceed the 128 MiB combined limit; no generation was attempted.",
+					"Image references exceed the 256 MiB combined limit; no generation was attempted.",
 				);
 			references.push(reference);
 		}

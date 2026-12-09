@@ -1,9 +1,10 @@
 import { promisify } from "node:util";
 import { inflate } from "node:zlib";
 
-export const IMAGE_MAX_BYTES = 32 * 1024 * 1024;
-export const IMAGE_MAX_SIDE = 12_288;
-export const IMAGE_MAX_PIXELS = 20_000_000;
+export const IMAGE_ATTACHMENT_MAX_BYTES = 32 * 1024 * 1024;
+export const IMAGE_MAX_BYTES = 128 * 1024 * 1024;
+export const IMAGE_MAX_SIDE = 24_576;
+export const IMAGE_MAX_PIXELS = 70_000_000;
 const inflateAsync = promisify(inflate);
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
 	let c = n;
@@ -17,7 +18,7 @@ const crc32 = (data: Uint8Array) => {
 };
 const invalid = (): never => {
 	throw new Error(
-		"Invalid or unsupported image: require a complete non-interlaced 8-bit PNG within 32 MiB, 12288 px per side and 20 MP.",
+		"Invalid or unsupported image: require a complete non-interlaced 8-bit PNG within 128 MiB, 24576 px per side and 70 MP.",
 	);
 };
 

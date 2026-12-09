@@ -96,11 +96,13 @@ test("generated JPEG keeps its bytes and extension across reload, while mismatch
 		s.save(jpeg.subarray(0, -2), provenance, "image/jpeg"),
 	).rejects.toThrow();
 });
-test("4K square and 4K panoramic PNG dimensions remain within finite artifact limits", async () => {
+test("4K and 8K PNG dimensions remain within finite artifact limits", async () => {
 	const s = await store();
 	for (const [width, height] of [
 		[4096, 4096],
+		[8192, 8192],
 		[12288, 1536],
+		[24576, 2816],
 	]) {
 		const bytes = fixturePng(width, height);
 		const metadata = await s.save(bytes, provenance);

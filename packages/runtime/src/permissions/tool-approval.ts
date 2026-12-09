@@ -142,11 +142,10 @@ const fileRequests = (
 				requiresDirectoryMutation: true,
 			},
 		];
-	if (
-		(name === "decision" || name === "image_generate") &&
-		Array.isArray(args?.images)
-	) {
-		return args.images.flatMap((source: unknown) => {
+	if (name === "decision" || name === "image_generate") {
+		const fileSource = (
+			source: unknown,
+		): Array<{ operand: string; access: "read" }> => {
 			if (
 				!source ||
 				typeof source !== "object" ||
@@ -156,8 +155,13 @@ const fileRequests = (
 				typeof source.file_path !== "string"
 			)
 				return [];
-			return [{ operand: source.file_path, access: "read" as const }];
-		});
+			return [{ operand: source.file_path, access: "read" }];
+		};
+		const images = Array.isArray(args?.images)
+			? args.images.flatMap(fileSource)
+			: [];
+		const mask = name === "image_generate" ? fileSource(args?.mask) : [];
+		return [...images, ...mask];
 	}
 	if (typeof args?.file_path !== "string") return [];
 	if (name === "read" || name === "read_line" || name === "view_image")

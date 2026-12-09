@@ -1,5 +1,6 @@
 import {
 	GOOGLE_IMAGE_MODELS,
+	getGoogleImageModelCapabilities,
 	type ImageGenerationConfig,
 	OPENAI_CODEX_IMAGE_MODELS,
 	OPENAI_IMAGE_MODELS,
@@ -82,7 +83,7 @@ export function createImageHandlers(state: RuntimeState) {
 				requested_model: route.model,
 				endpoint: route.endpoint,
 				auth_mode: route.authMode,
-				message: `Image generation: ${config.mode} / ${route.provider} / ${route.model}. ${route.authMode === "codex_oauth" ? "Uses the current Codex OAuth login; no API key required. Account image usage/limits apply." : "Chargeable public Image API using an API key."} Account/model access and cost are not proven by selection. ${route.provider === "google" ? "PNG/JPEG returned originals" : "PNG output"} (32 MiB/12288px/20 MP); unsupported outputs are rejected, possibly after usage is consumed. No automatic fallback. Conversation model is unchanged.`,
+				message: `Image generation: ${config.mode} / ${route.provider} / ${route.model}. ${route.authMode === "codex_oauth" ? "Uses the current Codex OAuth login; no API key required. Account image usage/limits apply." : "Chargeable public Image API using an API key."} Account/model access and cost are not proven by selection. ${route.provider === "google" ? "PNG/JPEG returned originals" : "PNG output"} (128 MiB/24576px/70 MP); unsupported outputs are rejected, possibly after usage is consumed. No automatic fallback. Conversation model is unchanged.`,
 			};
 		} catch (error) {
 			return {
@@ -173,31 +174,15 @@ export function createImageHandlers(state: RuntimeState) {
 				GOOGLE_IMAGE_MODELS.map((id) => ({ id, label: id })),
 			);
 			if (!model) return null;
+			const caps = getGoogleImageModelCapabilities(model);
 			const image_size = await pick(
 				"Image size",
-				(model === "gemini-3.1-flash-lite-image"
-					? ["1K"]
-					: ["1K", "2K", "4K"]
-				).map((id) => ({ id, label: id })),
+				caps.sizes.map((id) => ({ id, label: id })),
 			);
 			if (!image_size) return null;
 			const aspect_ratio = await pick(
 				"Image aspect ratio",
-				[
-					"1:1",
-					"2:3",
-					"3:2",
-					"3:4",
-					"4:3",
-					"4:5",
-					"5:4",
-					"9:16",
-					"16:9",
-					"21:9",
-					...(model === "gemini-nano-banana-2.1"
-						? ["1:4", "4:1", "1:8", "8:1"]
-						: []),
-				].map((id) => ({ id, label: id })),
+				caps.aspectRatios.map((id) => ({ id, label: id })),
 			);
 			if (!aspect_ratio) return null;
 			const format = await pick("Image output format", [
@@ -205,13 +190,18 @@ export function createImageHandlers(state: RuntimeState) {
 					id: "default",
 					label: "Google default (returned PNG or JPEG is preserved)",
 				},
-				{ id: "jpeg", label: "Request JPEG" },
+				...caps.outputFormats.map((id) => ({
+					id,
+					label: id === "png" ? "Request PNG" : "Request JPEG",
+				})),
 			]);
 			if (!format) return null;
 			googleOptions = {
 				image_size,
 				aspect_ratio,
-				...(format === "jpeg" ? { output_format: "jpeg" } : {}),
+				...(format === "png" || format === "jpeg"
+					? { output_format: format }
+					: {}),
 			};
 		} else {
 			const listing = await catalog.list();

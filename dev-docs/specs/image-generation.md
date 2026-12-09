@@ -37,14 +37,14 @@ is not Codelia implementation status; see the dated
 | OAuth/API-key coexistence | Implemented storage / Planned image-key UI | `route.ts` reads stored `credentials.api_key` via `loadV2()` alongside chat OAuth (or env key fallback); dedicated UI entry for an image-only key remains [planned](./auth.md#9-credential-storage-v2-os-keyring-and-migration-implemented-2026-11-22) |
 | Codex OAuth image route | Implemented; generation live verified | Section 1.2; existing OAuth, `gpt-image-2` request, saved PNG and model-input restoration |
 | Codex Sunburst/Flare selection | Unverified execution | Exact model requests supported; no effective-model claim or fallback |
-| Google custom image route | Implemented; partial live smoke | Interactions `store=false`, three static image models, 1K/2K/4K as supported, PNG/JPEG returned originals and multiple final outputs; 1K Flash Lite, 4K Nano Banana 2.1 JPEG generation and one PNG-reference edit live verified |
+| Google custom image route | Implemented; partial live smoke | Interactions `store=false`, four static image models (including `gemini-nano-banana-3` with PNG, `8K`, `background`, hard `mask`, and up to 8 final outputs within 384 MiB), 1K/2K/4K/8K as supported, PNG/JPEG returned originals; 1K Flash Lite, 4K Nano Banana 2.1 JPEG generation and PNG-reference edit, and Nano Banana 3 1K transparent PNG, 1K hard-mask edit, and 8K output-only PNG live verified |
 
 ### 1.1 Implemented public API slice
 
 - `/image-model` opens a mode/provider/model picker and, for OpenRouter, an
   endpoint picker. `/image-model status`, `off`, `builtin [model]`,
   `openai <model>`, `openrouter <model> <endpoint>`, and
-  `google <model> [size [ratio [jpeg]]]` are explicit alternatives.
+  `google <model> [size [ratio [png|jpeg]]]` are explicit alternatives.
   Selection never changes `/model` or chat auth. Save requires confirmation for
   enabled modes and an idle runtime. First-time selections and updates to inherited
   settings write to global config. An existing project image block receives updates
@@ -73,9 +73,13 @@ is not Codelia implementation status; see the dated
   for adding an image-only stored key remains planned.
 - Allowed options: OpenAI `model` (builtin only), `size`, `quality`; OpenRouter
   `endpoint`, `quality`, `resolution`, `aspect_ratio`; Google `image_size`,
-  `aspect_ratio`, and explicit `jpeg` output. Google default output
-  accepts returned PNG or JPEG; explicit PNG requests are rejected locally
-  because the live API returned HTTP 400 for `image/png`. See
+  `aspect_ratio`, and explicit `output_format` (`jpeg`, or `png` on
+  `gemini-nano-banana-3`). Google default output accepts returned PNG or JPEG;
+  explicit PNG requests remain rejected locally on older Google models where the
+  live API returned HTTP 400 for `image/png`. `image_generate` also supports
+  generic per-call `background` (`auto|transparent|opaque`) and lossless PNG
+  `mask` editing on public OpenAI API and Google `gemini-nano-banana-3`
+  (rejected before reading/charging on unsupported routes). See
   `packages/config/src/image-generation.ts` for the strict accepted values.
   Literal keys, arbitrary URLs, headers and unknown options are rejected.
 - `image_generate` requests one image, or uses explicit ordered URL/file/artifact
@@ -85,15 +89,16 @@ is not Codelia implementation status; see the dated
   without overwriting. Generation and
   export enforce permissions internally, including direct `tool.call`. No
   automatic retry occurs; cancellation/timeout may still have incurred a charge.
-- The generated-original subset is PNG or JPEG, at most 32 MiB,
-  12,288 pixels per side and 20 MP. PNG CRC/structure and bounded decompression
+- The generated-original subset is PNG or JPEG, at most 128 MiB,
+  24,576 pixels per side and 70 MP (covering 8K outputs). PNG CRC/structure and bounded decompression
   and JPEG structure are validated before saving. OpenRouter omits unadvertised `output_format` and
   relies on the provider default; a non-PNG result is rejected without conversion
   or retry, potentially after a charge. Not every catalog image model fits this
   subset. Original bytes are never re-encoded or overwritten.
 - Workspace-scoped originals and validated metadata live under
   `<sessionsDir>/image-artifacts/<sha256(workspace-root)>/codelia-image-UUID/`.
-  Hashes, dimensions, provenance, parent IDs and reported usage are retained;
+  Hashes, dimensions, provenance, parent IDs (recording all input artifact IDs,
+  including an optional artifact mask) and reported usage are retained;
   unknown effective model/cost remain unknown. No automatic TTL/GC is implemented.
 - Durable `ContentPart.image_ref` resolves only at the model-request boundary.
   Images remain actual inline input as history grows, preserving previous prefixes;
@@ -186,7 +191,9 @@ AuthResolver refresh. No API key is required. Live results use normalized
   up to 16; Codex is bounded to the inspected tool's 5; OpenRouter validates the
   selected endpoint's `input_references` descriptor before reading sources or
   generating. This is separate from entitlement or live acceptance verification.
-- Source limits: 32 MiB each, 128 MiB combined, 12,288px per side and 20 MP. PNG/JPEG/WebP
+- Source limits: 128 MiB each, 256 MiB combined, 24,576px per side and 70 MP
+  (Google inline requests are additionally bounded at 100 MB total; user inline
+  image attachments keep their separate 32 MiB cap). PNG/JPEG/WebP
   signatures and dimensions are checked using `image-size`; this is header validation,
   not a full source-image decoder. Original bytes/MIME are preserved, never converted.
   Output remains a validated immutable PNG/JPEG original from section 1.1.
@@ -260,16 +267,27 @@ full replay; retaining a healthy WebSocket reduces unnecessary full replays but
 cannot alone fix an oversized cold request. JPEG quality 90 does not imply a 90%
 size reduction or a proportional vision-token reduction.
 
-- At new `image_generate`/`image_inspect` admission, generated opaque PNG/JPEG images of at
-  least 256 KiB are eligible for a same-resolution JPEG quality-90, 4:4:4 view.
+- At new `image_generate`/`image_inspect` admission, generated images exceeding
+  the conversation-model input bounds (8,000px per side, 20 MP, or 32 MiB
+  effective bytes — such as 8K outputs) are **output-only**: the full original
+  is saved immutably for `/image-artifact` and `image_export`, while only
+  metadata text is returned to conversation history (skipping `image_ref` and
+  model-view generation so subsequent turns never hit chat-provider dimension or
+  payload limits). For eligible generated opaque PNG/JPEG images of at
+  least 256 KiB, a same-resolution JPEG quality-90, 4:4:4 view is prepared.
   Attachments, transparent/animated images, unsupported color metadata, small
   originals and non-shrinking output retain originals. There is no automatic screenshot/text classifier. Use
   `image_inspect original=true` for fine text or exact pixels in generated images.
 - Storage runs the trusted `codelia-helper image-model-view` binary with bounded
-  decoding and encoding (20 MP, 32 MiB output, 15-second deadline). The local
+  decoding and encoding (70 MP, 128 MiB input/output, 320 MiB decode allocation
+  budget with row-by-row PNG conversion, 30-second deadline). The local
   runtime excludes helpers inside the active workspace. Storage persists immutable
   view bytes and metadata in `<artifact>/jpeg-q90-444-v1/`. Original files and
   metadata never change.
+  Known 8K transport caveat: `image.artifact.get` currently sends a single
+  inline `data_url` frame (up to 180 MiB), which can trigger the runtime's
+  16 MiB connection backpressure limit if requested during active output
+  streaming; chunked artifact transfer remains a planned follow-up.
   History stores `image_ref.model_view` with version, MIME, hash and byte size.
   Concurrent first admissions converge on the same persisted view. Version changes
   must preserve existing view files and references; no automatic view GC exists.

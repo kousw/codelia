@@ -1,3 +1,4 @@
+import { getGoogleImageModelCapabilities } from "@codelia/config";
 import type { GeneratedImageMetadata } from "@codelia/shared-types";
 import { IMAGE_MAX_BYTES } from "@codelia/storage";
 import { z } from "zod";
@@ -9,10 +10,82 @@ import {
 	IMAGE_REFERENCE_MAX_COUNT,
 	IMAGE_REFERENCE_TOTAL_BYTES,
 	type ImageReference,
+	type ImageReferenceInfo,
 	imageReferenceDataUrl,
-	validateImageReference,
+	validateImageReferenceInfo,
 } from "./references";
 import type { ImageRoute } from "./route";
+
+export type ImageBackground = "auto" | "transparent" | "opaque";
+export type ImageGenerationPrepareOptions = {
+	background?: ImageBackground;
+	hasMask?: boolean;
+};
+export type ImageGenerationCallOptions = {
+	background?: ImageBackground;
+	mask?: ImageReference;
+	timeoutMs?: number;
+};
+const OPENAI_MASK_MAX_BYTES = 4 * 1024 * 1024;
+const IMAGE_GENERATION_RESPONSE_MAX_BYTES =
+	Math.ceil(IMAGE_MAX_BYTES / 3) * 4 + 1024 * 1024;
+
+function maxInputImagesForRoute(route: ImageRoute): number {
+	if (route.authMode === "codex_oauth") return 5;
+	if (route.provider === "google") return 14;
+	return IMAGE_REFERENCE_MAX_COUNT;
+}
+
+function routeSupportsEditControls(route: ImageRoute): boolean {
+	if (route.provider === "openai" && route.authMode === "api_key") return true;
+	if (route.provider === "google")
+		return getGoogleImageModelCapabilities(route.model).supportsEditControls;
+	return false;
+}
+
+function expectedMaskDimensions(
+	route: ImageRoute,
+	baseInfo: ImageReferenceInfo | undefined,
+): { width: number; height: number } | undefined {
+	if (!baseInfo) return undefined;
+	const swappedForExif =
+		route.provider === "google" &&
+		baseInfo.orientation !== undefined &&
+		baseInfo.orientation >= 5 &&
+		baseInfo.orientation <= 8;
+	return swappedForExif
+		? { width: baseInfo.height, height: baseInfo.width }
+		: { width: baseInfo.width, height: baseInfo.height };
+}
+
+function validateMaskReference(
+	route: ImageRoute,
+	mask: ImageReference,
+	baseInfo: ImageReferenceInfo | undefined,
+): void {
+	const validatedMask = validateImageReferenceInfo(mask.bytes);
+	if (validatedMask.media_type !== mask.media_type)
+		throw new ImageGenerationError(
+			"Image mask media type mismatch; no generation was attempted.",
+		);
+	if (validatedMask.media_type !== "image/png")
+		throw new ImageGenerationError(
+			"Image mask must be a lossless PNG; no generation was attempted.",
+		);
+	const expected = expectedMaskDimensions(route, baseInfo);
+	if (
+		!expected ||
+		validatedMask.width !== expected.width ||
+		validatedMask.height !== expected.height
+	)
+		throw new ImageGenerationError(
+			"Image mask dimensions must exactly match the first reference image; no generation was attempted.",
+		);
+	if (route.provider === "openai" && mask.bytes.length >= OPENAI_MASK_MAX_BYTES)
+		throw new ImageGenerationError(
+			"OpenAI image mask must be less than 4 MiB; no generation was attempted.",
+		);
+}
 
 const responseSchema = z.object({
 	data: z
@@ -47,23 +120,51 @@ export async function prepareImageGeneration(
 	referenceCount: number,
 	signal?: AbortSignal,
 	fetcher: ImageFetch = fetch,
+	requestOptions?: ImageGenerationPrepareOptions,
 ): Promise<
-	(prompt: string, references: ImageReference[]) => ReturnType<typeof sendImage>
+	(
+		prompt: string,
+		references: ImageReference[],
+		options?: ImageGenerationCallOptions,
+	) => ReturnType<typeof sendImage>
 > {
 	signal?.throwIfAborted();
-	const max =
-		route.authMode === "codex_oauth"
-			? 5
-			: route.provider === "google"
-				? 14
-				: IMAGE_REFERENCE_MAX_COUNT;
+	const hasMask = Boolean(requestOptions?.hasMask);
+	const background = requestOptions?.background;
+	if (hasMask && referenceCount < 1)
+		throw new ImageGenerationError(
+			"Image mask editing requires at least one base image; no generation was attempted.",
+		);
+	const max = maxInputImagesForRoute(route);
+	const inputImageCount = referenceCount + (hasMask ? 1 : 0);
 	if (
 		!Number.isInteger(referenceCount) ||
 		referenceCount < 0 ||
-		referenceCount > max
+		inputImageCount > max
 	)
 		throw new ImageGenerationError(
-			`Selected image route supports at most ${max} references; no generation was attempted.`,
+			hasMask
+				? `Selected image route supports at most ${max} input images (including mask); no generation was attempted.`
+				: `Selected image route supports at most ${max} references; no generation was attempted.`,
+		);
+	const supportsExtendedControls = routeSupportsEditControls(route);
+	if (background !== undefined) {
+		if (!supportsExtendedControls)
+			throw new ImageGenerationError(
+				"Selected image route does not support the background option; no generation was attempted.",
+			);
+		if (
+			route.provider === "google" &&
+			background === "transparent" &&
+			route.options.output_format === "jpeg"
+		)
+			throw new ImageGenerationError(
+				"Transparent background cannot be combined with JPEG output format; no generation was attempted.",
+			);
+	}
+	if (hasMask && !supportsExtendedControls)
+		throw new ImageGenerationError(
+			"Selected image route does not support mask editing; no generation was attempted.",
 		);
 	let endpoint: ImageEndpoint | undefined;
 	if (route.provider === "openrouter") {
@@ -91,25 +192,46 @@ export async function prepareImageGeneration(
 				"Selected image endpoint does not support this reference count; no generation was attempted.",
 			);
 	}
-	return async (prompt, references) => {
+	return async (prompt, references, callOptions) => {
 		if (references.length !== referenceCount)
 			throw new ImageGenerationError(
 				"Image reference count changed after preparation; no generation was attempted.",
 			);
+		if (
+			callOptions?.background !== background ||
+			Boolean(callOptions?.mask) !== hasMask
+		)
+			throw new ImageGenerationError(
+				"Image generation options changed after preparation; no generation was attempted.",
+			);
 		let total = 0;
-		for (const reference of references) {
-			const validated = validateImageReference(reference.bytes);
+		let baseInfo: ImageReferenceInfo | undefined;
+		for (const [index, reference] of references.entries()) {
+			const validated = validateImageReferenceInfo(reference.bytes);
 			if (validated.media_type !== reference.media_type)
 				throw new ImageGenerationError(
 					"Image reference media type mismatch; no generation was attempted.",
 				);
+			if (index === 0) baseInfo = validated;
 			total += reference.bytes.length;
+		}
+		if (callOptions?.mask) {
+			validateMaskReference(route, callOptions.mask, baseInfo);
+			total += callOptions.mask.bytes.length;
 		}
 		if (total > IMAGE_REFERENCE_TOTAL_BYTES)
 			throw new ImageGenerationError(
-				"Image references exceed the 128 MiB combined limit; no generation was attempted.",
+				"Image references exceed the 256 MiB combined limit; no generation was attempted.",
 			);
-		return sendImage(route, prompt, references, signal, fetcher, endpoint);
+		return sendImage(
+			route,
+			prompt,
+			references,
+			signal,
+			fetcher,
+			endpoint,
+			callOptions,
+		);
 	};
 }
 
@@ -119,10 +241,16 @@ export async function generateImage(
 	references: ImageReference[],
 	signal?: AbortSignal,
 	fetcher: ImageFetch = fetch,
+	options?: ImageGenerationCallOptions,
 ) {
 	return (
-		await prepareImageGeneration(route, references.length, signal, fetcher)
-	)(prompt, references);
+		await prepareImageGeneration(route, references.length, signal, fetcher, {
+			...(options?.background !== undefined
+				? { background: options.background }
+				: {}),
+			...(options?.mask !== undefined ? { hasMask: true } : {}),
+		})
+	)(prompt, references, options);
 }
 
 async function sendImage(
@@ -132,6 +260,7 @@ async function sendImage(
 	signal?: AbortSignal,
 	fetcher: ImageFetch = fetch,
 	endpoint?: ImageEndpoint,
+	options?: ImageGenerationCallOptions,
 ): Promise<{
 	bytes: Buffer;
 	media_type?: "image/png" | "image/jpeg";
@@ -146,6 +275,7 @@ async function sendImage(
 			references,
 			signal,
 			fetcher,
+			options,
 		);
 		const primary = result.images.at(-1);
 		if (!primary)
@@ -168,6 +298,7 @@ async function sendImage(
 		form.set("prompt", prompt);
 		form.set("n", "1");
 		form.set("output_format", "png");
+		if (options?.background) form.set("background", options.background);
 		for (const [key, value] of Object.entries(route.options))
 			form.set(key, value);
 		for (const [i, reference] of references.entries())
@@ -178,6 +309,12 @@ async function sendImage(
 				}),
 				`reference-${i}.${reference.media_type.split("/")[1]}`,
 			);
+		if (options?.mask)
+			form.set(
+				"mask",
+				new Blob([new Uint8Array(options.mask.bytes)], { type: "image/png" }),
+				"mask.png",
+			);
 		body = form;
 	} else {
 		const fields: Record<string, unknown> = {
@@ -185,6 +322,7 @@ async function sendImage(
 			prompt,
 			n: 1,
 			output_format: "png",
+			...(options?.background ? { background: options.background } : {}),
 			...route.options,
 		};
 		if (route.provider === "openrouter") {
@@ -211,7 +349,12 @@ async function sendImage(
 	}
 	signal?.throwIfAborted();
 	return parseImageResponse(
-		await imageJson(url, { method: "POST", headers, body, signal }, fetcher),
+		await imageJson(
+			url,
+			{ method: "POST", headers, body, signal },
+			fetcher,
+			IMAGE_GENERATION_RESPONSE_MAX_BYTES,
+		),
 	);
 }
 

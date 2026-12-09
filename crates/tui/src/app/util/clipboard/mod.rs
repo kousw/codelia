@@ -74,6 +74,8 @@ pub(crate) enum ClipboardSource {
     Bitmap(PendingImageAttachment),
 }
 
+// Clipboard bitmap attachments intentionally keep the 5 MiB / 12288px / 20 MP
+// user-attachment intake bounds rather than the 8K generated-artifact bounds.
 const WINDOWS_CLIPBOARD_IMAGE_SCRIPT: &str = r#"
 $img = Get-Clipboard -Format Image
 if ($null -eq $img) { exit 3 }

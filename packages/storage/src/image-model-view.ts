@@ -12,8 +12,8 @@ import { resolveTrustedHelperBinary } from "./helper-binary";
 import { imageHash, readImageFileBounded } from "./image-files";
 
 const VERSION = "jpeg-q90-444-v1";
-const MAX_VIEW_BYTES = 32 * 1024 * 1024;
-const VIEW_TIMEOUT_MS = 15_000;
+const MAX_VIEW_BYTES = 128 * 1024 * 1024;
+const VIEW_TIMEOUT_MS = 30_000;
 const directory = (root: string) => path.join(root, VERSION);
 const errorCode = (error: unknown): unknown =>
 	error && typeof error === "object" && "code" in error

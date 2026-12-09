@@ -342,6 +342,14 @@ export const settingsSamples: Sample[] = [
 			aspect_ratio: "1:1",
 			output_format: "jpeg",
 		}),
+		typed("google nano banana 3 8k png", {
+			mode: "custom",
+			provider: "google",
+			model: "gemini-nano-banana-3",
+			image_size: "8K",
+			aspect_ratio: "1:8",
+			output_format: "png",
+		}),
 		typed("picker", {}),
 		{
 			...invalid(

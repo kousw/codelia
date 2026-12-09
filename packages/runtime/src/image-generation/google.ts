@@ -1,3 +1,8 @@
+import {
+	type GoogleImageOutputFormat,
+	type GoogleImageSize,
+	getGoogleImageModelCapabilities,
+} from "@codelia/config";
 import type { GeneratedImageMetadata } from "@codelia/shared-types";
 import { IMAGE_MAX_BYTES } from "@codelia/storage";
 import { GoogleGenAI } from "@google/genai";
@@ -9,7 +14,16 @@ type GoogleImageRoute = ImageRoute & {
 	provider: "google";
 	authMode: "api_key";
 };
-const MAX_GOOGLE_RESPONSE_BYTES = 192 * 1024 * 1024;
+export type GoogleImageRequestOptions = {
+	background?: "auto" | "transparent" | "opaque";
+	mask?: ImageReference;
+	timeoutMs?: number;
+};
+const MAX_GOOGLE_RESPONSE_BYTES = 384 * 1024 * 1024;
+const MAX_GOOGLE_INLINE_REQUEST_BYTES = 100 * 1000 * 1000;
+const MAX_GOOGLE_OUTPUT_IMAGES = 8;
+const GOOGLE_IMAGE_TIMEOUT_MS = 180_000;
+const GOOGLE_NANO_BANANA_3_TIMEOUT_MS = 300_000;
 
 /** Bound SDK buffering before it parses base64 JSON from a paid response. */
 export async function boundedGoogleImageFetch(
@@ -30,7 +44,13 @@ export async function boundedGoogleImageFetch(
 						redirect: "error",
 					});
 				})();
-	if (!response.ok || !response.body) return response;
+	if (!response.ok) {
+		await response.body?.cancel();
+		throw new ImageGenerationError(
+			`Google image request failed (HTTP ${response.status}); no fallback or automatic retry was attempted.`,
+		);
+	}
+	if (!response.body) return response;
 	if (
 		Number(response.headers.get("content-length") ?? 0) >
 		MAX_GOOGLE_RESPONSE_BYTES
@@ -115,7 +135,7 @@ export function parseGoogleImageInteraction(raw: unknown): GoogleImageResult {
 					"Google returned malformed image bytes.",
 				);
 			images.push({ bytes, media_type: part.mime_type });
-			if (images.length > 4)
+			if (images.length > MAX_GOOGLE_OUTPUT_IMAGES)
 				throw new ImageGenerationError(
 					"Google returned too many image outputs.",
 				);
@@ -145,19 +165,105 @@ export function parseGoogleImageInteraction(raw: unknown): GoogleImageResult {
 	};
 }
 
+type GoogleImageAnnotationType = "base_image" | "mask";
+
+function toGoogleImageBlock(
+	reference: ImageReference,
+	referenceType?: GoogleImageAnnotationType,
+) {
+	return {
+		type: "image" as const,
+		mime_type: reference.media_type,
+		data: Buffer.from(reference.bytes).toString("base64"),
+		...(referenceType
+			? {
+					annotations: [
+						{
+							type: "image_metadata" as const,
+							reference_type: referenceType,
+						},
+					],
+				}
+			: {}),
+	};
+}
+
+/**
+ * Keep images[0..N-1] in exact 1-based user order; tag base_image and mask
+ * via image_metadata annotations and place mask after extra references so
+ * 1-based reference numbering matches OpenAI's separate mask field.
+ */
+function buildGoogleImageInput(
+	prompt: string,
+	references: ImageReference[],
+	mask?: ImageReference,
+) {
+	if (!mask) {
+		return [
+			{ type: "text" as const, text: prompt },
+			...references.map((reference) => toGoogleImageBlock(reference)),
+		];
+	}
+	const [base, ...extraReferences] = references;
+	return [
+		toGoogleImageBlock(base, "base_image"),
+		...extraReferences.map((reference) => toGoogleImageBlock(reference)),
+		toGoogleImageBlock(mask, "mask"),
+		{ type: "text" as const, text: prompt },
+	];
+}
+
 export async function generateGoogleImage(
 	route: GoogleImageRoute,
 	prompt: string,
 	references: ImageReference[],
 	signal?: AbortSignal,
 	fetcher: ImageFetch = fetch,
+	options?: GoogleImageRequestOptions,
 ): Promise<GoogleImageResult> {
-	const size = route.options.image_size ?? "1K";
-	if (route.model === "gemini-3.1-flash-lite-image" && size !== "1K")
-		throw new ImageGenerationError("Gemini Flash Lite Image supports 1K only.");
-	if (references.length > 14)
+	const caps = getGoogleImageModelCapabilities(route.model);
+	const size = (route.options.image_size ?? "1K") as GoogleImageSize;
+	if (!caps.sizes.includes(size))
+		throw new ImageGenerationError(
+			`Selected Google image model does not support ${size}; no generation was attempted.`,
+		);
+	const mask = options?.mask;
+	const background = options?.background;
+	if (references.length + (mask ? 1 : 0) > 14)
 		throw new ImageGenerationError(
 			"Google image models accept at most 14 references.",
+		);
+	if ((background !== undefined || mask) && !caps.supportsEditControls)
+		throw new ImageGenerationError(
+			"Selected Google image model does not support background or mask editing; no generation was attempted.",
+		);
+	if (mask && !references.length)
+		throw new ImageGenerationError(
+			"Image mask editing requires at least one base image; no generation was attempted.",
+		);
+	if (background === "transparent" && route.options.output_format === "jpeg")
+		throw new ImageGenerationError(
+			"Transparent background cannot be combined with JPEG output format; no generation was attempted.",
+		);
+	const requestedFormat = (route.options.output_format ??
+		(background === "transparent" ? "png" : undefined)) as
+		| GoogleImageOutputFormat
+		| undefined;
+	if (requestedFormat && !caps.outputFormats.includes(requestedFormat))
+		throw new ImageGenerationError(
+			`Selected Google image model does not support explicit ${requestedFormat.toUpperCase()} output format; no generation was attempted.`,
+		);
+	const estimatedInlineBytes =
+		Buffer.byteLength(prompt, "utf8") +
+		4096 +
+		references.reduce(
+			(sum, ref) => sum + Math.ceil(ref.bytes.length / 3) * 4 + 256,
+			0,
+		) +
+		(mask ? Math.ceil(mask.bytes.length / 3) * 4 + 256 : 0);
+	if (estimatedInlineBytes > MAX_GOOGLE_INLINE_REQUEST_BYTES)
+		throw new ImageGenerationError(
+			"Google inline image request exceeds the 100 MB payload limit; no generation was attempted.",
 		);
 	signal?.throwIfAborted();
 	const client = new GoogleGenAI({
@@ -166,41 +272,62 @@ export async function generateGoogleImage(
 			fetch: (input, init) => boundedGoogleImageFetch(input, init, fetcher),
 		},
 	});
+	const input = buildGoogleImageInput(prompt, references, mask);
+	const responseFormat = {
+		type: "image" as const,
+		image_size: size,
+		...(route.options.aspect_ratio
+			? { aspect_ratio: route.options.aspect_ratio }
+			: {}),
+		...(requestedFormat ? { mime_type: `image/${requestedFormat}` } : {}),
+		...(background ? { background } : {}),
+	};
+	// @google/genai@2.32.0 serializes interactions.create bodies verbatim to
+	// v1beta/interactions, though its generated types predate Nano Banana 3's
+	// background and image_metadata annotations fields.
+	type CreateParams = Parameters<typeof client.interactions.create>[0];
+	const timeoutMs =
+		options?.timeoutMs ??
+		(caps.supportsEditControls
+			? GOOGLE_NANO_BANANA_3_TIMEOUT_MS
+			: GOOGLE_IMAGE_TIMEOUT_MS);
+	// @google/genai@2.32.0 skips timeout_ms whenever options.signal is present,
+	// so combine caller cancellation and deadline explicitly via AbortSignal.any.
+	const timeoutSignal = AbortSignal.timeout(timeoutMs);
+	const requestSignal = signal
+		? AbortSignal.any([signal, timeoutSignal])
+		: timeoutSignal;
 	try {
 		const response = await client.interactions.create(
 			{
 				model: route.model,
 				store: false,
 				automatic_continuation: false,
-				input: [
-					{ type: "text", text: prompt },
-					...references.map((reference) => ({
-						type: "image" as const,
-						mime_type: reference.media_type,
-						data: Buffer.from(reference.bytes).toString("base64"),
-					})),
-				],
-				response_format: {
-					type: "image",
-					image_size: size,
-					...(route.options.aspect_ratio
-						? { aspect_ratio: route.options.aspect_ratio }
-						: {}),
-					...(route.options.output_format === "jpeg"
-						? { mime_type: "image/jpeg" }
-						: {}),
-				},
+				input: input as CreateParams["input"],
+				response_format: responseFormat as CreateParams["response_format"],
 			},
 			{
-				...(signal ? { signal } : {}),
+				signal: requestSignal,
 				retries: { strategy: "none" },
-				timeout_ms: 180_000,
+				timeout_ms: timeoutMs,
 			},
 		);
+		const estimatedInlineBytes =
+			Buffer.byteLength(prompt, "utf8") +
+			4096 +
+			references.reduce(
+				(sum, ref) => sum + Math.ceil(ref.bytes.length / 3) * 4 + 256,
+				0,
+			) +
+			(mask ? Math.ceil(mask.bytes.length / 3) * 4 + 256 : 0);
+		if (estimatedInlineBytes > MAX_GOOGLE_INLINE_REQUEST_BYTES)
+			throw new ImageGenerationError(
+				"Google inline image request exceeds the 100 MB payload limit; no generation was attempted.",
+			);
 		signal?.throwIfAborted();
 		const parsed = parseGoogleImageInteraction(response);
-		const requestedMime = route.options.output_format
-			? `image/${route.options.output_format}`
+		const requestedMime = requestedFormat
+			? `image/${requestedFormat}`
 			: undefined;
 		if (
 			requestedMime &&
@@ -211,11 +338,24 @@ export async function generateGoogleImage(
 			);
 		return parsed;
 	} catch (error) {
-		if (error instanceof ImageGenerationError) throw error;
+		let current: unknown = error;
+		for (let depth = 0; depth < 6 && current; depth++) {
+			if (current instanceof ImageGenerationError) throw current;
+			current =
+				typeof current === "object" && "cause" in current
+					? (current as { cause?: unknown }).cause
+					: undefined;
+		}
+		if (signal?.aborted)
+			throw new ImageGenerationError(
+				"Google image request cancelled; usage may have been incurred.",
+			);
+		if (timeoutSignal.aborted)
+			throw new ImageGenerationError(
+				"Google image request timed out; usage may have been incurred.",
+			);
 		throw new ImageGenerationError(
-			signal?.aborted
-				? "Google image request cancelled; usage may have been incurred."
-				: "Google image request failed; no fallback or automatic retry was attempted.",
+			"Google image request failed; no fallback or automatic retry was attempted.",
 		);
 	}
 }

@@ -3386,7 +3386,8 @@
 					"enum": [
 						"1K",
 						"2K",
-						"4K"
+						"4K",
+						"8K"
 					]
 				},
 				"aspect_ratio": {
@@ -3395,6 +3396,7 @@
 				"output_format": {
 					"type": "string",
 					"enum": [
+						"png",
 						"jpeg"
 					]
 				}

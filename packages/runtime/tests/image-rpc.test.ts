@@ -949,3 +949,85 @@ test("builtin picker uses stored Codex OAuth without API keys; real factory refr
 		"rotated-refresh-fixture",
 	);
 });
+
+test("image_generate file mask is bound for read authority even when base is an artifact", async () => {
+	const visible = path.join(root, "visible.png");
+	const hidden = path.join(root, "hidden-mask.png");
+	const bytes = Buffer.from(png64, "base64");
+	await writeFile(visible, bytes);
+	await writeFile(hidden, bytes);
+	const resolvedVisible = await realpath(visible);
+	const { artifact_id } = await createLocalImageStore(root).saveAttachment(
+		bytes,
+		"image/png",
+	);
+	await writeFile(
+		path.join(root, "global.json"),
+		JSON.stringify({
+			version: 1,
+			model: { provider: "openai", name: "gpt-6-astra" },
+			execution_environment: { startup_checks: { enabled: false } },
+			skills: { enabled: false },
+			image_generation: {
+				mode: "custom",
+				provider: "openai",
+				model: OPENAI_IMAGE_MODELS[0],
+			},
+		}),
+	);
+	let paidCalls = 0;
+	const priorFetch = globalThis.fetch;
+	globalThis.fetch = Object.assign(
+		async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+			if (String(url).includes("/images/")) {
+				paidCalls++;
+				return Response.json({ data: [{ b64_json: png64 }] });
+			}
+			return priorFetch(url, init);
+		},
+		{ preconnect: priorFetch.preconnect },
+	) as typeof fetch;
+	state.setRuntimeEnvironment({
+		adapters: {
+			approvalToolAuthority: ({ name }) => {
+				if (name !== "read") return undefined;
+				const resources = [
+					{ operation: "invoke", target: name } as const,
+					{ operation: "read", target: resolvedVisible } as const,
+				];
+				return {
+					ceiling: resources,
+					granted: resources,
+					launchRule: "fixture",
+				};
+			},
+		},
+	});
+	const handlers = createRuntimeHandlers({
+		state,
+		getAgent: createAgentFactory(state),
+		log: () => {},
+	});
+	const reply = await capture(
+		() =>
+			handlers.processMessage({
+				jsonrpc: "2.0",
+				id: "mask-auth-deny",
+				method: "tool.call",
+				params: {
+					name: "image_generate",
+					arguments: {
+						prompt: "edit with unauthorized mask file",
+						reference_artifact_ids: [artifact_id],
+						mask: { type: "file", file_path: "hidden-mask.png" },
+					},
+				},
+			}),
+		[],
+		true,
+	);
+	expect(
+		JSON.stringify(reply.find((message) => message.id === "mask-auth-deny")),
+	).toContain("outside_read_authority");
+	expect(paidCalls).toBe(0);
+});

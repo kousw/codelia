@@ -68,8 +68,8 @@ test("source types come from original PNG/JPEG/WebP bytes, not a filename or cla
 			"no generation was attempted",
 		);
 	const oversized = Buffer.from(referencePng64, "base64");
-	oversized.writeUInt32BE(12_289, 16);
-	expect(() => validateImageReference(oversized)).toThrow("12288 pixels");
+	oversized.writeUInt32BE(24_577, 16);
+	expect(() => validateImageReference(oversized)).toThrow("24576 pixels");
 });
 
 test("source URLs reject local/reserved IPs, normalized IP aliases, credentials and unsafe schemes", () => {

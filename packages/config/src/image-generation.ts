@@ -11,10 +11,90 @@ export const OPENAI_CODEX_IMAGE_MODELS = [
 	...OPENAI_IMAGE_MODELS,
 ] as const;
 export const GOOGLE_IMAGE_MODELS = [
+	"gemini-nano-banana-3",
 	"gemini-nano-banana-2.1",
 	"gemini-3.1-flash-lite-image",
 	"gemini-3-pro-image",
 ] as const;
+export type GoogleImageModel = (typeof GOOGLE_IMAGE_MODELS)[number];
+
+const GOOGLE_STANDARD_ASPECT_RATIOS = [
+	"1:1",
+	"2:3",
+	"3:2",
+	"3:4",
+	"4:3",
+	"4:5",
+	"5:4",
+	"9:16",
+	"16:9",
+	"21:9",
+] as const;
+const GOOGLE_EXTENDED_ASPECT_RATIOS = [
+	...GOOGLE_STANDARD_ASPECT_RATIOS,
+	"1:4",
+	"4:1",
+	"1:8",
+	"8:1",
+] as const;
+const GOOGLE_IMAGE_SIZES = ["1K", "2K", "4K", "8K"] as const;
+const GOOGLE_OUTPUT_FORMATS = ["png", "jpeg"] as const;
+
+export type GoogleImageSize = (typeof GOOGLE_IMAGE_SIZES)[number];
+export type GoogleImageAspectRatio =
+	(typeof GOOGLE_EXTENDED_ASPECT_RATIOS)[number];
+export type GoogleImageOutputFormat = (typeof GOOGLE_OUTPUT_FORMATS)[number];
+
+export type GoogleImageModelCapabilities = {
+	sizes: readonly GoogleImageSize[];
+	aspectRatios: readonly GoogleImageAspectRatio[];
+	outputFormats: readonly GoogleImageOutputFormat[];
+	supportsEditControls: boolean;
+};
+
+const GOOGLE_MODEL_CAPABILITIES: Record<
+	GoogleImageModel,
+	GoogleImageModelCapabilities
+> = {
+	"gemini-nano-banana-3": {
+		sizes: ["1K", "2K", "4K", "8K"],
+		aspectRatios: GOOGLE_EXTENDED_ASPECT_RATIOS,
+		outputFormats: ["png", "jpeg"],
+		supportsEditControls: true,
+	},
+	"gemini-nano-banana-2.1": {
+		sizes: ["1K", "2K", "4K"],
+		aspectRatios: GOOGLE_EXTENDED_ASPECT_RATIOS,
+		outputFormats: ["jpeg"],
+		supportsEditControls: false,
+	},
+	"gemini-3.1-flash-lite-image": {
+		sizes: ["1K"],
+		aspectRatios: GOOGLE_STANDARD_ASPECT_RATIOS,
+		outputFormats: ["jpeg"],
+		supportsEditControls: false,
+	},
+	"gemini-3-pro-image": {
+		sizes: ["1K", "2K", "4K"],
+		aspectRatios: GOOGLE_STANDARD_ASPECT_RATIOS,
+		outputFormats: ["jpeg"],
+		supportsEditControls: false,
+	},
+};
+
+const UNKNOWN_GOOGLE_MODEL_CAPABILITIES: GoogleImageModelCapabilities = {
+	sizes: [],
+	aspectRatios: [],
+	outputFormats: [],
+	supportsEditControls: false,
+};
+
+export const getGoogleImageModelCapabilities = (
+	model: string,
+): GoogleImageModelCapabilities =>
+	Object.hasOwn(GOOGLE_MODEL_CAPABILITIES, model)
+		? GOOGLE_MODEL_CAPABILITIES[model as GoogleImageModel]
+		: UNKNOWN_GOOGLE_MODEL_CAPABILITIES;
 
 export type OpenAiImageOptions = {
 	model?: string;
@@ -28,23 +108,9 @@ export type OpenRouterImageOptions = {
 	aspect_ratio?: string;
 };
 export type GoogleImageOptions = {
-	image_size?: "1K" | "2K" | "4K";
-	aspect_ratio?:
-		| "1:1"
-		| "2:3"
-		| "3:2"
-		| "3:4"
-		| "4:3"
-		| "4:5"
-		| "5:4"
-		| "9:16"
-		| "16:9"
-		| "21:9"
-		| "1:8"
-		| "8:1"
-		| "1:4"
-		| "4:1";
-	output_format?: "jpeg";
+	image_size?: GoogleImageSize;
+	aspect_ratio?: GoogleImageAspectRatio;
+	output_format?: GoogleImageOutputFormat;
 };
 export type ImageProviderOptions = {
 	openai?: OpenAiImageOptions;
@@ -116,30 +182,18 @@ export const parseImageGenerationConfig = (
 			keys(o, ["image_size", "aspect_ratio", "output_format"]);
 			options.google = {
 				...(o.image_size !== undefined
-					? { image_size: choice(o.image_size, ["1K", "2K", "4K"]) }
+					? { image_size: choice(o.image_size, GOOGLE_IMAGE_SIZES) }
 					: {}),
 				...(o.aspect_ratio !== undefined
 					? {
-							aspect_ratio: choice(o.aspect_ratio, [
-								"1:1",
-								"2:3",
-								"3:2",
-								"3:4",
-								"4:3",
-								"4:5",
-								"5:4",
-								"9:16",
-								"16:9",
-								"21:9",
-								"1:8",
-								"8:1",
-								"1:4",
-								"4:1",
-							]),
+							aspect_ratio: choice(
+								o.aspect_ratio,
+								GOOGLE_EXTENDED_ASPECT_RATIOS,
+							),
 						}
 					: {}),
 				...(o.output_format !== undefined
-					? { output_format: choice(o.output_format, ["jpeg"]) }
+					? { output_format: choice(o.output_format, GOOGLE_OUTPUT_FORMATS) }
 					: {}),
 			};
 		}
@@ -205,19 +259,24 @@ export const parseImageGenerationConfig = (
 			(options.openai !== undefined || options.openrouter !== undefined))
 	)
 		invalid();
-	if (
-		provider === "google" &&
-		model === "gemini-3.1-flash-lite-image" &&
-		options.google?.image_size &&
-		options.google.image_size !== "1K"
-	)
-		invalid();
-	if (
-		provider === "google" &&
-		model !== "gemini-nano-banana-2.1" &&
-		["1:8", "8:1", "1:4", "4:1"].includes(options.google?.aspect_ratio ?? "")
-	)
-		invalid();
+	if (provider === "google") {
+		const caps = getGoogleImageModelCapabilities(model);
+		if (
+			options.google?.image_size &&
+			!caps.sizes.includes(options.google.image_size)
+		)
+			invalid();
+		if (
+			options.google?.aspect_ratio &&
+			!caps.aspectRatios.includes(options.google.aspect_ratio)
+		)
+			invalid();
+		if (
+			options.google?.output_format &&
+			!caps.outputFormats.includes(options.google.output_format)
+		)
+			invalid();
+	}
 	if (
 		v.api_key_env !== undefined &&
 		(typeof v.api_key_env !== "string" ||
