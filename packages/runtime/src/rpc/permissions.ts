@@ -37,7 +37,14 @@ import { parseRequestParams, sendRequestResult } from "./protocol";
 import { sendError } from "./transport";
 
 const MAX_RULE_FIELD_LENGTH = 4096;
-const RULE_FIELDS = ["tool", "command", "command_glob", "skill_name"] as const;
+const RULE_FIELDS = [
+	"tool",
+	"command",
+	"command_glob",
+	"skill_name",
+	"mcp_server",
+	"mcp_tool",
+] as const;
 
 const toSpec = (rule: PermissionRule): PermissionRuleSpec => ({
 	tool: rule.tool,
@@ -46,6 +53,8 @@ const toSpec = (rule: PermissionRule): PermissionRuleSpec => ({
 		? { command_glob: rule.command_glob }
 		: {}),
 	...(rule.skill_name !== undefined ? { skill_name: rule.skill_name } : {}),
+	...(rule.mcp_server !== undefined ? { mcp_server: rule.mcp_server } : {}),
+	...(rule.mcp_tool !== undefined ? { mcp_tool: rule.mcp_tool } : {}),
 });
 
 const isValidRemovalRule = (rule: PermissionRuleSpec): boolean =>

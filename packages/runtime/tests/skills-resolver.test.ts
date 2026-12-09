@@ -129,10 +129,11 @@ describe("SkillsResolver", () => {
 		}
 	});
 
-	test("load by name returns ambiguity error when duplicates exist", async () => {
+	test("load by name prefers repo scope over user scope and rejects same-scope duplicates", async () => {
 		const tempRoot = await createTempDir();
 		const homeDir = path.join(tempRoot, "home");
 		const repoDir = path.join(tempRoot, "repo");
+		const nestedDir = path.join(repoDir, "nested");
 		await writeText(path.join(repoDir, ".git"), "");
 		await writeText(
 			path.join(repoDir, ".agents", "skills", "dup", "SKILL.md"),
@@ -154,10 +155,30 @@ describe("SkillsResolver", () => {
 				},
 			});
 			const result = await resolver.load({ name: "dup" });
-			expect(result.ok).toBe(false);
-			if (result.ok) throw new Error("unexpected load result");
-			expect(result.message).toContain("ambiguous skill name");
-			expect(result.ambiguous_paths).toHaveLength(2);
+			expect(result.ok).toBe(true);
+			if (!result.ok) throw new Error("unexpected load failure");
+			expect(result.skill.scope).toBe("repo");
+			expect(result.skill.description).toBe("Repo duplicate.");
+
+			// Same-scope duplicate (repo root + nested repo dir) remains ambiguous
+			await writeText(
+				path.join(nestedDir, ".agents", "skills", "dup", "SKILL.md"),
+				skillDoc("dup", "Nested repo duplicate."),
+			);
+			const nestedResolver = await SkillsResolver.create({
+				workingDir: nestedDir,
+				config: createConfig(),
+				markers: [".git"],
+				env: {
+					...process.env,
+					HOME: homeDir,
+				},
+			});
+			const ambiguous = await nestedResolver.load({ name: "dup" });
+			expect(ambiguous.ok).toBe(false);
+			if (ambiguous.ok) throw new Error("unexpected load result");
+			expect(ambiguous.message).toContain("ambiguous skill name");
+			expect(ambiguous.ambiguous_paths).toHaveLength(2);
 		} finally {
 			await fs.rm(tempRoot, { recursive: true, force: true });
 		}

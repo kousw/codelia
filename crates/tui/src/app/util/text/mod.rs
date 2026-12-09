@@ -1,11 +1,16 @@
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn char_width(ch: char) -> usize {
-    UnicodeWidthChar::width(ch).unwrap_or(0).max(1)
+    UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+pub fn display_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
 }
 
 fn text_width(text: &str) -> usize {
-    text.chars().map(char_width).sum()
+    display_width(text)
 }
 
 pub fn detect_continuation_prefix(line: &str) -> Option<String> {
@@ -100,15 +105,15 @@ pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut current_width = 0;
-    for ch in line.chars() {
-        let ch_width = char_width(ch);
-        if current_width + ch_width > width && !current.is_empty() {
+    for grapheme in UnicodeSegmentation::graphemes(line, true) {
+        let g_width = display_width(grapheme);
+        if current_width + g_width > width && !current.is_empty() {
             lines.push(current);
             current = String::new();
             current_width = 0;
         }
-        current.push(ch);
-        current_width += ch_width;
+        current.push_str(grapheme);
+        current_width += g_width;
     }
     lines.push(current);
     lines
@@ -285,5 +290,20 @@ mod tests {
     fn sanitize_paste_normalizes_crlf_newlines() {
         let value = "line1\r\nline2\r\n";
         assert_eq!(sanitize_paste(value), "line1\nline2\n");
+    }
+
+    #[test]
+    fn char_width_and_wrap_line_respect_zero_width_and_zwj_graphemes() {
+        use super::{char_width, display_width, wrap_line};
+        assert_eq!(char_width('\u{0301}'), 0);
+        assert_eq!(char_width('\u{200D}'), 0);
+        assert_eq!(char_width('\u{FE0F}'), 0);
+        assert_eq!(display_width("e\u{0301}"), 1);
+        assert_eq!(wrap_line("ae\u{0301}b", 2), vec!["ae\u{0301}", "b"]);
+        let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+        assert_eq!(
+            wrap_line(&format!("a{family}b"), 3),
+            vec![format!("a{family}"), "b".into()]
+        );
     }
 }

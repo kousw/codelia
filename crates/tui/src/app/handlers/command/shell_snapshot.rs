@@ -56,43 +56,53 @@ pub(super) fn handle(app: &mut AppState, tx: &mut dyn RuntimeTx, args: &str) {
         return;
     }
 
-    let id = tx.next_id();
     let result = match action {
-        SnapshotAction::Status => {
-            app.rpc_pending
-                .insert(id.clone(), PendingRpc::ShellSnapshotStatus);
-            send_request::<methods::ShellSnapshotStatus>(tx, &id, &ShellSnapshotStatusParams {})
-        }
-        SnapshotAction::Reload => {
-            app.rpc_pending
-                .insert(id.clone(), PendingRpc::ShellSnapshotReload);
-            send_request::<methods::ShellSnapshotReload>(tx, &id, &ShellSnapshotReloadParams {})
-        }
-        SnapshotAction::Off => {
-            app.rpc_pending
-                .insert(id.clone(), PendingRpc::ShellSnapshotSetMode);
-            send_request::<methods::ShellSnapshotSetMode>(
-                tx,
-                &id,
-                &ShellSnapshotSetModeParams {
-                    mode: ShellSnapshotMode::SystemBash,
-                },
-            )
-        }
-        SnapshotAction::On => {
-            app.rpc_pending
-                .insert(id.clone(), PendingRpc::ShellSnapshotSetMode);
-            send_request::<methods::ShellSnapshotSetMode>(
-                tx,
-                &id,
-                &ShellSnapshotSetModeParams {
-                    mode: ShellSnapshotMode::UserSnapshot,
-                },
-            )
-        }
+        SnapshotAction::Status => crate::app::handlers::send_tracked_rpc(
+            &mut app.rpc_pending,
+            tx,
+            PendingRpc::ShellSnapshotStatus,
+            |tx, id| {
+                send_request::<methods::ShellSnapshotStatus>(tx, id, &ShellSnapshotStatusParams {})
+            },
+        ),
+        SnapshotAction::Reload => crate::app::handlers::send_tracked_rpc(
+            &mut app.rpc_pending,
+            tx,
+            PendingRpc::ShellSnapshotReload,
+            |tx, id| {
+                send_request::<methods::ShellSnapshotReload>(tx, id, &ShellSnapshotReloadParams {})
+            },
+        ),
+        SnapshotAction::Off => crate::app::handlers::send_tracked_rpc(
+            &mut app.rpc_pending,
+            tx,
+            PendingRpc::ShellSnapshotSetMode,
+            |tx, id| {
+                send_request::<methods::ShellSnapshotSetMode>(
+                    tx,
+                    id,
+                    &ShellSnapshotSetModeParams {
+                        mode: ShellSnapshotMode::SystemBash,
+                    },
+                )
+            },
+        ),
+        SnapshotAction::On => crate::app::handlers::send_tracked_rpc(
+            &mut app.rpc_pending,
+            tx,
+            PendingRpc::ShellSnapshotSetMode,
+            |tx, id| {
+                send_request::<methods::ShellSnapshotSetMode>(
+                    tx,
+                    id,
+                    &ShellSnapshotSetModeParams {
+                        mode: ShellSnapshotMode::UserSnapshot,
+                    },
+                )
+            },
+        ),
     };
     if let Err(error) = result {
-        app.rpc_pending.remove_slot(PendingRpcSlot::ShellSnapshot);
         app.push_error_report("send shell snapshot request", error.to_string());
     }
 }

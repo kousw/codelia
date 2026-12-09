@@ -4056,6 +4056,12 @@ pub struct McpListServer {
     pub source: Option<McpListServerSource>,
     pub enabled: bool,
     pub state: McpServerState,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub loaded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub tool_loading: Option<McpServerToolLoading>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub dirty: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
     pub tools: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
@@ -4100,11 +4106,30 @@ impl From<McpListServerSource> for String {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct McpReloadParams {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub server_id: Option<String>,
+}
+impl_object_serde!(McpReloadParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct McpReloadResult {
+    pub servers: Vec<McpListServer>,
+    pub reloaded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub deferred_agent_update: Option<bool>,
+}
+impl_object_serde!(McpReloadResult);
+
 /// Open string enum: values added by newer peers decode as `Unknown`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum McpServerState {
     Disabled,
+    Unloaded,
     Connecting,
     AuthRequired,
     Ready,
@@ -4115,6 +4140,7 @@ impl McpServerState {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Disabled => "disabled",
+            Self::Unloaded => "unloaded",
             Self::Connecting => "connecting",
             Self::AuthRequired => "auth_required",
             Self::Ready => "ready",
@@ -4127,6 +4153,7 @@ impl From<String> for McpServerState {
     fn from(value: String) -> Self {
         match value.as_str() {
             "disabled" => Self::Disabled,
+            "unloaded" => Self::Unloaded,
             "connecting" => Self::Connecting,
             "auth_required" => Self::AuthRequired,
             "ready" => Self::Ready,
@@ -4139,6 +4166,41 @@ impl From<McpServerState> for String {
     fn from(value: McpServerState) -> Self {
         match value {
             McpServerState::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum McpServerToolLoading {
+    Eager,
+    Deferred,
+    Unknown(String),
+}
+impl McpServerToolLoading {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Eager => "eager",
+            Self::Deferred => "deferred",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for McpServerToolLoading {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "eager" => Self::Eager,
+            "deferred" => Self::Deferred,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<McpServerToolLoading> for String {
+    fn from(value: McpServerToolLoading) -> Self {
+        match value {
+            McpServerToolLoading::Unknown(value) => value,
             known => known.as_str().to_owned(),
         }
     }
@@ -4696,6 +4758,10 @@ pub struct PermissionRuleRemovalSpec {
     pub command_glob: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub skill_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_tool: Option<String>,
 }
 impl_object_serde!(PermissionRuleRemovalSpec);
 
@@ -4744,6 +4810,10 @@ pub struct PermissionRuleSpec {
     pub command_glob: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub skill_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub mcp_tool: Option<String>,
 }
 impl_object_serde!(PermissionRuleSpec);
 
@@ -6063,6 +6133,8 @@ pub struct ServerCapabilities {
     pub supports_sandbox_mode_management: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_mcp_list: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_mcp_reload: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_skills_list: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
@@ -8022,6 +8094,8 @@ pub struct UiPickRequestParams {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub approval: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub approval_subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub escalation: Option<UiPickRequestParamsEscalation>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub protected_paths_enforced: Option<bool>,
@@ -8891,6 +8965,15 @@ pub mod methods {
         type Result = McpListResult;
     }
 
+    /// `mcp.reload` request (UI -> runtime).
+    pub struct McpReload;
+    impl ClientRequest for McpReload {
+        const METHOD: &'static str = "mcp.reload";
+        const CAPABILITY: Option<&'static str> = Some("supports_mcp_reload");
+        type Params = McpReloadParams;
+        type Result = McpReloadResult;
+    }
+
     /// `model.list` request (UI -> runtime).
     pub struct ModelList;
     impl ClientRequest for ModelList {
@@ -9421,6 +9504,7 @@ pub mod fixture_support {
             "image.model.get" => roundtrip::<ImageModelGetParams>(value),
             "initialize" => roundtrip::<InitializeParams>(value),
             "mcp.list" => roundtrip::<McpListParams>(value),
+            "mcp.reload" => roundtrip::<McpReloadParams>(value),
             "model.list" => roundtrip::<ModelListParams>(value),
             "model.set" => roundtrip::<ModelSetParams>(value),
             "permissions.list" => roundtrip::<PermissionsListParams>(value),
@@ -9493,6 +9577,7 @@ pub mod fixture_support {
             "image.model.get" => roundtrip::<ImageModelStatus>(value),
             "initialize" => roundtrip::<InitializeResult>(value),
             "mcp.list" => roundtrip::<McpListResult>(value),
+            "mcp.reload" => roundtrip::<McpReloadResult>(value),
             "model.list" => roundtrip::<ModelListResult>(value),
             "model.set" => roundtrip::<ModelSetResult>(value),
             "permissions.list" => roundtrip::<PermissionsListResult>(value),

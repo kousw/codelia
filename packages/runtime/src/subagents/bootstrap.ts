@@ -11,6 +11,8 @@ const permissionRule = z
 		command: z.string().optional(),
 		command_glob: z.string().optional(),
 		skill_name: z.string().optional(),
+		mcp_server: z.string().optional(),
+		mcp_tool: z.string().optional(),
 	})
 	.passthrough();
 export const subagentBootstrapSchema = z

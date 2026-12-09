@@ -170,8 +170,7 @@ Notes:
 - Provider additions/transport migrations must test normalized provider usage
   and timing through runtime `buildRunMetrics`, including reasoning and tool
   turns. Adapter timing presence alone does not prove that UI metrics work.
-  Shared fixtures live in `packages/runtime/tests/provider-metrics.test.ts`;
-  Google thought/text/tool/snapshot cases live in `google-metrics.test.ts`.
+  Shared and Google thought/text/tool/snapshot fixtures live in `packages/runtime/tests/provider-metrics.test.ts`.
 - Live TUI updates during token generation remain planned. The current TUI
   shows `TPS: 42.1` after a measured call finishes and retains that last known
   value across calls and runs until a replacement measurement arrives.

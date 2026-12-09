@@ -301,7 +301,7 @@ test.skipIf(!posix)(
 				if (method === "initialize") send({ id, result: {} });
 				if (method === "run.start") {
 					send({ id, result: { run_id: "standalone-fixture" } });
-					send({ method: "run.end", params: { run_id: "standalone-fixture", final: "Completed." } });
+					send({ method: "agent.event", params: { run_id: "standalone-fixture", event: { type: "final", content: "Completed." } } });
 					send({ method: "run.status", params: { run_id: "standalone-fixture", status: "completed" } });
 				}
 			});

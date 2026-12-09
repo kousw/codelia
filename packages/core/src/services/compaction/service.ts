@@ -1,15 +1,19 @@
+import type { LlmRetryEvent } from "@codelia/shared-types";
 import {
 	describeImageReferences,
 	imageReferenceRegistry,
 	isImageRegistry,
 } from "../../content/image-references";
-import type {
-	BaseChatModel,
-	ChatInvokeContext,
-	ProviderName,
-} from "../../llm/base";
+import type { BaseChatModel, ChatInvokeContext } from "../../llm/base";
+import { isAbortLikeProviderError } from "../../llm/failures";
+import {
+	invokeWithRetry,
+	type LlmRetryDependencies,
+	type LlmRetryPolicy,
+	resolveLlmRetryPolicy,
+} from "../../llm/retry";
 import type { ModelRegistry } from "../../models/registry";
-import { resolveModel } from "../../models/registry";
+import { parseQualifiedModelId, resolveModel } from "../../models/registry";
 import type {
 	AssistantMessage,
 	BaseMessage,
@@ -30,6 +34,13 @@ const COMPACTION_SUMMARY_PREFIX = "[codelia.compaction.summary]\n";
 
 export type CompactionDependencies = {
 	modelRegistry: ModelRegistry;
+};
+
+export type CompactionInvokeOptions = {
+	signal?: AbortSignal;
+	invokeContext?: ChatInvokeContext;
+	retryPolicy?: Partial<LlmRetryPolicy>;
+	retryDependencies?: LlmRetryDependencies;
 };
 
 export type CompactionResult = {
@@ -91,8 +102,22 @@ export class CompactionService {
 	async compact(
 		llm: BaseChatModel,
 		messages: BaseMessage[],
-		options?: { signal?: AbortSignal; invokeContext?: ChatInvokeContext },
+		options?: CompactionInvokeOptions,
 	): Promise<CompactionResult> {
+		const stream = this.compactStream(llm, messages, options);
+		while (true) {
+			const next = await stream.next();
+			if (next.done) {
+				return next.value;
+			}
+		}
+	}
+
+	async *compactStream(
+		llm: BaseChatModel,
+		messages: BaseMessage[],
+		options?: CompactionInvokeOptions,
+	): AsyncGenerator<LlmRetryEvent, CompactionResult> {
 		if (!this.config.enabled) {
 			return {
 				compacted: false,
@@ -114,29 +139,35 @@ export class CompactionService {
 			role: "user",
 			content: prompt,
 		};
+		const describedMessages = describeImageReferences([
+			...preparedMessages,
+			interruptMessage,
+		]);
 
 		let response: Awaited<ReturnType<BaseChatModel["ainvoke"]>>;
 		try {
-			response = await llm.ainvoke(
-				{
-					messages: describeImageReferences([
-						...preparedMessages,
-						interruptMessage,
-					]),
-					tools: null,
-					toolChoice: "none",
-					...(options?.signal ? { signal: options.signal } : {}),
-					...(this.config.model ? { model: this.config.model } : {}),
-				},
-				options?.invokeContext,
-			);
+			response = yield* invokeWithRetry({
+				operation: (attemptSignal) =>
+					llm.ainvoke(
+						{
+							messages: describedMessages,
+							tools: null,
+							toolChoice: "none",
+							...(attemptSignal ? { signal: attemptSignal } : {}),
+							...(this.config.model ? { model: this.config.model } : {}),
+						},
+						options?.invokeContext,
+					),
+				classifyFailure: llm.classifyFailure,
+				policy: resolveLlmRetryPolicy({
+					...options?.retryPolicy,
+					...llm.retryPolicy,
+				}),
+				signal: options?.signal,
+				dependencies: options?.retryDependencies,
+			});
 		} catch (error) {
-			if (
-				error instanceof Error &&
-				(error.name === "AbortError" ||
-					error.name === "APIUserAbortError" ||
-					error.name === "AbortSignal")
-			) {
+			if (isAbortLikeProviderError(error)) {
 				throw error;
 			}
 			return {
@@ -370,19 +401,27 @@ export class CompactionService {
 		llm: BaseChatModel,
 		usage: ChatInvokeUsage | null,
 	): Promise<number> {
-		const modelId = usage?.model ?? llm.model;
-		const modelSpec = this.resolveModelSpecWithSnapshotFallback(
-			llm.provider,
-			modelId,
+		const candidates = [usage?.model, llm.model].filter(
+			(value, index, list): value is string =>
+				typeof value === "string" &&
+				value.length > 0 &&
+				list.indexOf(value) === index,
 		);
-		if (modelSpec?.maxInputTokens && modelSpec.maxInputTokens > 0) {
-			return modelSpec.maxInputTokens;
+		for (const candidate of candidates) {
+			const modelSpec = this.resolveModelSpecWithSnapshotFallback(
+				llm.provider,
+				candidate,
+			);
+			if (modelSpec?.maxInputTokens && modelSpec.maxInputTokens > 0) {
+				return modelSpec.maxInputTokens;
+			}
+			if (modelSpec?.contextWindow && modelSpec.contextWindow > 0) {
+				return modelSpec.contextWindow;
+			}
 		}
-		if (modelSpec?.contextWindow && modelSpec.contextWindow > 0) {
-			return modelSpec.contextWindow;
-		}
+		const fallbackModel = candidates[0] ?? llm.model;
 		throw new Error(
-			`Missing context limit for ${llm.provider}/${modelId} in model registry`,
+			`Missing context limit for ${llm.provider}/${fallbackModel} in model registry`,
 		);
 	}
 
@@ -501,32 +540,6 @@ const mergeCompactionMemory = (existing: string[], next: string): string => {
 
 const stripSnapshotSuffix = (modelId: string): string =>
 	modelId.replace(/-[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "");
-
-const parseQualifiedModelId = (
-	modelId: string,
-): { provider: ProviderName; modelId: string } | null => {
-	const sep = modelId.indexOf("/");
-	if (sep <= 0 || sep >= modelId.length - 1) {
-		return null;
-	}
-	const providerRaw = modelId.slice(0, sep);
-	const rest = modelId.slice(sep + 1);
-	if (!rest) {
-		return null;
-	}
-	if (
-		providerRaw !== "openai" &&
-		providerRaw !== "anthropic" &&
-		providerRaw !== "openrouter" &&
-		providerRaw !== "google" &&
-		providerRaw !== "moonshot" &&
-		providerRaw !== "zai" &&
-		providerRaw !== "xai"
-	) {
-		return null;
-	}
-	return { provider: providerRaw, modelId: rest };
-};
 
 const extractAssistantText = (messages: BaseMessage[]): string =>
 	messages

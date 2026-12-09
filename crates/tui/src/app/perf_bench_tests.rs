@@ -41,7 +41,12 @@ fn streaming_chunks() -> Vec<String> {
     chunks
 }
 
+// Opt-in rendering stress benchmark (7,000 transcript lines + 162 streaming chunks across
+// alternate and inline viewports). Kept `#[ignore]` so routine `cargo test` and CI dark/light
+// runs stay fast; run explicitly with:
+//   cargo test --locked --manifest-path crates/tui/Cargo.toml perf_bench_tests -- --ignored --nocapture
 #[test]
+#[ignore = "opt-in rendering stress benchmark; run with --ignored --nocapture"]
 fn stress_streaming_on_large_transcript_alternate_and_inline() {
     let chunks = streaming_chunks();
 

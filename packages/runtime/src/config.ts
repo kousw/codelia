@@ -6,6 +6,8 @@ import type {
 	ConfigWriteScope,
 	ExecutionEnvironmentConfig,
 	McpServerConfig,
+	McpToolDiscoveryConfig,
+	McpToolLoadingMode,
 	OAuthBrowserMode,
 	PermissionsConfig,
 	SearchConfig,
@@ -48,6 +50,12 @@ import { isWithin } from "./utils/paths";
 
 const DEFAULT_SYSTEM_PROMPT = "You are a coding assistant.";
 const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_MCP_TOOL_DISCOVERY_MODE: McpToolLoadingMode = "auto";
+const DEFAULT_MCP_EAGER_THRESHOLD = 12;
+const DEFAULT_MCP_CATALOG_MAX_ENTRIES = 100;
+const DEFAULT_MCP_CATALOG_MAX_BYTES = 16 * 1024;
+const DEFAULT_MCP_SEARCH_DEFAULT_LIMIT = 8;
+const DEFAULT_MCP_SEARCH_MAX_LIMIT = 20;
 const DEFAULT_SKILLS_INITIAL_MAX_ENTRIES = 200;
 const DEFAULT_SKILLS_INITIAL_MAX_BYTES = 32 * 1024;
 const DEFAULT_SKILLS_SEARCH_DEFAULT_LIMIT = 8;
@@ -236,6 +244,10 @@ export type ResolvedShellConfig = {
 		deny: readonly string[];
 		set: Readonly<Record<string, string>>;
 	};
+	network: {
+		allowDomains: readonly string[];
+		denyDomains: readonly string[];
+	};
 	ignoredProjectShellPolicy?: true;
 	untrustedGlobalShellPolicy?: true;
 };
@@ -244,7 +256,8 @@ const hasShellConfig = (config?: ShellConfig): boolean =>
 	config !== undefined &&
 	(config.mode !== undefined ||
 		config.snapshot !== undefined ||
-		config.env !== undefined);
+		config.env !== undefined ||
+		config.network !== undefined);
 
 const normalizeShellConfig = (
 	shell?: ShellConfig,
@@ -263,6 +276,10 @@ const normalizeShellConfig = (
 		allow: Object.freeze([...(shell?.env?.allow ?? [])]),
 		deny: Object.freeze([...(shell?.env?.deny ?? [])]),
 		set: Object.freeze({ ...(shell?.env?.set ?? {}) }),
+	},
+	network: {
+		allowDomains: Object.freeze([...(shell?.network?.allow_domains ?? [])]),
+		denyDomains: Object.freeze([...(shell?.network?.deny_domains ?? [])]),
 	},
 });
 
@@ -669,6 +686,70 @@ export const resolveSearchConfig = async (
 	const { globalConfig, projectConfig } = await loadConfigLayers(workingDir);
 	const effective = configRegistry.resolve([globalConfig, projectConfig]);
 	return normalizeSearchConfig(effective.search);
+};
+
+export type ResolvedMcpToolDiscoveryConfig = {
+	mode: McpToolLoadingMode;
+	eagerThreshold: number;
+	catalog: {
+		maxEntries: number;
+		maxBytes: number;
+	};
+	search: {
+		defaultLimit: number;
+		maxLimit: number;
+	};
+};
+
+export const normalizeMcpToolDiscoveryConfig = (
+	value: McpToolDiscoveryConfig | undefined,
+): ResolvedMcpToolDiscoveryConfig => {
+	const mode =
+		value?.mode === "auto" ||
+		value?.mode === "eager" ||
+		value?.mode === "deferred"
+			? value.mode
+			: DEFAULT_MCP_TOOL_DISCOVERY_MODE;
+	const rawThreshold = value?.eager_threshold;
+	const eagerThreshold =
+		typeof rawThreshold === "number" &&
+		Number.isFinite(rawThreshold) &&
+		rawThreshold >= 0
+			? Math.trunc(rawThreshold)
+			: DEFAULT_MCP_EAGER_THRESHOLD;
+	const maxEntries = resolveSkillsLimit(
+		value?.catalog?.max_entries,
+		DEFAULT_MCP_CATALOG_MAX_ENTRIES,
+	);
+	const maxBytes = resolveSkillsLimit(
+		value?.catalog?.max_bytes,
+		DEFAULT_MCP_CATALOG_MAX_BYTES,
+	);
+	const maxLimit = resolveSkillsLimit(
+		value?.search?.max_limit,
+		DEFAULT_MCP_SEARCH_MAX_LIMIT,
+	);
+	const defaultLimit = Math.min(
+		resolveSkillsLimit(
+			value?.search?.default_limit,
+			DEFAULT_MCP_SEARCH_DEFAULT_LIMIT,
+		),
+		maxLimit,
+	);
+	return {
+		mode,
+		eagerThreshold,
+		catalog: { maxEntries, maxBytes },
+		search: { defaultLimit, maxLimit },
+	};
+};
+
+export const resolveMcpToolDiscoveryConfig = async (
+	workingDir?: string,
+): Promise<ResolvedMcpToolDiscoveryConfig> => {
+	const { globalConfig, projectConfig } = await loadConfigLayers(workingDir);
+	const effective = configRegistry.resolve([globalConfig, projectConfig]);
+	return normalizeMcpToolDiscoveryConfig(effective.mcp?.tool_discovery);
 };
 
 export type ResolvedMcpServerConfig = McpServerConfig & {

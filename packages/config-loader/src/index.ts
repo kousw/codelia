@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
 	CodeliaConfig,
@@ -17,6 +17,7 @@ import {
 	type UpdateConfig,
 	type UpdateMode,
 } from "@codelia/config";
+import { writeFileAtomic } from "@codelia/storage";
 import { cosmiconfig } from "cosmiconfig";
 import { withConfigFileLock } from "./config-file-lock";
 
@@ -84,8 +85,21 @@ const writeConfigRaw = async (
 	configPath: string,
 	raw: Record<string, unknown>,
 ): Promise<void> => {
-	await mkdir(path.dirname(configPath), { recursive: true });
-	await writeFile(configPath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+	let targetPath = configPath;
+	let existingMode: number | undefined;
+	try {
+		targetPath = await realpath(configPath);
+		const info = await stat(targetPath);
+		existingMode = info.mode & 0o777;
+	} catch {
+		// File does not exist yet (or symlink is dangling); write directly to configPath with default mode.
+	}
+	await mkdir(path.dirname(targetPath), { recursive: true });
+	await writeFileAtomic(
+		targetPath,
+		`${JSON.stringify(raw, null, 2)}\n`,
+		existingMode !== undefined ? { mode: existingMode } : undefined,
+	);
 };
 
 const getRawMcpServerMap = (
@@ -129,10 +143,14 @@ const isSameRule = (entry: unknown, rule: PermissionRule): boolean => {
 	const command = pickString(entry.command);
 	const commandGlob = pickString(entry.command_glob);
 	const skillName = pickString(entry.skill_name);
+	const mcpServer = pickString(entry.mcp_server);
+	const mcpTool = pickString(entry.mcp_tool);
 	return (
 		command === rule.command &&
 		commandGlob === rule.command_glob &&
-		skillName === rule.skill_name
+		skillName === rule.skill_name &&
+		mcpServer === rule.mcp_server &&
+		mcpTool === rule.mcp_tool
 	);
 };
 
@@ -205,6 +223,7 @@ export const upsertMcpServerConfig = async (
 export const removeMcpServerConfig = async (
 	configPath: string,
 	serverId: string,
+	options?: ParseConfigOptions,
 ): Promise<boolean> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = await readConfigRaw(configPath);
@@ -216,6 +235,7 @@ export const removeMcpServerConfig = async (
 		}
 		delete servers[serverId];
 		const nextRaw = setRawMcpServerMap({ ...raw, version }, servers);
+		parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
 		return true;
 	});
@@ -225,6 +245,7 @@ export const setMcpServerEnabled = async (
 	configPath: string,
 	serverId: string,
 	enabled: boolean,
+	options?: ParseConfigOptions,
 ): Promise<boolean> => {
 	return withConfigFileLock(configPath, async (configPath) => {
 		const raw = await readConfigRaw(configPath);
@@ -238,6 +259,7 @@ export const setMcpServerEnabled = async (
 		current.enabled = enabled;
 		servers[serverId] = current;
 		const nextRaw = setRawMcpServerMap({ ...raw, version }, servers);
+		parseConfig(nextRaw, configPath, options);
 		await writeConfigRaw(configPath, nextRaw);
 		return true;
 	});

@@ -283,6 +283,7 @@ export type SessionStateStore = {
 		sessionId: string,
 		patch: { pinned?: boolean; archived?: boolean },
 	) => Promise<SessionStateSummary>;
+	close?: () => Promise<void>;
 };
 
 export type AgentSession = {

@@ -327,6 +327,7 @@ export class RuntimeState {
 	skillsResolver: SkillsResolver | null = null;
 	skillsCatalogByCwd = new Map<string, SkillCatalog>();
 	loadedSkillVersions = new Map<string, number>();
+	mcpCatalogDigest: string | null = null;
 	runtimeWorkingDir: string | null = null;
 	runtimeSandboxRoot: string | null = null;
 	approvalMode: ApprovalMode | null = null;
@@ -528,9 +529,11 @@ export class RuntimeState {
 	}
 
 	/** Invalidates now when idle, otherwise after the active run finishes. */
-	requestAgentInvalidation(): void {
+	requestAgentInvalidation(options?: { reviseApproval?: boolean }): void {
 		if (this.activeRunId) {
-			this.reviseApprovalAuthority();
+			if (options?.reviseApproval !== false) {
+				this.reviseApprovalAuthority();
+			}
 			this.pendingAgentInvalidation = true;
 		} else this.invalidateAgentCache();
 	}

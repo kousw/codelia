@@ -1,3 +1,4 @@
+import { isAbortLikeProviderError } from "../llm/failures";
 import type { DependencyKey, ToolContext } from "../tools/context";
 import { TaskComplete } from "../tools/done";
 import type { Tool, ToolExecution } from "../tools/tool";
@@ -100,13 +101,23 @@ export const executeToolCall = async ({
 	}
 
 	let approvalWaitMs: number | undefined;
+	let innerApprovalWaitMs = 0;
+	let hasInnerApprovalWait = false;
+	const toolContext = createToolContext(signal);
+	toolContext.recordApprovalWaitMs = (durationMs: number) => {
+		if (Number.isFinite(durationMs) && durationMs >= 0) {
+			innerApprovalWaitMs += durationMs;
+			hasInnerApprovalWait = true;
+		}
+	};
+
 	if (canExecuteTool) {
 		const approvalStartedAt = performance.now();
 		try {
 			const decision = await canExecuteTool(
 				toolCall,
 				toolCall.function.arguments,
-				createToolContext(signal),
+				toolContext,
 			);
 			approvalWaitMs = Math.max(
 				0,
@@ -120,6 +131,9 @@ export const executeToolCall = async ({
 				};
 			}
 		} catch (error) {
+			if (signal?.aborted && isAbortLikeProviderError(error)) {
+				throw error;
+			}
 			approvalWaitMs = Math.max(
 				0,
 				Math.round(performance.now() - approvalStartedAt),
@@ -140,21 +154,16 @@ export const executeToolCall = async ({
 		}
 	}
 
-	let innerApprovalWaitMs = 0;
-	let hasInnerApprovalWait = false;
-	const execContext = createToolContext(signal);
-	execContext.recordApprovalWaitMs = (durationMs: number) => {
-		if (Number.isFinite(durationMs) && durationMs >= 0) {
-			innerApprovalWaitMs += durationMs;
-			hasInnerApprovalWait = true;
-		}
-	};
+	// Reset inner approval wait tracking after canExecuteTool so waits already
+	// measured in approvalWaitMs above are not double-counted during executeRaw.
+	innerApprovalWaitMs = 0;
+	hasInnerApprovalWait = false;
 
 	const execStartedAt = performance.now();
 	try {
 		const result = await tool.executeRaw(
 			toolCall.function.arguments,
-			execContext,
+			toolContext,
 		);
 		const totalWallMs = Math.max(
 			0,
@@ -186,6 +195,9 @@ export const executeToolCall = async ({
 			execDurationMs,
 		} satisfies ToolExecution;
 	} catch (error) {
+		if (signal?.aborted && isAbortLikeProviderError(error)) {
+			throw error;
+		}
 		const totalWallMs = Math.max(
 			0,
 			Math.round(performance.now() - execStartedAt),

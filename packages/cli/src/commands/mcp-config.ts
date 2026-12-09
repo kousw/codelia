@@ -325,8 +325,17 @@ export const runMcpConfigCommand = async (
 			console.error(SHARED_CONFIG_SCOPE_ERROR);
 			return 1;
 		}
+		const parseOptions =
+			scope === "project" ||
+			!isTrustedGlobalConfigLocationSync(process.cwd(), configPath)
+				? { ignoreHooks: true }
+				: undefined;
 		if (subcommand === "remove") {
-			const removed = await removeMcpServerConfig(configPath, serverId);
+			const removed = await removeMcpServerConfig(
+				configPath,
+				serverId,
+				parseOptions,
+			);
 			if (!removed) {
 				console.error(`server not found in ${scope} scope: ${serverId}`);
 				return 1;
@@ -336,6 +345,7 @@ export const runMcpConfigCommand = async (
 				configPath,
 				serverId,
 				subcommand === "enable",
+				parseOptions,
 			);
 			if (!updated) {
 				console.error(`server not found in ${scope} scope: ${serverId}`);

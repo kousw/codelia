@@ -13,6 +13,11 @@ import {
 	type ApprovalRequest,
 	type SessionGrant,
 } from "./dispatch";
+import {
+	attachNetworkEgressProxy,
+	type NetworkEgressProxyHandle,
+	startNetworkEgressProxy,
+} from "./egress-proxy";
 import { isHomeWriteReserved } from "./home-dot-paths";
 import {
 	bindSuggestedLaunch,
@@ -24,6 +29,11 @@ import {
 	legacyLocalTestEvidence,
 } from "./launch-rules";
 import { prepareMcpServiceEnvironment } from "./mcp-service-environment";
+import {
+	evaluateShellNetworkRequest,
+	NETWORK_CEILING_ANY,
+	normalizeNetworkDomainPattern,
+} from "./network-egress";
 import type { ApprovalReceiptScope } from "./request-receipts";
 import { resourceContainsPath } from "./resource-paths";
 import {
@@ -105,6 +115,11 @@ export type ShellAuthority = Readonly<{
 	workspaceWrite: "forbid" | "confirm" | "granted";
 	stdinPipe: "forbid" | "confirm" | "granted";
 	extraWriteCeiling?: readonly string[];
+	/**
+	 * Allowed domain ceiling for confined scoped network egress (domain patterns
+	 * or `"*"` for any validated public domain). Absent/empty forbids scoped egress.
+	 */
+	networkEgressCeiling?: readonly string[];
 }>;
 
 export const defaultShellAuthority: ShellAuthority = Object.freeze({
@@ -118,6 +133,8 @@ export type ShellAdmission = (taskId?: string) => ShellChild;
 export type ShellApprovalInput = {
 	cwd: string;
 	stdin?: "closed" | "pipe";
+	/** Allocate a sandbox-contained PTY (merges stderr into stdout). */
+	pty?: boolean;
 	timeoutSeconds?: number;
 	origin: ApprovalOrigin;
 	id?: string;
@@ -132,6 +149,8 @@ export type ShellApprovalInput = {
 	mcpServiceEnvironment?: Readonly<Record<string, string>>;
 	grantWorkspaceForSession?: SessionGrant;
 	additionalWriteRoots?: readonly string[];
+	/** Parent-agent request for scoped outbound HTTP/HTTPS egress to named domains. */
+	networkAllowDomains?: readonly string[];
 	/** Parent-agent request to run this one launch outside the sandbox. */
 	escalation?: "unsandboxed";
 	/** Optional caller-supplied display-only explanation for human confirmation. */
@@ -159,6 +178,8 @@ export type ShellAuthorizer = (<T>(
 	classifyConcurrency?: (
 		input: ShellConcurrencyInput,
 	) => ToolCallConcurrency | Promise<ToolCallConcurrency>;
+	/** Pre-configured verified global allow_domains (for display hints on failure). */
+	configuredNetworkAllowDomains?: readonly string[];
 };
 
 const safePreview = (invocation: ShellInvocation): string =>
@@ -340,6 +361,7 @@ export const createShellAuthorizer = ({
 	sandboxMode = "workspace-write",
 	shellPath,
 	shellEnvPolicy,
+	shellNetworkPolicy,
 	shellEpoch,
 	launchRules,
 	proposeLaunchRule,
@@ -351,6 +373,7 @@ export const createShellAuthorizer = ({
 	allowSharedGitObjects = false,
 	allowGitWrites = false,
 	allowsAdditionalWrite,
+	startEgressProxy,
 }: {
 	root: string;
 	backend?: ProtectedShellBackend;
@@ -376,6 +399,11 @@ export const createShellAuthorizer = ({
 	sandboxMode?: SandboxMode;
 	shellPath?: string;
 	shellEnvPolicy?: ShellEnvPolicy;
+	/** User-owned global network allow/deny domain policy for confined shells. */
+	shellNetworkPolicy?: Readonly<{
+		allowDomains?: readonly string[];
+		denyDomains?: readonly string[];
+	}>;
 	shellEpoch?: EnvironmentEpoch;
 	launchRules?: LaunchRuleStore;
 	proposeLaunchRule?: (
@@ -400,6 +428,8 @@ export const createShellAuthorizer = ({
 		protection: ShellProtection,
 		additional: readonly string[],
 	) => boolean;
+	/** Optional injectable proxy factory (defaults to `startNetworkEgressProxy`). */
+	startEgressProxy?: typeof startNetworkEgressProxy;
 }): ShellAuthorizer => {
 	const prepareShellAdmission = (
 		input: ShellApprovalInput,
@@ -413,9 +443,24 @@ export const createShellAuthorizer = ({
 				throw new Error("escalation_not_permitted");
 			if (input.additionalWriteRoots?.length)
 				throw new Error("escalation_with_additional_write_roots");
+			if (input.networkAllowDomains?.length)
+				throw new Error("escalation_with_network_allow_domains");
 			if ((input.stdin ?? "closed") !== "closed")
 				throw new Error("escalation_requires_closed_stdin");
 			if (!escalationBackend) throw new Error("escalation_unavailable");
+		}
+		if (
+			input.origin === "child_agent" &&
+			(input.networkAllowDomains?.length ?? 0) > 0
+		) {
+			throw new Error("network_egress_not_permitted");
+		}
+		const pty = input.pty === true;
+		if (
+			pty &&
+			(input.origin === "child_agent" || input.origin === "mcp_service")
+		) {
+			throw new Error("pty_not_permitted");
 		}
 		const backend = escalated ? escalationBackend : confinedBackend;
 		if (!backend) throw new Error("sandbox_unavailable");
@@ -505,6 +550,27 @@ export const createShellAuthorizer = ({
 		const externalMutation = effects.humanOnly === "external_mutation";
 		const service = input.origin === "mcp_service";
 		const operatorProbe = input.origin === "startup" || service;
+		const allowPreApprovedNetworkBypass =
+			!analysis.opaque && !effects.humanOnly && !effects.hasDestructive;
+		const networkEval = evaluateShellNetworkRequest({
+			rawRequestedDomains: input.networkAllowDomains,
+			shellNetworkPolicy,
+			sandboxMode,
+			escalated,
+			operatorProbe,
+			origin: input.origin,
+			allowPreApprovedBypass: allowPreApprovedNetworkBypass,
+		});
+		const {
+			configuredAllowDomains: configuredNetworkAllowDomains,
+			configuredDenyDomains: configuredNetworkDenyDomains,
+			effectiveAllowDomains: effectiveNetworkAllowDomains,
+			invalidRequestedDomains: invalidNetworkDomains,
+			disallowedWildcardRequested,
+			deniedRequestedDomains: requestedNetworkDenied,
+			hasWildcardRequest: networkHasWildcard,
+			hasAdditionalNetwork,
+		} = networkEval;
 		const profile: ShellProtection["profile"] =
 			sandboxMode === "full-access" || escalated
 				? "full-access"
@@ -581,7 +647,7 @@ export const createShellAuthorizer = ({
 						env: resolvedLaunchEnv.env,
 						extraReadableDirs,
 					});
-		const protection: ShellProtection = Object.freeze({
+		const baseProtection: ShellProtection = Object.freeze({
 			profile,
 			root: workspace,
 			cwd,
@@ -599,8 +665,34 @@ export const createShellAuthorizer = ({
 			...(epochMatchesInvocation && shellEpoch?.shell.systemConfigIdentity
 				? { shellConfigIdentity: shellEpoch.shell.systemConfigIdentity }
 				: {}),
+			...(effectiveNetworkAllowDomains.length > 0
+				? {
+						networkAllowDomains: effectiveNetworkAllowDomains,
+						...(configuredNetworkDenyDomains.length > 0
+							? { networkDenyDomains: configuredNetworkDenyDomains }
+							: {}),
+					}
+				: {}),
+			...(pty ? { pty: true as const } : {}),
 			writeRoots,
 		});
+		const ptyHelper = pty ? resolveSandboxHelper(baseProtection) : undefined;
+		const protection: ShellProtection =
+			pty && ptyHelper
+				? Object.freeze({
+						...baseProtection,
+						ptyHelperFile: ptyHelper.file,
+					})
+				: baseProtection;
+		const ptyHelperCurrent = () => {
+			if (!pty) return true;
+			if (!ptyHelper) return false;
+			const helper = resolveSandboxHelper(protection);
+			return (
+				helper?.file === ptyHelper.file &&
+				helper.identity === ptyHelper.identity
+			);
+		};
 		const serviceLaunch =
 			serviceEnvironment && Object.keys(serviceEnvironment).length > 0
 				? prepareMcpServiceEnvironment(
@@ -678,8 +770,15 @@ export const createShellAuthorizer = ({
 				return undefined;
 			}
 		};
-		const knownCommands = effects.localRead ? bindKnownCommands() : undefined;
-		const localRead = effects.localRead && knownCommands !== undefined;
+		const knownCommands =
+			!pty && effectiveNetworkAllowDomains.length === 0 && effects.localRead
+				? bindKnownCommands()
+				: undefined;
+		const localRead =
+			!pty &&
+			effectiveNetworkAllowDomains.length === 0 &&
+			effects.localRead &&
+			knownCommands !== undefined;
 		const resource: Resource = Object.freeze(
 			escalated
 				? UNSANDBOXED_SHELL_RESOURCE
@@ -718,9 +817,13 @@ export const createShellAuthorizer = ({
 			operation: "invoke",
 			target: "shell.stdin",
 		});
+		const networkResources: Resource[] = effectiveNetworkAllowDomains.map(
+			(domain) => Object.freeze({ operation: "network", target: domain }),
+		);
 		const resources = Object.freeze([
 			resource,
 			...additional,
+			...networkResources,
 			...(stdin === "pipe" ? [stdinResource] : []),
 		]);
 		const isDevelopment = profile === "development";
@@ -754,9 +857,27 @@ export const createShellAuthorizer = ({
 			...forbiddenExtraWriteAncestors,
 			...canonicalPolicyPaths(extraReadOnlyPaths),
 		];
+		const networkCeilingResources: Resource[] =
+			input.origin === "child_agent" || operatorProbe
+				? []
+				: (authority.networkEgressCeiling ?? [])
+						.map((entry) =>
+							entry === NETWORK_CEILING_ANY
+								? NETWORK_CEILING_ANY
+								: normalizeNetworkDomainPattern(entry),
+						)
+						.filter((entry): entry is string => entry !== null)
+						.map((target) => Object.freeze({ operation: "network", target }));
+		const networkGrantResources: Resource[] =
+			allowPreApprovedNetworkBypass && !networkHasWildcard
+				? configuredNetworkAllowDomains.map((target) =>
+						Object.freeze({ operation: "network", target }),
+					)
+				: [];
 		const ceiling = Object.freeze([
 			...(workspacePolicy !== "forbid" ? [resource] : []),
 			...(stdinPolicy !== "forbid" ? [stdinResource] : []),
+			...networkCeilingResources,
 			...(input.origin === "child_agent"
 				? []
 				: additional.filter(
@@ -774,6 +895,7 @@ export const createShellAuthorizer = ({
 		const grant = Object.freeze([
 			...(workspacePolicy === "granted" ? [resource] : []),
 			...(stdinPolicy === "granted" ? [stdinResource] : []),
+			...networkGrantResources,
 		]);
 		const writeIdentities = extraWrite.map(directoryIdentity);
 		const confinedRuleScope =
@@ -781,7 +903,9 @@ export const createShellAuthorizer = ({
 			workspacePolicy === "granted" &&
 			(input.origin === "parent_agent" || input.origin === "operator") &&
 			stdin === "closed" &&
+			!pty &&
 			extraWrite.length === 0 &&
+			!hasAdditionalNetwork &&
 			!effects.humanOnly &&
 			!effects.indirectExecution &&
 			process.platform !== "win32" &&
@@ -1071,7 +1195,8 @@ export const createShellAuthorizer = ({
 			input.origin === "parent_agent" &&
 			profile !== "full-access" &&
 			stdin === "closed" &&
-			extraWrite.length === 0;
+			extraWrite.length === 0 &&
+			!hasAdditionalNetwork;
 		const launchRevision = ordinaryConfinedLaunch
 			? confinedLaunchRevision?.()
 			: undefined;
@@ -1211,7 +1336,13 @@ export const createShellAuthorizer = ({
 							)) ||
 						denyMatchStrings.some((command) => matchBashRule(rule, command)),
 				);
-			const explicitDeny = denyMatched ? "legacy_deny_rule" : undefined;
+			const explicitDeny = denyMatched
+				? "legacy_deny_rule"
+				: requestedNetworkDenied
+					? "network_domain_denied"
+					: disallowedWildcardRequested
+						? "network_wildcard_disallowed"
+						: undefined;
 			const reviewCategory = (
 				autoReview
 					? reviewCoverageDiagnostic === undefined
@@ -1225,6 +1356,7 @@ export const createShellAuthorizer = ({
 				input.origin === "ui_bang" && !destructive && !analysis.opaque;
 			return {
 				valid:
+					!invalidNetworkDomains &&
 					original.trim().length > 0 &&
 					!original.includes("\0") &&
 					Buffer.byteLength(original) <= 32 * 1024,
@@ -1241,6 +1373,7 @@ export const createShellAuthorizer = ({
 				enforceable:
 					additionalWriteAllowed &&
 					invocationIdentity !== undefined &&
+					(!pty || ptyHelper !== undefined) &&
 					supportsProtectedShell(
 						backend,
 						protection,
@@ -1268,12 +1401,18 @@ export const createShellAuthorizer = ({
 				requireAnalysis,
 				autoReview,
 				confinedAutoLaunch: autoLaunch,
+				workspaceGranted:
+					sandboxMode === "workspace-write" &&
+					authority.workspaceWrite === "granted",
+				...(networkHasWildcard ? { networkHasWildcard: true } : {}),
 				...(fullAccessImmediate ? { fullAccessAutoAllow: true } : {}),
 				...(reviewCategory ? { reviewCategory } : {}),
 				...(externalMutation
 					? { humanOnly: "external_mutation" as const }
 					: {}),
-				...(destructive ? { humanOnly: "destructive" as const } : {}),
+				...(destructive || (hasAdditionalNetwork && effects.hasDestructive)
+					? { humanOnly: "destructive" as const }
+					: {}),
 				...(matchedRule ? { launchRule: matchedRule } : {}),
 				...(service && input.trustedService
 					? { launchRule: "configured_mcp_service" }
@@ -1333,6 +1472,7 @@ export const createShellAuthorizer = ({
 								candidate.rule.executableIdentity)) &&
 					fileIdentity(invocation.executable) === invocationIdentity &&
 					serviceLauncherCurrent() &&
+					ptyHelperCurrent() &&
 					(!legacyTest ||
 						(bindBashCommand(
 							"bun",
@@ -1363,6 +1503,7 @@ export const createShellAuthorizer = ({
 			invocation,
 			serviceLaunch,
 			serviceLauncherCurrent,
+			ptyHelperCurrent,
 			aliasExpansion,
 			escalatedSnapshotFunctions,
 			analysis,
@@ -1371,6 +1512,7 @@ export const createShellAuthorizer = ({
 			effects,
 			profile,
 			protection,
+			networkHasWildcard,
 			knownCommands,
 			owner,
 			resources,
@@ -1395,8 +1537,10 @@ export const createShellAuthorizer = ({
 			input.signal?.aborted ||
 			input.detachedWait === true ||
 			(input.stdin ?? "closed") !== "closed" ||
+			input.pty === true ||
 			input.escalation !== undefined ||
 			(input.additionalWriteRoots?.length ?? 0) > 0 ||
+			(input.networkAllowDomains?.length ?? 0) > 0 ||
 			input.mcpServiceEnvironment !== undefined
 		) {
 			return "exclusive";
@@ -1434,12 +1578,14 @@ export const createShellAuthorizer = ({
 			invocation,
 			serviceLaunch,
 			serviceLauncherCurrent,
+			ptyHelperCurrent,
 			analysis,
 			effectiveAnalysisForEffects,
 			invocationIdentity,
 			effects,
 			profile,
 			protection,
+			networkHasWildcard,
 			owner,
 			resources,
 			candidate,
@@ -1533,7 +1679,7 @@ export const createShellAuthorizer = ({
 			evaluate,
 			stillCurrent,
 			preview: () =>
-				`${safePreview(invocation).replaceAll("\n", "\n  ")}${escalated && extraProtectedPaths.length > 0 ? "\nWarning: Configured protected paths are not enforced for this unsandboxed command." : ""}\n\nWorking directory: ${cwd}\nStdin: ${stdin}\n${escalated ? "OS sandbox off for this command only. It runs as your user with your files, credentials, environment and network; the next command uses the sandbox again." : profile === "full-access" ? "OS sandbox off. The command can access files and the network as your user." : "Network: off"}${profile === "development" ? "\nIn-place edits to ordinary files with existing hard links are visible through those links." : ""}${serviceLaunch ? `\nMCP environment keys: ${serviceLaunch.names.join(", ")}` : ""}`,
+				`${safePreview(invocation).replaceAll("\n", "\n  ")}${escalated && extraProtectedPaths.length > 0 ? "\nWarning: Configured protected paths are not enforced for this unsandboxed command." : ""}${networkHasWildcard ? "\nWarning: Wildcard network domain grants access to any subdomain matching the pattern." : ""}\n\nWorking directory: ${cwd}\nStdin: ${stdin}${protection.pty ? "\nTerminal: PTY (stderr merged into stdout)" : ""}\n${escalated ? "OS sandbox off for this command only. It runs as your user with your files, credentials, environment and network; the next command uses the sandbox again." : profile === "full-access" ? "OS sandbox off. The command can access files and the network as your user." : protection.networkAllowDomains?.length ? `Network: scoped proxy only (allowed domains: ${protection.networkAllowDomains.join(", ")}; direct network & private IPs blocked)` : "Network: off"}${profile === "development" ? "\nIn-place edits to ordinary files with existing hard links are visible through those links." : ""}${serviceLaunch ? `\nMCP environment keys: ${serviceLaunch.names.join(", ")}` : ""}`,
 			signal: input.signal,
 			reviewRetryKey: JSON.stringify([invocation, cwd, profile, resources]),
 			reviewRetryEvidenceKey: input.reviewHistory
@@ -1568,51 +1714,99 @@ export const createShellAuthorizer = ({
 			...(input.onApprovalWaitMs
 				? { onApprovalWaitMs: input.onApprovalWaitMs }
 				: {}),
-			execute: (consume, saveScope) =>
-				execute((taskId) => {
-					const reliedOnRule = getReliedOnRule();
-					const boundLaunch = candidate && (saveScope || reliedOnRule);
-					if (
-						boundLaunch &&
-						backend.supportsExactLaunchBinding?.(candidate, protection) !== true
-					)
-						throw new Error("approval_expired");
-					if (
-						legacyTest &&
-						reliedOnRule === legacyTest.rule.id &&
-						backend.supportsLaunchBinding?.(legacyTest, protection) !== true
-					)
-						throw new Error("approval_expired");
-					const launch = boundLaunch ? candidate.invocation : invocation;
-					if (!supportsProtectedShell(backend, protection, launch))
-						throw new Error("sandbox_unavailable");
-					if (
-						serviceLaunch &&
-						!supportsProtectedShell(
-							backend,
-							protection,
-							serviceLaunch.invocation,
-						)
-					)
-						throw new Error("sandbox_unavailable");
-					if (!serviceLauncherCurrent()) throw new Error("approval_expired");
-					consume({ taskId });
-					const child = backend.launch(
-						serviceLaunch?.invocation ?? launch,
-						protection,
-					);
-					if (serviceLaunch) {
-						if (!child.stdin) {
-							terminateChild(child, "SIGTERM");
-							throw new Error("Protected MCP stdin is unavailable");
+			execute: async (consume, saveScope) => {
+				let egressProxy: NetworkEgressProxyHandle | undefined;
+				let proxyAttached = false;
+				if (
+					protection.profile !== "full-access" &&
+					(protection.networkAllowDomains?.length ?? 0) > 0
+				) {
+					const startProxy = startEgressProxy ?? startNetworkEgressProxy;
+					egressProxy = await startProxy({
+						allowDomains: protection.networkAllowDomains ?? [],
+						denyDomains: protection.networkDenyDomains ?? [],
+					});
+				}
+				try {
+					return await execute((taskId) => {
+						if (egressProxy && !stillCurrent()) {
+							throw new Error("approval_expired");
 						}
-						const input = child.stdin;
-						input.once("error", () => input.destroy());
-						input.write(serviceLaunch.frame);
+						const reliedOnRule = getReliedOnRule();
+						const boundLaunch = candidate && (saveScope || reliedOnRule);
+						if (
+							boundLaunch &&
+							backend.supportsExactLaunchBinding?.(candidate, protection) !==
+								true
+						)
+							throw new Error("approval_expired");
+						if (
+							legacyTest &&
+							reliedOnRule === legacyTest.rule.id &&
+							backend.supportsLaunchBinding?.(legacyTest, protection) !== true
+						)
+							throw new Error("approval_expired");
+						const launchProtection: ShellProtection = egressProxy
+							? Object.freeze({
+									...protection,
+									networkProxyPort: egressProxy.port,
+								})
+							: protection;
+						const launch = boundLaunch ? candidate.invocation : invocation;
+						if (!supportsProtectedShell(backend, launchProtection, launch))
+							throw new Error("sandbox_unavailable");
+						if (
+							serviceLaunch &&
+							!supportsProtectedShell(
+								backend,
+								launchProtection,
+								serviceLaunch.invocation,
+							)
+						)
+							throw new Error("sandbox_unavailable");
+						if (!serviceLauncherCurrent()) throw new Error("approval_expired");
+						if (!ptyHelperCurrent()) throw new Error("approval_expired");
+						consume({ taskId });
+						const child = backend.launch(
+							serviceLaunch?.invocation ?? launch,
+							launchProtection,
+						);
+						if (egressProxy) {
+							proxyAttached = attachNetworkEgressProxy(child, egressProxy);
+						}
+						if (serviceLaunch) {
+							if (!child.stdin) {
+								terminateChild(child, "SIGTERM");
+								throw new Error("Protected MCP stdin is unavailable");
+							}
+							const input = child.stdin;
+							input.once("error", () => input.destroy());
+							input.write(serviceLaunch.frame);
+						}
+						return child;
+					});
+				} finally {
+					if (egressProxy && !proxyAttached) {
+						// Best-effort cleanup of an unused ephemeral proxy if launch aborted.
+						await egressProxy.close().catch(() => undefined);
 					}
-					return child;
-				}),
+				}
+			},
 		});
 	};
-	return Object.assign(authorize, { classifyConcurrency });
+	const configuredNetworkAllowDomains = Object.freeze(
+		[
+			...new Set(
+				(shellNetworkPolicy?.allowDomains ?? [])
+					.map((entry) => normalizeNetworkDomainPattern(entry))
+					.filter((entry): entry is string => entry !== null),
+			),
+		].sort(),
+	);
+	return Object.assign(authorize, {
+		classifyConcurrency,
+		...(configuredNetworkAllowDomains.length > 0
+			? { configuredNetworkAllowDomains }
+			: {}),
+	});
 };

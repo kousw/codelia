@@ -20,15 +20,18 @@ import {
 	MAX_MXC_FRAME_BYTES,
 	type MxcFilesystemSpec,
 	probeMxcLauncher,
+	probeMxcProxySupport,
 	resolveMxcLauncher,
 } from "./mxc-launcher";
+import { MANAGED_PROXY_ENV_KEYS } from "./network-egress";
 import { findProtectedAliases, hasReadOnlyAliases } from "./protected-aliases";
 import { resolveReservedTarget, resourceContainsPath } from "./resource-paths";
 import { type ShellInvocation, shellInvocationArgs } from "./shell-analysis";
-import type {
-	ProtectedShellBackend,
-	ShellChild,
-	ShellProtection,
+import {
+	type ProtectedShellBackend,
+	type ShellChild,
+	type ShellProtection,
+	wrapPtyLaunch,
 } from "./shell-backend";
 import { shellPathForLaunch } from "./shell-path";
 import {
@@ -569,8 +572,12 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 	readonly supportsReadOnlyPaths = true;
 	readonly supportsHomeDotProtection = true;
 	readonly supportsCommandBinding = true;
+	readonly supportsNetworkEgressProxy = true;
+	// Linux MXC PTY remains fail-closed until live Linux CI e2e verification of
+	// bwrap devpts + seccomp TIOCSCTTY behavior is in place.
 	readonly exactLaunchBindingId = "codelia.linux.mxc/v2";
 	private verifiedProbeKey: string | undefined;
+	private verifiedProxyProbeKey: string | undefined;
 
 	private validatePolicy(
 		policy: ShellProtection,
@@ -608,16 +615,41 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 	supports(policy: ShellProtection): boolean {
 		if (process.platform !== "linux" || process.getuid?.() === 0) return false;
 		try {
-			this.validatePolicy(policy, "/tmp/codelia-mxc-probe", true);
+			const ptyHelper = policy.pty ? resolveSandboxHelper(policy) : undefined;
+			if (
+				policy.pty &&
+				(!ptyHelper ||
+					(policy.ptyHelperFile && ptyHelper.file !== policy.ptyHelperFile))
+			) {
+				return false;
+			}
+			this.validatePolicy(
+				policy,
+				"/tmp/codelia-mxc-probe",
+				true,
+				ptyHelper?.file,
+			);
 			const helper = resolveMxcLauncher(policy);
 			const bwrap = resolveLinuxBwrap();
 			const sh = resolveLinuxSystemSh();
 			if (!helper || !bwrap || !sh) return false;
 			const probeKey = `${helper.identity}|${bwrap.identity}|${sh.identity}`;
-			if (this.verifiedProbeKey === probeKey) return true;
-			// Only cache successful probes so transient timeouts remain retryable.
-			if (!probeMxcLauncher(helper, { bwrapPath: bwrap.file })) return false;
-			this.verifiedProbeKey = probeKey;
+			if (this.verifiedProbeKey !== probeKey) {
+				// Only cache successful probes so transient timeouts remain retryable.
+				if (!probeMxcLauncher(helper, { bwrapPath: bwrap.file })) return false;
+				this.verifiedProbeKey = probeKey;
+			}
+			if (
+				(policy.networkAllowDomains?.length ?? 0) > 0 ||
+				policy.networkProxyPort !== undefined
+			) {
+				if (this.verifiedProxyProbeKey !== probeKey) {
+					if (!probeMxcProxySupport(helper, { bwrapPath: bwrap.file })) {
+						return false;
+					}
+					this.verifiedProxyProbeKey = probeKey;
+				}
+			}
 			return true;
 		} catch {
 			return false;
@@ -625,6 +657,15 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 	}
 
 	private helperFile(invocation: ShellInvocation, policy: ShellProtection) {
+		if (policy.pty) {
+			const helper = resolveSandboxHelper(policy);
+			if (
+				helper &&
+				(!policy.ptyHelperFile || helper.file === policy.ptyHelperFile)
+			) {
+				return helper.file;
+			}
+		}
 		if (
 			invocation.kind === "argv" &&
 			path.basename(invocation.executable) === "codelia-helper" &&
@@ -660,11 +701,19 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 	): boolean {
 		if (process.platform !== "linux" || process.getuid?.() === 0) return false;
 		try {
+			const ptyHelper = policy.pty ? resolveSandboxHelper(policy) : undefined;
+			if (
+				policy.pty &&
+				(!ptyHelper ||
+					(policy.ptyHelperFile && ptyHelper.file !== policy.ptyHelperFile))
+			) {
+				return false;
+			}
 			this.validatePolicy(
 				policy,
 				"/tmp/codelia-mxc-probe",
 				true,
-				undefined,
+				ptyHelper?.file,
 				options?.extraReadableDirs,
 			);
 			const helper = resolveMxcLauncher(policy);
@@ -672,7 +721,14 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 			const sh = resolveLinuxSystemSh();
 			if (!helper || !bwrap || !sh) return false;
 			const probeKey = `${helper.identity}|${bwrap.identity}|${sh.identity}`;
-			return this.verifiedProbeKey === probeKey;
+			if (this.verifiedProbeKey !== probeKey) return false;
+			if (
+				(policy.networkAllowDomains?.length ?? 0) > 0 ||
+				policy.networkProxyPort !== undefined
+			) {
+				return this.verifiedProxyProbeKey === probeKey;
+			}
+			return true;
 		} catch {
 			return false;
 		}
@@ -709,10 +765,16 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 			)
 				throw new Error("sandbox_unavailable");
 			const envKey = policy.launchEnvId ?? policy.envDigest;
-			const resolvedEnv = envKey
+			const baseResolvedEnv = envKey
 				? resolveRegisteredLaunchBundle(envKey).env
 				: { LANG: defaultUtf8Locale("linux") };
-			const args =
+			const resolvedEnv: Record<string, string> = { ...baseResolvedEnv };
+			if (policy.networkProxyPort !== undefined) {
+				// Leave proxy environment management to mxc-sdk so container-routable
+				// 10.0.2.2:<port> variables are never overwritten by sourced env files.
+				for (const key of MANAGED_PROXY_ENV_KEYS) delete resolvedEnv[key];
+			}
+			const baseArgs =
 				invocation.kind === "source" &&
 				policy.snapshotDigest &&
 				invocation.dialect !== "unsupported"
@@ -727,14 +789,18 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 							}).args,
 						]
 					: shellInvocationArgs(invocation);
+			const wrapped = wrapPtyLaunch(invocation.executable, baseArgs, policy);
 			const child = launchMxc(
 				helper,
 				{
-					executable: invocation.executable,
-					args,
+					executable: wrapped.executable,
+					args: wrapped.args,
 					cwd: policy.cwd,
 					filesystem,
 					bwrap_path: bwrap.file,
+					...(policy.networkProxyPort !== undefined
+						? { network_proxy_port: policy.networkProxyPort }
+						: {}),
 					scratch,
 					path: shellPathForLaunch(policy.binPaths),
 					home: os.homedir(),

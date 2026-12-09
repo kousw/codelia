@@ -187,7 +187,7 @@ the stateless chat boundary.
 Chat timing starts before SDK stream setup. Thought-step starts mark observed
 generation activity separately from first nonempty text/tool output, including
 step-start snapshots; `interaction.completed` freezes timing. Runtime fixtures
-in `packages/runtime/tests/google-metrics.test.ts` verify normalized reasoning
+in `packages/runtime/tests/provider-metrics.test.ts` verify normalized reasoning
 usage and usable TPS together. Without an observed thought marker,
 reasoning-bearing TPS remains unavailable. These fixtures do not establish
 provider-side decode throughput or live timing accuracy.

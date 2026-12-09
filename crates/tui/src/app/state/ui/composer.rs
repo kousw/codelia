@@ -104,8 +104,8 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/mcp",
-        usage: "/mcp [server-id]",
-        summary: "Show MCP server status",
+        usage: "/mcp [server-id | configured | reload [server-id]]",
+        summary: "Show or reload MCP servers",
     },
     SlashCommandSpec {
         command: "/logout",

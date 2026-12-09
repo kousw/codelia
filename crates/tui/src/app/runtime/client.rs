@@ -7,9 +7,9 @@ use crate::protocol::{
     PROTOCOL_VERSION,
 };
 use crate::protocol::{
-    ContextInspectParams, McpListParams, McpListScope, ShellExecParams, ShellTaskIdParams,
-    ShellWaitParams, SkillsListParams, TaskIdParams, TaskListParams, TelemetryGetParams,
-    ToolCallParams,
+    ContextInspectParams, McpListParams, McpListScope, McpReloadParams, ShellExecParams,
+    ShellTaskIdParams, ShellWaitParams, SkillsListParams, TaskIdParams, TaskListParams,
+    TelemetryGetParams, ToolCallParams,
 };
 use crate::protocol::{ModelListParams, ModelReasoningLevel, ModelSelectionSource, ModelSetParams};
 use crate::protocol::{UiConfirmResult, UiPickResult, UiPromptResult};
@@ -691,6 +691,17 @@ pub fn send_mcp_list(tx: &mut dyn RuntimeTx, id: &str, scope: Option<&str>) -> s
         scope: scope.map(|scope| McpListScope::from(scope.to_owned())),
     };
     send_request::<methods::McpList>(tx, id, &params)
+}
+
+pub fn send_mcp_reload(
+    tx: &mut dyn RuntimeTx,
+    id: &str,
+    server_id: Option<&str>,
+) -> std::io::Result<()> {
+    let params = McpReloadParams {
+        server_id: server_id.map(str::to_owned),
+    };
+    send_request::<methods::McpReload>(tx, id, &params)
 }
 
 pub fn send_context_inspect(

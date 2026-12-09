@@ -180,6 +180,26 @@ Allowed values for `experimental.openai.websocket_mode`:
 - `auto`
 - `on`
 
+### `shell`
+
+Configure confined shell behavior. `shell.network` is read **only from verified user-owned global `config.json`** (project `.codelia/config.json` entries are ignored).
+
+```json
+{
+  "version": 1,
+  "shell": {
+    "network": {
+      "allow_domains": ["registry.npmjs.org", "*.githubusercontent.com"],
+      "deny_domains": ["evil.githubusercontent.com"]
+    }
+  }
+}
+```
+
+`shell.network` fields:
+- `allow_domains`: public ASCII DNS hostnames or subdomain wildcards (`*.example.com`, at least two labels) that pre-approve explicit non-wildcard `network_allow_domains` requests on non-opaque, non-destructive, non-`external_mutation` confined shell commands via Codelia's ephemeral loopback HTTP/HTTPS `CONNECT` egress proxy (never attached implicitly to offline commands). IP literals, `localhost`, `.local`, `.internal`, ports, schemes, and disallowed shared-hosting wildcards (such as `*.github.io` or `*.amazonaws.com`) are rejected.
+- `deny_domains`: domain patterns blocked before confirmation and enforced by the proxy ahead of `allow_domains` (can carve out exceptions from broader wildcard allows).
+
 ### `permissions`
 
 Explicit deny rules apply across all sandbox modes (including `full-access`). Shell deny rules match direct commands, transparent wrapper-prefixed invocations (`env`, `timeout`, `time`, `nice`, `nohup`, `command`, `builtin`, `sudo`, etc.), and parsed inline `-c` shell scripts. Save new launch rules through the structured approval screen. Positive entries in old config files are migration data.
@@ -198,18 +218,27 @@ Rule fields:
 - `command`
 - `command_glob`
 - `skill_name`
+- `mcp_server` (exact MCP server id when `tool` is `"mcp"`)
+- `mcp_tool` (exact tool name or glob such as `"list_*"` when `tool` is `"mcp"`)
 
 ### `mcp`
 
-Configure MCP servers.
+Configure MCP servers and deferred tool discovery.
 
 ```json
 {
   "version": 1,
   "mcp": {
+    "tool_discovery": {
+      "mode": "auto",
+      "eager_threshold": 12,
+      "catalog": { "max_entries": 100, "max_bytes": 16384 },
+      "search": { "default_limit": 8, "max_limit": 20 }
+    },
     "servers": {
       "local-demo": {
         "transport": "stdio",
+        "tool_loading": "auto",
         "command": "uvx",
         "args": ["my-mcp"]
       },

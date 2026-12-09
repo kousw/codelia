@@ -671,6 +671,17 @@
 			},
 			"capability": "supports_mcp_list"
 		},
+		"mcp.reload": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/McpReloadParams"
+			},
+			"result": {
+				"$ref": "#/$defs/McpReloadResult"
+			},
+			"capability": "supports_mcp_reload"
+		},
 		"skills.list": {
 			"kind": "request",
 			"from": "ui",
@@ -4005,6 +4016,15 @@
 				"state": {
 					"$ref": "#/$defs/McpServerState"
 				},
+				"loaded": {
+					"type": "boolean"
+				},
+				"tool_loading": {
+					"$ref": "#/$defs/McpServerToolLoading"
+				},
+				"dirty": {
+					"type": "boolean"
+				},
 				"tools": {
 					"type": "integer",
 					"minimum": -9007199254740991,
@@ -4024,14 +4044,54 @@
 				"state"
 			]
 		},
+		"McpReloadParams": {
+			"type": "object",
+			"properties": {
+				"server_id": {
+					"type": "string"
+				}
+			}
+		},
+		"McpReloadResult": {
+			"type": "object",
+			"properties": {
+				"servers": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/McpListServer"
+					}
+				},
+				"reloaded": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"deferred_agent_update": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"servers",
+				"reloaded"
+			]
+		},
 		"McpServerState": {
 			"type": "string",
 			"enum": [
 				"disabled",
+				"unloaded",
 				"connecting",
 				"auth_required",
 				"ready",
 				"error"
+			]
+		},
+		"McpServerToolLoading": {
+			"type": "string",
+			"enum": [
+				"eager",
+				"deferred"
 			]
 		},
 		"McpServerTransport": {
@@ -4457,6 +4517,12 @@
 				},
 				"skill_name": {
 					"type": "string"
+				},
+				"mcp_server": {
+					"type": "string"
+				},
+				"mcp_tool": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -4484,6 +4550,12 @@
 					"type": "string"
 				},
 				"skill_name": {
+					"type": "string"
+				},
+				"mcp_server": {
+					"type": "string"
+				},
+				"mcp_tool": {
 					"type": "string"
 				}
 			},
@@ -5957,6 +6029,9 @@
 					"type": "boolean"
 				},
 				"supports_mcp_list": {
+					"type": "boolean"
+				},
+				"supports_mcp_reload": {
 					"type": "boolean"
 				},
 				"supports_skills_list": {
@@ -8278,6 +8353,9 @@
 			"properties": {
 				"approval": {
 					"type": "boolean"
+				},
+				"approval_subject": {
+					"type": "string"
 				},
 				"escalation": {
 					"type": "string",

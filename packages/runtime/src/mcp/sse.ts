@@ -40,9 +40,30 @@ const matchesRequestId = (
 		: false;
 };
 
+const forwardSseNotifications = (
+	value: unknown,
+	onNotification?: (notification: { method: string; params?: unknown }) => void,
+): void => {
+	if (!onNotification) return;
+	if (Array.isArray(value)) {
+		for (const entry of value) {
+			forwardSseNotifications(entry, onNotification);
+		}
+		return;
+	}
+	if (!isRecord(value)) return;
+	if (
+		(value.id === undefined || value.id === null) &&
+		typeof value.method === "string"
+	) {
+		onNotification({ method: value.method, params: value.params });
+	}
+};
+
 const readSseBody = async (
 	response: Response,
 	expectedRequestId?: string,
+	onNotification?: (notification: { method: string; params?: unknown }) => void,
 ): Promise<unknown> => {
 	if (!expectedRequestId) {
 		// Notifications don't require parsing a response body.
@@ -67,6 +88,7 @@ const readSseBody = async (
 					matchedValue = parsed;
 					return;
 				}
+				forwardSseNotifications(parsed, onNotification);
 				messages.push(parsed);
 			} catch (error) {
 				parseFailure =
@@ -111,9 +133,10 @@ const readSseBody = async (
 export const readJsonBody = async (
 	response: Response,
 	expectedRequestId?: string,
+	onNotification?: (notification: { method: string; params?: unknown }) => void,
 ): Promise<unknown> => {
 	if (isEventStreamResponse(response)) {
-		return readSseBody(response, expectedRequestId);
+		return readSseBody(response, expectedRequestId, onNotification);
 	}
 	const text = await response.text();
 	if (!text.trim()) return null;

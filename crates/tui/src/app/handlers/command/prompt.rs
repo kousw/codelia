@@ -115,16 +115,21 @@ fn dispatch_prompt_submission(
     app.last_assistant_text = None;
     push_user_prompt_lines(app, submission);
     app.update_run_status("starting".to_string());
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), PendingRpc::RunStart);
-    if let Err(error) = send_run_start(
+    let session_id = app.runtime_info.session_id.clone();
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
         tx,
-        &id,
-        app.runtime_info.session_id.as_deref(),
-        submission.input_payload.clone(),
-        false,
+        PendingRpc::RunStart,
+        |tx, id| {
+            send_run_start(
+                tx,
+                id,
+                session_id.as_deref(),
+                submission.input_payload.clone(),
+                false,
+            )
+        },
     ) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::RunStart);
         app.update_run_status("error".to_string());
         app.push_error_report("send error", error.to_string());
         return false;

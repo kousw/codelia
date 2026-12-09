@@ -3,7 +3,11 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { mxcLifecycle } from "../permissions/mxc-launcher";
 import type { ShellChild } from "../permissions/shell-backend";
-import type { McpClient, McpRequestOptions } from "./client";
+import type {
+	McpClient,
+	McpRequestOptions,
+	McpServerNotification,
+} from "./client";
 import {
 	buildCancelParams,
 	CANCELLED_METHOD,
@@ -30,6 +34,12 @@ export type StdioClientOptions = {
 	cwd?: string;
 	env?: Record<string, string>;
 	log: (message: string) => void;
+	onNotification?: (notification: McpServerNotification) => void;
+	onExit?: (info: {
+		code: number | null;
+		signal: NodeJS.Signals | null;
+		expected: boolean;
+	}) => void;
 };
 
 export class StdioMcpClient implements McpClient {
@@ -74,7 +84,7 @@ export class StdioMcpClient implements McpClient {
 				);
 				return;
 			}
-			this.handleRpcResponse(parsed);
+			this.handleIncomingMessage(parsed);
 		});
 
 		const stderrReader = createInterface({ input: this.child.stderr });
@@ -99,6 +109,11 @@ export class StdioMcpClient implements McpClient {
 					`mcp stdio exited (${this.options.serverId}): code=${String(code)} signal=${String(signal)}`,
 				),
 			);
+			try {
+				this.options.onExit?.({ code, signal, expected: false });
+			} catch {
+				// Observer errors must not disrupt process cleanup.
+			}
 			void this.close().catch(() => {
 				this.options.log(
 					`mcp[${this.options.serverId}] process cleanup failed`,
@@ -107,10 +122,36 @@ export class StdioMcpClient implements McpClient {
 		});
 	}
 
-	private handleRpcResponse(value: unknown): void {
+	private handleIncomingMessage(value: unknown): void {
 		if (!isRecord(value)) return;
+		const hasId = value.id !== undefined && value.id !== null;
+		const method = typeof value.method === "string" ? value.method : undefined;
+		if (!hasId && method) {
+			try {
+				this.options.onNotification?.({ method, params: value.params });
+			} catch (error) {
+				this.options.log(
+					`mcp[${this.options.serverId}] notification handler error (${method}): ${describeError(error)}`,
+				);
+			}
+			return;
+		}
+		if (hasId && method) {
+			// Server-to-client requests are not supported; reply with -32601 so the server never stalls.
+			void this.writeJsonRpc({
+				jsonrpc: JSON_RPC_VERSION,
+				id: value.id,
+				error: {
+					code: -32601,
+					message: `Method not found: ${method}`,
+				},
+			}).catch(() => {
+				// Best-effort reply; stdio may already be closing.
+			});
+			return;
+		}
+		if (!hasId) return;
 		const message = value as JsonRpcResponse;
-		if (message.id === undefined || message.id === null) return;
 		const requestId = String(message.id);
 		const pending = this.pending.get(requestId);
 		if (!pending) return;

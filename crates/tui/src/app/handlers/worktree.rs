@@ -69,10 +69,7 @@ fn send(
     pending: PendingRpc,
     send: impl FnOnce(&mut dyn RuntimeTx, &str) -> io::Result<()>,
 ) {
-    let id = tx.next_id();
-    app.rpc_pending.insert(id.clone(), pending);
-    if let Err(error) = send(tx, &id) {
-        app.rpc_pending.take(&id);
+    if let Err(error) = super::send_tracked_rpc(&mut app.rpc_pending, tx, pending, send) {
         app.push_error_report("Send worktree request", error.to_string());
     }
 }

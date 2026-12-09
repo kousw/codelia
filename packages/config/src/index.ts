@@ -51,11 +51,28 @@ export type PermissionRule = {
 	command?: string;
 	command_glob?: string;
 	skill_name?: string;
+	mcp_server?: string;
+	mcp_tool?: string;
 };
 
 export type PermissionsConfig = {
 	allow?: PermissionRule[];
 	deny?: PermissionRule[];
+};
+
+export type McpToolLoadingMode = "auto" | "eager" | "deferred";
+
+export type McpToolDiscoveryConfig = {
+	mode?: McpToolLoadingMode;
+	eager_threshold?: number;
+	catalog?: {
+		max_entries?: number;
+		max_bytes?: number;
+	};
+	search?: {
+		default_limit?: number;
+		max_limit?: number;
+	};
 };
 
 export type McpServerConfig = {
@@ -68,6 +85,7 @@ export type McpServerConfig = {
 	url?: string;
 	headers?: Record<string, string>;
 	request_timeout_ms?: number;
+	tool_loading?: McpToolLoadingMode;
 	oauth?: {
 		authorization_url?: string;
 		token_url?: string;
@@ -80,6 +98,7 @@ export type McpServerConfig = {
 
 export type McpConfig = {
 	servers: Record<string, McpServerConfig>;
+	tool_discovery?: McpToolDiscoveryConfig;
 };
 
 export type SkillsConfig = {
@@ -203,11 +222,17 @@ export type ShellEnvConfig = {
 	set?: Record<string, string>;
 };
 
+export type ShellNetworkConfig = {
+	allow_domains?: string[];
+	deny_domains?: string[];
+};
+
 /** User-only shell execution settings; read from verified global config only. */
 export type ShellConfig = {
 	mode?: ShellMode;
 	snapshot?: ShellSnapshotConfig;
 	env?: ShellEnvConfig;
+	network?: ShellNetworkConfig;
 };
 
 export type CodeliaConfig = {
@@ -281,6 +306,20 @@ const pickPositiveInt = (value: unknown): number | undefined => {
 	return num;
 };
 
+const pickNonNegativeInt = (value: unknown): number | undefined => {
+	const num = pickNumber(value);
+	if (num === undefined) return undefined;
+	if (!Number.isInteger(num) || num < 0) return undefined;
+	return num;
+};
+
+const parseMcpToolLoadingMode = (
+	value: unknown,
+): McpToolLoadingMode | undefined =>
+	value === "auto" || value === "eager" || value === "deferred"
+		? value
+		: undefined;
+
 const pickStringArray = (value: unknown): string[] | undefined => {
 	if (!Array.isArray(value)) return undefined;
 	const values = value.filter(
@@ -328,11 +367,30 @@ const parsePermissionRule = (value: unknown): PermissionRule | null => {
 		rawSkillName && SKILL_NAME_PATTERN.test(rawSkillName)
 			? rawSkillName
 			: undefined;
+	const hasMcpServer =
+		Object.hasOwn(value, "mcp_server") && value.mcp_server !== undefined;
+	const rawMcpServer = pickString(value.mcp_server)?.trim();
+	const mcpServer =
+		rawMcpServer && MCP_SERVER_ID_PATTERN.test(rawMcpServer)
+			? rawMcpServer
+			: undefined;
+	if (hasMcpServer && !mcpServer) return null;
+
+	const hasMcpTool =
+		Object.hasOwn(value, "mcp_tool") && value.mcp_tool !== undefined;
+	const rawMcpTool = pickString(value.mcp_tool)?.trim();
+	const mcpTool =
+		rawMcpTool && rawMcpTool.length <= 128 && !/\s/.test(rawMcpTool)
+			? rawMcpTool
+			: undefined;
+	if (hasMcpTool && !mcpTool) return null;
 	return {
 		tool,
 		...(command ? { command } : {}),
 		...(commandGlob ? { command_glob: commandGlob } : {}),
 		...(skillName ? { skill_name: skillName } : {}),
+		...(mcpServer ? { mcp_server: mcpServer } : {}),
+		...(mcpTool ? { mcp_tool: mcpTool } : {}),
 	};
 };
 
@@ -358,6 +416,7 @@ const parseMcpServerConfig = (value: unknown): McpServerConfig | null => {
 	if (!transport) return null;
 	const enabled = pickBoolean(value.enabled);
 	const requestTimeoutMs = pickNumber(value.request_timeout_ms);
+	const toolLoading = parseMcpToolLoadingMode(value.tool_loading);
 	const oauth = isRecord(value.oauth)
 		? {
 				...(pickString(value.oauth.authorization_url)
@@ -397,6 +456,7 @@ const parseMcpServerConfig = (value: unknown): McpServerConfig | null => {
 			...(requestTimeoutMs !== undefined
 				? { request_timeout_ms: requestTimeoutMs }
 				: {}),
+			...(toolLoading ? { tool_loading: toolLoading } : {}),
 			...(oauth && Object.keys(oauth).length ? { oauth } : {}),
 		};
 	}
@@ -417,24 +477,68 @@ const parseMcpServerConfig = (value: unknown): McpServerConfig | null => {
 		...(requestTimeoutMs !== undefined
 			? { request_timeout_ms: requestTimeoutMs }
 			: {}),
+		...(toolLoading ? { tool_loading: toolLoading } : {}),
 		...(oauth && Object.keys(oauth).length ? { oauth } : {}),
 	};
 };
 
+const parseMcpToolDiscoveryConfig = (
+	value: unknown,
+): McpToolDiscoveryConfig | undefined => {
+	if (!isRecord(value)) return undefined;
+	const mode = parseMcpToolLoadingMode(value.mode);
+	const eagerThreshold = pickNonNegativeInt(value.eager_threshold);
+	const catalog = isRecord(value.catalog)
+		? {
+				...(pickPositiveInt(value.catalog.max_entries) !== undefined
+					? { max_entries: pickPositiveInt(value.catalog.max_entries) }
+					: {}),
+				...(pickPositiveInt(value.catalog.max_bytes) !== undefined
+					? { max_bytes: pickPositiveInt(value.catalog.max_bytes) }
+					: {}),
+			}
+		: undefined;
+	const search = isRecord(value.search)
+		? {
+				...(pickPositiveInt(value.search.default_limit) !== undefined
+					? { default_limit: pickPositiveInt(value.search.default_limit) }
+					: {}),
+				...(pickPositiveInt(value.search.max_limit) !== undefined
+					? { max_limit: pickPositiveInt(value.search.max_limit) }
+					: {}),
+			}
+		: undefined;
+	const result: McpToolDiscoveryConfig = {
+		...(mode ? { mode } : {}),
+		...(eagerThreshold !== undefined
+			? { eager_threshold: eagerThreshold }
+			: {}),
+		...(catalog && Object.keys(catalog).length > 0 ? { catalog } : {}),
+		...(search && Object.keys(search).length > 0 ? { search } : {}),
+	};
+	return Object.keys(result).length > 0 ? result : undefined;
+};
+
 const parseMcpConfig = (value: unknown): McpConfig | undefined => {
-	if (!isRecord(value) || !isRecord(value.servers)) return undefined;
+	if (!isRecord(value)) return undefined;
 	const servers: Record<string, McpServerConfig> = {};
-	for (const [serverId, serverValue] of Object.entries(value.servers)) {
-		if (!MCP_SERVER_ID_PATTERN.test(serverId)) {
-			continue;
-		}
-		const parsed = parseMcpServerConfig(serverValue);
-		if (parsed) {
-			servers[serverId] = parsed;
+	if (isRecord(value.servers)) {
+		for (const [serverId, serverValue] of Object.entries(value.servers)) {
+			if (!MCP_SERVER_ID_PATTERN.test(serverId)) {
+				continue;
+			}
+			const parsed = parseMcpServerConfig(serverValue);
+			if (parsed) {
+				servers[serverId] = parsed;
+			}
 		}
 	}
-	if (!Object.keys(servers).length) return undefined;
-	return { servers };
+	const toolDiscovery = parseMcpToolDiscoveryConfig(value.tool_discovery);
+	if (!Object.keys(servers).length && !toolDiscovery) return undefined;
+	return {
+		servers,
+		...(toolDiscovery ? { tool_discovery: toolDiscovery } : {}),
+	};
 };
 
 const parseSkillsConfig = (value: unknown): SkillsConfig | undefined => {
@@ -859,6 +963,74 @@ function parseShellEnvKeyList(
 	return result;
 }
 
+const SHELL_DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const RESERVED_LOCAL_DOMAIN_SUFFIXES = [".localhost", ".local", ".internal"];
+
+/**
+ * Normalize and strictly validate a domain pattern for confined network egress.
+ * Accepts exact ASCII DNS hostnames (`registry.npmjs.org`) and subdomain
+ * wildcards (`*.githubusercontent.com`), requiring at least two domain labels
+ * and rejecting IP literals, localhost, `.local`, `.internal`, ports, schemes,
+ * and control characters.
+ */
+export const normalizeShellNetworkDomainPattern = (
+	raw: string,
+): string | null => {
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed || trimmed.length > 253) return null;
+	if (/[/?#@:\s\\]/.test(trimmed)) return null;
+	for (const ch of trimmed) {
+		if (ch < " " || ch === "\x7f") return null;
+	}
+	const wildcard = trimmed.startsWith("*.");
+	const body = (wildcard ? trimmed.slice(2) : trimmed).replace(/\.$/, "");
+	if (!body || body.length > 253 || body.includes("*")) return null;
+	if (
+		body === "localhost" ||
+		RESERVED_LOCAL_DOMAIN_SUFFIXES.some((suffix) => body.endsWith(suffix))
+	) {
+		return null;
+	}
+	const labels = body.split(".");
+	// Require at least two labels (e.g. example.com or *.example.com) so bare
+	// wildcards or single-label TLDs cannot be configured.
+	if (labels.length < 2) return null;
+	if (labels.some((label) => !SHELL_DOMAIN_LABEL_PATTERN.test(label))) {
+		return null;
+	}
+	// Reject numeric-only final label (catches decimal/octal IPv4 literals).
+	if (/^\d+$/.test(labels[labels.length - 1] ?? "")) return null;
+	return wildcard ? `*.${body}` : body;
+};
+
+function parseShellNetworkDomainList(
+	value: unknown,
+	field: string,
+	source: string,
+): string[] {
+	if (!Array.isArray(value)) {
+		throw new Error(`${source}: ${field} must be an array of domain patterns`);
+	}
+	const seen = new Set<string>();
+	const result: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string") {
+			throw new Error(`${source}: ${field} entries must be domain strings`);
+		}
+		const normalized = normalizeShellNetworkDomainPattern(entry);
+		if (!normalized) {
+			throw new Error(
+				`${source}: ${field} entry "${entry}" must be a valid public domain or *.domain pattern`,
+			);
+		}
+		if (!seen.has(normalized)) {
+			seen.add(normalized);
+			result.push(normalized);
+		}
+	}
+	return result;
+}
+
 function parseShellConfig(value: unknown, source: string): ShellConfig {
 	if (!isRecord(value)) throw new Error(`${source}: shell must be an object`);
 	const config: ShellConfig = {};
@@ -955,6 +1127,26 @@ function parseShellConfig(value: unknown, source: string): ShellConfig {
 			env.set = set;
 		}
 		config.env = env;
+	}
+	if (value.network !== undefined) {
+		if (!isRecord(value.network))
+			throw new Error(`${source}: shell.network must be an object`);
+		const network: ShellNetworkConfig = {};
+		if (value.network.allow_domains !== undefined) {
+			network.allow_domains = parseShellNetworkDomainList(
+				value.network.allow_domains,
+				"shell.network.allow_domains",
+				source,
+			);
+		}
+		if (value.network.deny_domains !== undefined) {
+			network.deny_domains = parseShellNetworkDomainList(
+				value.network.deny_domains,
+				"shell.network.deny_domains",
+				source,
+			);
+		}
+		config.network = network;
 	}
 	return config;
 }
@@ -1124,12 +1316,38 @@ export class ConfigRegistry {
 					}
 				}
 			}
-			if (layer?.mcp?.servers) {
+			if (layer?.mcp) {
+				const nextDiscovery = layer.mcp.tool_discovery;
+				const prevDiscovery = merged.mcp?.tool_discovery;
+				const mergedDiscovery: McpToolDiscoveryConfig | undefined =
+					prevDiscovery || nextDiscovery
+						? {
+								...(prevDiscovery ?? {}),
+								...(nextDiscovery ?? {}),
+								...(prevDiscovery?.catalog || nextDiscovery?.catalog
+									? {
+											catalog: {
+												...(prevDiscovery?.catalog ?? {}),
+												...(nextDiscovery?.catalog ?? {}),
+											},
+										}
+									: {}),
+								...(prevDiscovery?.search || nextDiscovery?.search
+									? {
+											search: {
+												...(prevDiscovery?.search ?? {}),
+												...(nextDiscovery?.search ?? {}),
+											},
+										}
+									: {}),
+							}
+						: undefined;
 				merged.mcp = {
 					servers: {
 						...(merged.mcp?.servers ?? {}),
-						...layer.mcp.servers,
+						...(layer.mcp.servers ?? {}),
 					},
+					...(mergedDiscovery ? { tool_discovery: mergedDiscovery } : {}),
 				};
 			}
 			if (layer?.agents) {

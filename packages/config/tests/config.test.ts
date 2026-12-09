@@ -132,6 +132,38 @@ describe("@codelia/config", () => {
 		expect(parsed.permissions?.allow).toEqual([{ tool: "skill_load" }]);
 	});
 
+	test("parseConfig parses valid mcp_server/mcp_tool rules and rejects rules with invalid MCP fields", () => {
+		const parsed = parseConfig(
+			{
+				version: CONFIG_VERSION,
+				permissions: {
+					allow: [
+						{ tool: "mcp", mcp_server: "github" },
+						{ tool: "mcp", mcp_server: "github", mcp_tool: "list_*" },
+						{ tool: "mcp", mcp_server: "bad server!" },
+						{ tool: "mcp", mcp_server: "github", mcp_tool: "with space" },
+					],
+					deny: [
+						{ tool: "mcp", mcp_server: "prod-db", mcp_tool: "drop_*" },
+						{ tool: "mcp_*" },
+					],
+				},
+			},
+			"test.json",
+		);
+
+		expect(parsed.permissions).toEqual({
+			allow: [
+				{ tool: "mcp", mcp_server: "github" },
+				{ tool: "mcp", mcp_server: "github", mcp_tool: "list_*" },
+			],
+			deny: [
+				{ tool: "mcp", mcp_server: "prod-db", mcp_tool: "drop_*" },
+				{ tool: "mcp_*" },
+			],
+		});
+	});
+
 	test("parseConfig returns mcp server config", () => {
 		const parsed = parseConfig(
 			{
@@ -245,6 +277,60 @@ describe("@codelia/config", () => {
 					transport: "stdio",
 					command: "npx",
 				},
+			},
+		});
+	});
+
+	test("parseConfig and ConfigRegistry merge mcp.tool_discovery and per-server tool_loading", () => {
+		const globalLayer = parseConfig(
+			{
+				version: CONFIG_VERSION,
+				mcp: {
+					tool_discovery: {
+						mode: "auto",
+						eager_threshold: 12,
+						catalog: { max_entries: 100, max_bytes: 16384 },
+						search: { default_limit: 8, max_limit: 30 },
+					},
+					servers: {
+						github: {
+							transport: "http",
+							url: "https://example.com/github",
+							tool_loading: "deferred",
+						},
+					},
+				},
+			},
+			"global.json",
+		);
+		const projectLayer = parseConfig(
+			{
+				version: CONFIG_VERSION,
+				mcp: {
+					tool_discovery: {
+						eager_threshold: 0,
+						search: { default_limit: 5 },
+					},
+				},
+			},
+			"project.json",
+		);
+
+		const registry = new ConfigRegistry();
+		const merged = registry.resolve([globalLayer, projectLayer]);
+		expect(merged.mcp).toEqual({
+			servers: {
+				github: {
+					transport: "http",
+					url: "https://example.com/github",
+					tool_loading: "deferred",
+				},
+			},
+			tool_discovery: {
+				mode: "auto",
+				eager_threshold: 0,
+				catalog: { max_entries: 100, max_bytes: 16384 },
+				search: { default_limit: 5, max_limit: 30 },
 			},
 		});
 	});
@@ -840,4 +926,44 @@ test("parseConfig validates user-only shell config schema", () => {
 			"test.json",
 		),
 	).toThrow("NUL");
+
+	const withNetwork = parseConfig(
+		{
+			version: 1,
+			shell: {
+				network: {
+					allow_domains: [
+						"Registry.NPMJS.org.",
+						"*.GitHubUserContent.com",
+						"registry.npmjs.org",
+					],
+					deny_domains: ["evil.example.com"],
+				},
+			},
+		},
+		"test.json",
+	);
+	expect(withNetwork.shell?.network).toEqual({
+		allow_domains: ["registry.npmjs.org", "*.githubusercontent.com"],
+		deny_domains: ["evil.example.com"],
+	});
+
+	for (const badDomain of [
+		"localhost",
+		"127.0.0.1",
+		"169.254.169.254",
+		"*",
+		"*.com",
+		"https://github.com",
+		"github.com:443",
+		"foo.local",
+		"metadata.google.internal",
+	]) {
+		expect(() =>
+			parseConfig(
+				{ version: 1, shell: { network: { allow_domains: [badDomain] } } },
+				"test.json",
+			),
+		).toThrow("shell.network.allow_domains");
+	}
 });

@@ -2,7 +2,7 @@ use crate::protocol::{
     CompactionCompleteEvent, RunMetricsNotify, RunSummaryNotify, StepCompleteEvent,
     StepCompleteEventStatus, TelemetryGetResult, TelemetrySummary,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const MAX_RECENT_CALLS: usize = 64;
 const MAX_RECENT_TOOLS: usize = 64;
@@ -102,6 +102,14 @@ pub struct TelemetryStore {
     pub recent_tools: VecDeque<LocalToolTiming>,
     pub recent_compactions: VecDeque<LocalCompactionRecord>,
     pub pulled_snapshot: Option<TelemetryGetResult>,
+    /// True once live `run.metrics` arrives after the last `apply_pulled_snapshot`.
+    pub live_calls_newer: bool,
+    /// True once live `run.summary` arrives after the last `apply_pulled_snapshot`.
+    pub live_run_summary_newer: bool,
+    /// True once live `step_complete` arrives after the last `apply_pulled_snapshot`.
+    pub live_tools_newer: bool,
+    /// True once live metrics/compaction supersede the pulled context snapshot.
+    pub live_context_newer: bool,
 }
 
 impl TelemetryStore {
@@ -114,6 +122,10 @@ impl TelemetryStore {
         self.recent_tools.clear();
         self.recent_compactions.clear();
         self.pulled_snapshot = None;
+        self.live_calls_newer = false;
+        self.live_run_summary_newer = false;
+        self.live_tools_newer = false;
+        self.live_context_newer = false;
     }
 
     pub fn record_metrics(&mut self, mut metrics: RunMetricsNotify) {
@@ -125,12 +137,15 @@ impl TelemetryStore {
             self.recent_calls.pop_front();
         }
         self.recent_calls.push_back(metrics);
+        self.live_calls_newer = true;
+        self.live_context_newer = true;
     }
 
     pub fn record_summary(&mut self, summary: RunSummaryNotify) {
         self.session_summary = Some(summary.session.clone());
         self.last_run_summary = Some(summary);
         self.active_tool_names.clear();
+        self.live_run_summary_newer = true;
     }
 
     pub fn record_tool_call(&mut self, tool_call_id: &str, tool: &str) {
@@ -171,6 +186,7 @@ impl TelemetryStore {
             exec_duration_ms,
             approval_wait_ms,
         });
+        self.live_tools_newer = true;
     }
 
     pub fn record_compaction_complete(&mut self, event: &CompactionCompleteEvent) {
@@ -186,6 +202,9 @@ impl TelemetryStore {
             estimated_tokens_before: event.estimated_tokens_before,
             estimated_tokens_after: event.estimated_tokens_after,
         });
+        if event.compacted {
+            self.live_context_newer = true;
+        }
     }
 
     pub fn apply_pulled_snapshot(&mut self, snapshot: TelemetryGetResult) {
@@ -195,7 +214,45 @@ impl TelemetryStore {
                 self.last_call = Some(last.clone());
             }
         }
+        // Seed/merge bounded recent call history so subsequent live events after
+        // reconnect extend snapshot history rather than hiding earlier calls.
+        let mut seen_calls: HashSet<(String, i64)> = HashSet::new();
+        let mut merged_calls: Vec<RunMetricsNotify> = Vec::new();
+        for call in &snapshot.recent_calls {
+            if seen_calls.insert((call.run_id.clone(), call.seq)) {
+                merged_calls.push(call.clone());
+            }
+        }
+        for call in &self.recent_calls {
+            if seen_calls.insert((call.run_id.clone(), call.seq)) {
+                merged_calls.push(call.clone());
+            }
+        }
+        if merged_calls.len() > MAX_RECENT_CALLS {
+            let drain_count = merged_calls.len() - MAX_RECENT_CALLS;
+            merged_calls.drain(0..drain_count);
+        }
+        self.recent_calls = VecDeque::from(merged_calls);
+
+        // Seed recent tool timings on reconnect when local queue is empty.
+        if self.recent_tools.is_empty() && !snapshot.recent_tools.is_empty() {
+            let start = snapshot.recent_tools.len().saturating_sub(MAX_RECENT_TOOLS);
+            for tool in &snapshot.recent_tools[start..] {
+                self.recent_tools.push_back(LocalToolTiming {
+                    tool: tool.tool.clone(),
+                    is_error: tool.status.as_str() == "error",
+                    duration_ms: tool.duration_ms.max(0.0),
+                    exec_duration_ms: tool.exec_duration_ms.filter(|v| v.is_finite() && *v >= 0.0),
+                    approval_wait_ms: tool.approval_wait_ms.filter(|v| v.is_finite() && *v >= 0.0),
+                });
+            }
+        }
+
         self.pulled_snapshot = Some(snapshot);
+        self.live_calls_newer = false;
+        self.live_run_summary_newer = false;
+        self.live_tools_newer = false;
+        self.live_context_newer = false;
     }
 
     pub fn session_totals(&self) -> SessionTotalsView {

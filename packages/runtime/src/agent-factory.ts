@@ -24,6 +24,7 @@ import {
 	resolveAgentsEnabled,
 	resolveAuthOAuthBrowser,
 	resolveImageGenerationConfig,
+	resolveMcpToolDiscoveryConfig,
 } from "./config";
 import { createDecisionTool } from "./decisions/tool";
 import { resolveEffectiveModelConfig } from "./effective-model";
@@ -56,7 +57,20 @@ import {
 import { createLocalImageSourceReader } from "./image-generation/source-reader";
 import { createImageTools } from "./image-generation/tools";
 import { log } from "./logger";
-import type { McpManager, McpOAuthPromptConfig, McpOAuthTokens } from "./mcp";
+import {
+	appendInitialMcpContext,
+	buildInitialMcpContext,
+	computeMcpCatalogDigest,
+	createMcpCallTool,
+	createMcpToolSearchTool,
+	MCP_CALL_TOOL_NAME,
+	MCP_TOOL_SEARCH_NAME,
+	type McpInvocationAuthorizer,
+	type McpManager,
+	type McpOAuthPromptConfig,
+	type McpOAuthTokens,
+	resolveMcpToolLoadingPlan,
+} from "./mcp";
 import {
 	type McpOAuthPromptGateway,
 	requestMcpOAuthTokens as runMcpOAuthPrompt,
@@ -419,10 +433,23 @@ export const createAgentFactory = (
 				);
 			}
 			let mcpTools: Awaited<ReturnType<McpManager["getTools"]>> = [];
+			let mcpContext: string | null = null;
+			let mcpCatalogDigest: string | null = null;
+			let authorizeMcp: McpInvocationAuthorizer = async () => {
+				throw new ToolPermissionDenied({
+					decision: "deny",
+					reason: "mcp permissions unavailable",
+				});
+			};
+			let mcpCallTool: Tool | undefined;
+			let mcpToolSearchTool: Tool | undefined;
 			if (environment.tools.mcp === "from-config" && options.mcpManager) {
+				const mcpManager = options.mcpManager;
+				const discoveryConfig =
+					await resolveMcpToolDiscoveryConfig(workspaceRoot);
 				mcpTools = await measurePhase("mcp_tools", async () => {
 					try {
-						return await options.mcpManager!.getTools({
+						const snapshot = await mcpManager.getCatalogSnapshot({
 							onStatus: (message) => {
 								log(`mcp: ${message}`);
 							},
@@ -441,12 +468,66 @@ export const createAgentFactory = (
 								);
 							},
 						});
+						const loadingPlan = resolveMcpToolLoadingPlan(
+							snapshot,
+							discoveryConfig,
+						);
+						mcpManager.setServerLoadingModes(
+							loadingPlan.loadingByServer,
+							loadingPlan.registerDiscoveryTools,
+						);
+						const eagerServerIds = new Set<string>();
+						for (const [serverId, loading] of loadingPlan.loadingByServer) {
+							if (loading === "eager") eagerServerIds.add(serverId);
+						}
+						mcpContext = buildInitialMcpContext(
+							snapshot,
+							loadingPlan,
+							discoveryConfig,
+						);
+						const hasEnabledServers = snapshot.servers.some(
+							(server) => server.enabled,
+						);
+						mcpCatalogDigest = hasEnabledServers
+							? computeMcpCatalogDigest(snapshot)
+							: null;
+						if (loadingPlan.registerDiscoveryTools) {
+							mcpToolSearchTool = createMcpToolSearchTool({
+								getCatalogSnapshot: () =>
+									mcpManager.getCurrentCatalogSnapshot(),
+								config: discoveryConfig,
+								isToolDenied: (publicName, mcpContext) =>
+									permissionsConfig?.deny?.some(
+										(rule) =>
+											matchToolRule(rule, publicName, "{}", mcpContext, {
+												mode: "deny",
+											}) ||
+											matchToolRule(rule, "mcp_call", "{}", undefined, {
+												mode: "deny",
+											}),
+									) === true,
+							});
+							mcpCallTool = createMcpCallTool({
+								findTool: (serverId, toolName) =>
+									mcpManager.findCatalogTool(serverId, toolName),
+								ensureServerReady: (serverId, signal) =>
+									mcpManager.ensureServerReady(serverId, signal),
+								getServerGeneration: (serverId) =>
+									mcpManager.getServerGeneration(serverId),
+								invokeTool: (serverId, toolName, args, toolCtx) =>
+									mcpManager.invokeTool(serverId, toolName, args, toolCtx),
+								authorizeInvocation: (params) => authorizeMcp(params),
+							});
+							baseLocalTools.push(mcpToolSearchTool, mcpCallTool);
+						}
+						return mcpManager.getToolsForServers(eagerServerIds);
 					} catch (error) {
 						log(`failed to load mcp tools: ${String(error)}`);
 						return [];
 					}
 				});
 			}
+			state.mcpCatalogDigest = mcpCatalogDigest;
 			const hostTools =
 				environment.tools.host === "enabled"
 					? await loadRuntimeHostTools(environment.adapters.toolProviders ?? [])
@@ -508,9 +589,13 @@ export const createAgentFactory = (
 				withExecutionEnvironment,
 				agentsResolver?.buildInitialContext() ?? null,
 			);
-			const systemPrompt = appendInitialSkillsCatalog(
+			const withSkillsCatalog = appendInitialSkillsCatalog(
 				withAgentsContext,
 				skillsResolver ? await skillsResolver.buildInitialContext() : null,
+			);
+			const systemPrompt = appendInitialMcpContext(
+				withSkillsCatalog,
+				mcpContext,
 			);
 			state.systemPrompt = systemPrompt;
 			let permissionsConfig: Awaited<
@@ -659,6 +744,16 @@ export const createAgentFactory = (
 					.length !== 1
 			)
 				throw new Error("Attachment tool name conflict: attachment_read");
+			if (
+				mcpToolSearchTool &&
+				tools.filter((tool) => tool.name === MCP_TOOL_SEARCH_NAME).length !== 1
+			)
+				throw new Error(`MCP tool name conflict: ${MCP_TOOL_SEARCH_NAME}`);
+			if (
+				mcpCallTool &&
+				tools.filter((tool) => tool.name === MCP_CALL_TOOL_NAME).length !== 1
+			)
+				throw new Error(`MCP tool name conflict: ${MCP_CALL_TOOL_NAME}`);
 			if (options.subagents?.isAvailable() && workspaceRoot) {
 				for (const name of baseLocalTools
 					.filter((t) => t.name.startsWith("task_"))
@@ -707,6 +802,7 @@ export const createAgentFactory = (
 				),
 				...imageTools.filter((tool) => tool.name !== "image_inspect"),
 				...(decisionTool ? [decisionTool] : []),
+				...(mcpCallTool ? [mcpCallTool] : []),
 			]);
 			const verifyWorktreeLease: VerifyWorktreeLease = (owner, lease) =>
 				options.subagents?.hasActiveWorktreeLease(owner, lease) === true;
@@ -836,6 +932,7 @@ export const createAgentFactory = (
 			}
 			authorizeImage = canExecuteTool;
 			authorizeDecision = canExecuteTool;
+			authorizeMcp = authorize.authorizeMcpInvocation;
 			const endpointModel = getResponsesProvider(modelConfig, provider)?.models[
 				resolvedModelName
 			];

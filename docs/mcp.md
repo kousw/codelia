@@ -102,8 +102,39 @@ For HTTP servers, `codelia mcp test` automatically uses a stored bearer token wh
 
 ## TUI usage
 
-Inside the TUI, `/mcp` is the fastest way to inspect currently loaded MCP server state.
-Once a server is configured and available, the agent can use the tools exposed by that server during a run.
+Inside the TUI:
+- `/mcp` inspects loaded MCP servers (or `/mcp <server-id>` for details)
+- `/mcp configured` inspects all configured servers (including disabled or not-yet-loaded entries)
+- `/mcp reload [server-id]` reloads MCP configuration and reconnects one or all servers without restarting the session
+
+Once a server is configured and available, the agent can use the tools exposed by that server during a run. When many MCP tools are configured, Codelia automatically switches to deferred discovery (`tool_search` + `mcp_call`) so tool schemas are fetched on demand without bloating the initial prompt.
+
+## Permissions & Tool Discovery
+
+Configure deferred discovery and server-scoped MCP permissions in `config.json` (see [`reference/config.md`](./reference/config.md)):
+
+```json
+{
+  "version": 1,
+  "mcp": {
+    "tool_discovery": {
+      "mode": "auto",
+      "eager_threshold": 12
+    }
+  },
+  "permissions": {
+    "allow": [
+      { "tool": "mcp", "mcp_server": "github", "mcp_tool": "list_*" }
+    ],
+    "deny": [
+      { "tool": "mcp", "mcp_server": "github", "mcp_tool": "delete_*" }
+    ]
+  }
+}
+```
+
+- Personal `allow` rules apply automatically to global-origin MCP servers; project-defined or project-overridden servers still require confirmation unless the workspace is explicitly trusted.
+- Explicit `deny` rules always take precedence (including under `full-access`).
 
 ## Related docs
 

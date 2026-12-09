@@ -65,6 +65,7 @@ export const ServerCapabilitiesSchema = z
 		/** sandbox.get / sandbox.set for runtime sandbox policy. */
 		supports_sandbox_mode_management: flag(),
 		supports_mcp_list: flag(),
+		supports_mcp_reload: flag(),
 		supports_skills_list: flag(),
 		supports_context_inspect: flag(),
 		/** config.get/config.set over registry keys with value origins. */

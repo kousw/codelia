@@ -1,7 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ConversationApprovalContext } from "@codelia/core";
 import type { RunInput } from "@codelia/protocol";
 import { resolveStoragePaths } from "@codelia/storage";
@@ -14,8 +13,9 @@ import {
 } from "./review-failure";
 import type { ReviewInspectContext } from "./review-inspector";
 import {
+	containsPrivateReviewFileUrl,
 	createReviewCredentialDetector,
-	reviewUrlReferences,
+	hasDisallowedReviewControls,
 } from "./review-privacy";
 import { analyzeShell, singleCommandWords } from "./shell-analysis";
 import {
@@ -132,6 +132,8 @@ const shellRequest = z.object({
 		writeRoots: z.array(z.string()),
 		gitWriteRoots: z.array(z.string()).optional(),
 		protectedPaths: z.array(z.string()).default([]),
+		networkAllowDomains: z.array(z.string()).optional(),
+		pty: z.boolean().optional(),
 	}),
 	analysis: z.object({
 		opaque: z.boolean(),
@@ -356,14 +358,6 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 			: word;
 		return operand !== undefined && isPrivatePath(operand);
 	};
-	const privateFileUrl = (url: URL): boolean => {
-		if (url.protocol !== "file:") return false;
-		try {
-			return isPrivatePath(fileURLToPath(url));
-		} catch {
-			return false;
-		}
-	};
 	const checkOperands = (
 		operands: readonly string[],
 		location: ReviewEvidenceLocation,
@@ -410,7 +404,7 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 		const privateMatch = privatePaths
 			.find((pattern) => pattern.test(normalized))
 			?.exec(normalized);
-		if (privateMatch || reviewUrlReferences(normalized).some(privateFileUrl))
+		if (privateMatch || containsPrivateReviewFileUrl(normalized, isPrivatePath))
 			throw new ReviewFailureError(
 				"review_evidence_private_path",
 				undefined,
@@ -426,7 +420,7 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 				location,
 				position,
 			);
-		if (/[\p{Cc}\p{Cf}]/u.test(normalized.replace(/[\t\r\n]/g, "")))
+		if (hasDisallowedReviewControls(value))
 			throw new ReviewFailureError(
 				"review_evidence_unsupported_characters",
 				undefined,
@@ -472,7 +466,18 @@ const prepareShellOperation = (request: ApprovalRequest, workspace: string) => {
 			? { reviewedDirectory: relative(reviewedDirectory, "reviewed_directory") }
 			: {}),
 		stdin: protection.stdin,
-		network: profile === "full-access" ? "user_account" : "off",
+		...(protection.pty ? { pty: true as const } : {}),
+		network:
+			profile === "full-access"
+				? "user_account"
+				: protection.networkAllowDomains?.length
+					? {
+							mode: "scoped_proxy" as const,
+							allowedDomains: protection.networkAllowDomains.map((domain) =>
+								checkedText(domain, "command_arguments"),
+							),
+						}
+					: "off",
 		writeScope:
 			profile === "full-access"
 				? "user_account"

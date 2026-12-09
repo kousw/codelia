@@ -12,7 +12,11 @@ import type { HookToolKind, ToolLifecycleHooks } from "../hooks";
 import type { RuntimeState } from "../runtime-state";
 import { shellPolicySnapshot, shellPolicyVersion } from "./policy-index";
 import { matchesExplicitShellDeny } from "./shell-approval";
-import { matchToolRule, parseRawArgsForPrompt } from "./utils";
+import {
+	type McpPermissionContext,
+	matchToolRule,
+	parseRawArgsForPrompt,
+} from "./utils";
 
 export const isAbortError = (error: unknown): boolean =>
 	error instanceof Error &&
@@ -84,6 +88,8 @@ export type PreHookGateParams = Readonly<{
 	deny?: readonly PermissionRule[];
 	toolName: string;
 	toolKind: HookToolKind;
+	mcpContext?: McpPermissionContext;
+	wrapperToolName?: string;
 	toolUseId: string;
 	invocationInput: string;
 	operatorId?: string;
@@ -102,6 +108,8 @@ export const runPreToolHookGate = async ({
 	deny,
 	toolName,
 	toolKind,
+	mcpContext,
+	wrapperToolName,
 	toolUseId,
 	invocationInput,
 	operatorId,
@@ -127,6 +135,14 @@ export const runPreToolHookGate = async ({
 
 	const combinedDeny = [...(deny ?? []), ...(policyDeny ?? [])];
 	let explicitlyDenied = false;
+	const matchesDeny = (rule: PermissionRule): boolean =>
+		matchToolRule(rule, toolName, invocationInput, mcpContext, {
+			mode: "deny",
+		}) ||
+		(wrapperToolName !== undefined &&
+			matchToolRule(rule, wrapperToolName, invocationInput, undefined, {
+				mode: "deny",
+			}));
 	if (combinedDeny.length > 0) {
 		if (toolName === "shell") {
 			const parsedArgs = parseRawArgsForPrompt(invocationInput);
@@ -150,9 +166,7 @@ export const runPreToolHookGate = async ({
 					? (await resolveShellConfig(policyRoot)).env
 					: undefined;
 			explicitlyDenied =
-				combinedDeny.some((rule) =>
-					matchToolRule(rule, toolName, invocationInput),
-				) ||
+				combinedDeny.some(matchesDeny) ||
 				matchesExplicitShellDeny(command, combinedDeny, {
 					cwd: shellCwd,
 					shellPath: state.effectiveEnvironment.adapters.shellPath,
@@ -160,9 +174,7 @@ export const runPreToolHookGate = async ({
 					shellEnvPolicy,
 				});
 		} else {
-			explicitlyDenied = combinedDeny.some((rule) =>
-				matchToolRule(rule, toolName, invocationInput),
-			);
+			explicitlyDenied = combinedDeny.some(matchesDeny);
 		}
 	}
 

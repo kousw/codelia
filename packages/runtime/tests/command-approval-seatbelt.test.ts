@@ -14,8 +14,11 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import http from "node:http";
+import { homedir, tmpdir, userInfo } from "node:os";
 import path from "node:path";
+import { text } from "node:stream/consumers";
+import { startNetworkEgressProxy } from "../src/permissions/egress-proxy";
 import {
 	createMacMxcShellBackend,
 	fixedBash,
@@ -24,6 +27,7 @@ import {
 	type ShellProtection,
 	workspacePathProtection,
 } from "../src/permissions/shell-backend";
+import { resolveSandboxHelper } from "../src/sandbox/helper-binary";
 
 test("Seatbelt pins writable ancestors of both kinds of protected resource", () => {
 	const root = path.resolve("fixture");
@@ -807,6 +811,287 @@ test.skipIf(!enabled)(
 		} finally {
 			await tasks.shutdown();
 			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+// The queried PIDs are this worker and its own spawned child. Return booleans
+// rather than logging the account name or process table.
+const seatbeltProcessProbe = `
+const { dlopen } = require("bun:ffi");
+const { spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
+
+(async () => {
+  const [node, account] = process.argv.slice(1);
+  const sleep = spawn("/bin/sleep", ["5"], { stdio: "ignore" });
+  const exited = new Promise((resolve) => {
+    sleep.once("exit", (code, signal) => resolve([code, signal]));
+  });
+  let signalError;
+  sleep.on("error", (error) => { signalError = error.code; });
+  await once(sleep, "spawn");
+  const whoami = spawnSync("/usr/bin/whoami", [], { encoding: "utf8" });
+  const userInfo = spawnSync(node, ["-e", \`
+    const info = require("node:os").userInfo();
+    if (info.username !== process.argv[1] || info.uid !== process.getuid())
+      process.exitCode = 1;
+  \`, account]);
+  const inspect = (pid) => {
+    const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "pid=,comm="], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+    });
+    const output = result.stdout?.trim();
+    const selected = output?.match(/^(\\d+)\\s+[^\\r\\n]+$/u);
+    return {
+      status: result.status,
+      output: Boolean(output),
+      selected: Boolean(selected && Number(selected[1]) === pid),
+      denied: ["EPERM", "EACCES"].includes(result.error?.code) ||
+        /(?:operation not permitted|permission denied)/iu.test(result.stderr ?? ""),
+    };
+  };
+  const psSelf = inspect(process.pid);
+  const psChild = inspect(sleep.pid);
+  const lib = dlopen("libSystem.B.dylib", {
+    proc_name: { args: ["i32", "ptr", "u32"], returns: "i32" },
+  });
+  const childName = Buffer.alloc(128);
+  const nameLength = lib.symbols.proc_name(sleep.pid, childName, childName.length);
+  lib.close();
+  let signalled = false;
+  try {
+    signalled = sleep.kill("SIGTERM");
+  } catch (error) {
+    signalError = error.code;
+  }
+  const [code, signal] = await exited;
+  console.log(JSON.stringify({
+    whoami: whoami.status === 0 && whoami.stdout?.trim() === account,
+    userInfo: userInfo.status === 0,
+    psSelf,
+    psChild,
+    childName: nameLength > 0 && childName.toString("utf8", 0, nameLength) === "sleep",
+    signalError,
+    signalled: signalled && code === null && signal === "SIGTERM",
+  }));
+})().catch((error) => { console.error(error.code ?? error.message); process.exitCode = 1; });
+`;
+
+test.skipIf(!enabled).each(seatbeltBackends)(
+	"Seatbelt (%s) resolves the current account and can terminate its own child",
+	async (driver) => {
+		const node = Bun.which("node");
+		if (!node)
+			throw new Error("A Node executable is required for this fixture");
+		const root = realpathSync(
+			mkdtempSync(path.join(tmpdir(), "codelia-process-")),
+		);
+		try {
+			const protection = {
+				profile: "investigation",
+				root,
+				cwd: root,
+				stdin: "closed",
+				writeRoots: [],
+				protectedPaths: [],
+			} satisfies ShellProtection;
+			const backend =
+				driver === "MXC"
+					? createMacMxcShellBackend()
+					: new MacSeatbeltBackend();
+			expect(backend.supports(protection)).toBe(true);
+			const child = backend.launch(
+				{
+					kind: "argv",
+					executable: realpathSync(process.execPath),
+					args: [
+						"-e",
+						seatbeltProcessProbe,
+						realpathSync(node),
+						userInfo().username,
+					],
+				},
+				protection,
+			);
+			const stdout = text(child.stdout);
+			const stderr = text(child.stderr);
+			const [code] = await once(child, "close");
+			expect(code, await stderr).toBe(0);
+			const result = JSON.parse(await stdout);
+			expect(result).toMatchObject({
+				whoami: true,
+				userInfo: true,
+				signalled: true,
+				childName: true,
+			});
+			for (const probeResult of [result.psSelf, result.psChild]) {
+				if (probeResult.status === 0) {
+					expect(probeResult.selected).toBe(true);
+				} else {
+					expect(probeResult.output).toBe(false);
+					expect(probeResult.denied).toBe(true);
+				}
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+	10_000,
+);
+
+test.skipIf(!enabled).each(seatbeltBackends)(
+	"Seatbelt (%s) enforces scoped egress proxy while keeping direct network and protected paths blocked",
+	async (driver) => {
+		const temp = realpathSync(
+			mkdtempSync(path.join(tmpdir(), "codelia-seatbelt-egress-")),
+		);
+		const root = path.join(temp, "workspace");
+		const secret = path.join(temp, "protected");
+		mkdirSync(root);
+		mkdirSync(secret);
+		writeFileSync(path.join(secret, "secret.txt"), "top-secret-fixture");
+
+		const upstream = http.createServer((req, res) => {
+			res.writeHead(200, { "Content-Type": "text/plain", Connection: "close" });
+			res.end(`UPSTREAM_OK:${req.headers.host}:${req.url}`);
+		});
+		const forbiddenLoopback = http.createServer((_req, res) => {
+			res.writeHead(200, { Connection: "close" });
+			res.end("SHOULD_BE_UNREACHABLE");
+		});
+		upstream.listen(0, "127.0.0.1");
+		forbiddenLoopback.listen(0, "127.0.0.1");
+		await Promise.all([
+			once(upstream, "listening"),
+			once(forbiddenLoopback, "listening"),
+		]);
+		const upstreamAddr = upstream.address();
+		const forbiddenAddr = forbiddenLoopback.address();
+		if (
+			!upstreamAddr ||
+			typeof upstreamAddr === "string" ||
+			!forbiddenAddr ||
+			typeof forbiddenAddr === "string"
+		) {
+			throw new Error("listener bind failed");
+		}
+		const proxy = await startNetworkEgressProxy({
+			allowDomains: ["allowed.example.com"],
+			allowedHttpPorts: [upstreamAddr.port],
+			allowPrivateIpsForTesting: true,
+			lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+		});
+		try {
+			const backend =
+				driver === "MXC"
+					? createMacMxcShellBackend()
+					: new MacSeatbeltBackend();
+			const protection: ShellProtection = {
+				profile: "development",
+				root,
+				cwd: root,
+				writeRoots: [root],
+				...workspacePathProtection(root, [secret]),
+				stdin: "closed",
+				binPaths: ["/usr/bin", "/bin"],
+				networkAllowDomains: ["allowed.example.com"],
+				networkProxyPort: proxy.port,
+			};
+			expect(backend.supports(protection)).toBe(true);
+			const script = [
+				`ALLOWED=$(/usr/bin/curl -sS "http://allowed.example.com:${upstreamAddr.port}/pkg")`,
+				`BLOCKED=$(/usr/bin/curl -s -o /dev/null -w '%{http_code}' "http://blocked.example.com:${upstreamAddr.port}/pkg")`,
+				`if /usr/bin/curl -s --noproxy '*' --max-time 2 "http://127.0.0.1:${forbiddenAddr.port}/" >/dev/null 2>&1; then DIRECT=open; else DIRECT=blocked; fi`,
+				`if /bin/cat "${path.join(secret, "secret.txt")}" >/dev/null 2>&1; then SECRET=leaked; else SECRET=protected; fi`,
+				`printf 'ALLOWED=%s\\nBLOCKED=%s\\nDIRECT=%s\\nSECRET=%s\\n' "$ALLOWED" "$BLOCKED" "$DIRECT" "$SECRET"`,
+			].join("\n");
+			const child = backend.launch(fixedBash(script), protection);
+			const [[code], stdout, stderr] = await Promise.all([
+				once(child, "close"),
+				Array.fromAsync(child.stdout),
+				Array.fromAsync(child.stderr),
+			]);
+			expect(code).toBe(0);
+			const out = Buffer.concat(stdout).toString("utf8");
+			const err = Buffer.concat(stderr).toString("utf8");
+			expect(out, err).toContain(
+				`ALLOWED=UPSTREAM_OK:allowed.example.com:${upstreamAddr.port}:/pkg`,
+			);
+			expect(out).toContain("BLOCKED=403");
+			expect(out).toContain("DIRECT=blocked");
+			expect(out).toContain("SECRET=protected");
+			expect(proxy.getBlockedAttempts().map((entry) => entry.host)).toContain(
+				"blocked.example.com",
+			);
+		} finally {
+			await proxy.close();
+			upstream.close();
+			forbiddenLoopback.close();
+			rmSync(temp, { recursive: true, force: true });
+		}
+	},
+);
+
+test.skipIf(!enabled).each(seatbeltBackends)(
+	"Seatbelt (%s) runs sandboxed PTY while keeping protected paths and direct network blocked",
+	async (driver) => {
+		const temp = realpathSync(
+			mkdtempSync(path.join(tmpdir(), "codelia-seatbelt-pty-")),
+		);
+		const root = path.join(temp, "workspace");
+		const secret = path.join(temp, "protected");
+		mkdirSync(root);
+		mkdirSync(secret);
+		writeFileSync(path.join(secret, "secret.txt"), "top-secret-pty-fixture");
+		const tcp = createServer((socket) => socket.end());
+		tcp.listen(0, "127.0.0.1");
+		await once(tcp, "listening");
+		const addr = tcp.address();
+		if (!addr || typeof addr === "string") throw new Error("tcp bind failed");
+		try {
+			const backend =
+				driver === "MXC"
+					? createMacMxcShellBackend()
+					: new MacSeatbeltBackend();
+			const baseProtection: ShellProtection = {
+				profile: "development",
+				root,
+				cwd: root,
+				writeRoots: [root],
+				...workspacePathProtection(root, [secret]),
+				stdin: "closed",
+				binPaths: ["/usr/bin", "/bin"],
+				pty: true,
+			};
+			const helper = resolveSandboxHelper(baseProtection);
+			expect(helper).toBeDefined();
+			const protection: ShellProtection = {
+				...baseProtection,
+				ptyHelperFile: helper?.file,
+			};
+			expect(backend.supports(protection)).toBe(true);
+			const script = [
+				"! test -t 0 && test -t 1 && ! read -r _ && echo TTY_OK",
+				"echo DEVTTY_OK > /dev/tty",
+				`if /bin/cat "${path.join(secret, "secret.txt")}" >/dev/null 2>&1; then echo SECRET_LEAKED; else echo SECRET_PROTECTED; fi`,
+				`if /usr/bin/curl -s --max-time 2 "http://127.0.0.1:${addr.port}/" >/dev/null 2>&1; then echo NET_OPEN; else echo NET_BLOCKED; fi`,
+			].join("\n");
+			const child = backend.launch(fixedBash(script), protection);
+			const [[code], stdout] = await Promise.all([
+				once(child, "close"),
+				Array.fromAsync(child.stdout),
+			]);
+			const out = Buffer.concat(stdout).toString("utf8");
+			expect(code).toBe(0);
+			expect(out).toContain("TTY_OK");
+			expect(out).toContain("DEVTTY_OK");
+			expect(out).toContain("SECRET_PROTECTED");
+			expect(out).toContain("NET_BLOCKED");
+		} finally {
+			tcp.close();
+			rmSync(temp, { recursive: true, force: true });
 		}
 	},
 );

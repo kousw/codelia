@@ -1153,9 +1153,14 @@ type ContextUsage = {
   `used_tokens`; clients should label it as an estimate. `system` counts the
   system prompt even before the first run; `tools` uses the latest call's
   definitions (including per-run client tools).
-- `context.usage {}` → `ContextUsage & { session_id? }`. Allowed any time. With
-  no built agent it returns `basis: "none"`, null counts and an empty breakdown;
-  it never builds an agent or prompts for auth.
+- `context.usage {}` → `ContextUsage & { session_id? }`. Allowed any time and
+  serialized behind any pending `session.open`. When the live agent has no
+  provider-reported usage yet (or no agent is built, such as right after
+  `session.open` or `model.set`), it returns the bound session's last persisted
+  provider-reported snapshot (`SessionState.meta.codelia_context_usage`) if
+  present. With no built agent and no persisted snapshot it returns
+  `basis: "none"`, null counts and an empty breakdown; it never builds an agent
+  or prompts for auth.
 - `run.context.usage` (Runtime → UI notification, `ContextUsage & { run_id }`)
   is sent only when the client declared `ui_capabilities.supports_context_usage`:
   once after each completed model call (the first agent event that observes a

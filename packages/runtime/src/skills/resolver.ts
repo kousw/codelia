@@ -232,9 +232,27 @@ export class SkillsResolver {
 	}
 
 	private async collectSkillFilesInTree(baseDir: string): Promise<string[]> {
+		const MAX_SKILL_TREE_DEPTH = 16;
+		const MAX_SKILL_TREE_DIRS = 500;
 		const collected: string[] = [];
-		const walk = async (dirPath: string): Promise<void> => {
+		const visitedDirs = new Set<string>();
+		const walk = async (dirPath: string, depth: number): Promise<void> => {
+			if (
+				depth > MAX_SKILL_TREE_DEPTH ||
+				visitedDirs.size >= MAX_SKILL_TREE_DIRS
+			) {
+				return;
+			}
 			if ((await this.reader?.allows(dirPath)) === false) return;
+			const resolvedDir = await tryResolvePath(dirPath);
+			if (visitedDirs.has(resolvedDir.canonical)) return;
+			visitedDirs.add(resolvedDir.canonical);
+			if (
+				resolvedDir.canonical !== dirPath &&
+				(await this.reader?.allows(resolvedDir.canonical)) === false
+			) {
+				return;
+			}
 			let entries: Dirent<string>[];
 			try {
 				entries = await fs.readdir(dirPath, {
@@ -245,9 +263,34 @@ export class SkillsResolver {
 				return;
 			}
 			for (const entry of entries) {
+				if (visitedDirs.size >= MAX_SKILL_TREE_DIRS) break;
 				const entryPath = path.join(dirPath, entry.name);
+				if (entry.isSymbolicLink()) {
+					let stat: Awaited<ReturnType<typeof fs.stat>>;
+					try {
+						stat = await fs.stat(entryPath);
+					} catch {
+						// Ignore broken/dangling symlinks.
+						continue;
+					}
+					if (stat.isDirectory()) {
+						await walk(entryPath, depth + 1);
+						continue;
+					}
+					if (
+						stat.isFile() &&
+						entry.name === "SKILL.md" &&
+						(await this.reader?.allows(entryPath)) !== false
+					) {
+						const resolvedFile = await tryResolvePath(entryPath);
+						if ((await this.reader?.allows(resolvedFile.canonical)) !== false) {
+							collected.push(entryPath);
+						}
+					}
+					continue;
+				}
 				if (entry.isDirectory()) {
-					await walk(entryPath);
+					await walk(entryPath, depth + 1);
 					continue;
 				}
 				if (
@@ -259,7 +302,7 @@ export class SkillsResolver {
 				}
 			}
 		};
-		await walk(baseDir);
+		await walk(baseDir, 0);
 		return collected;
 	}
 
@@ -278,6 +321,7 @@ export class SkillsResolver {
 	private async resolveSkillMetadata(
 		rawPath: string,
 		scope: "repo" | "user",
+		originalPath?: string,
 	): Promise<{ metadata?: SkillMetadata; error?: SkillLoadError }> {
 		const normalized = await tryResolvePath(rawPath);
 		if ((await this.reader?.allows(normalized.canonical)) === false) return {};
@@ -334,8 +378,17 @@ export class SkillsResolver {
 				},
 			};
 		}
-		const dir = path.dirname(normalized.canonical);
-		if (path.basename(dir) !== name) {
+		const discoveredDir = originalPath
+			? (await tryResolvePath(path.dirname(originalPath))).canonical
+			: path.dirname(normalized.canonical);
+		const originalDirName = originalPath
+			? path.basename(path.dirname(originalPath))
+			: null;
+		if (
+			path.basename(discoveredDir) !== name &&
+			path.basename(path.dirname(normalized.canonical)) !== name &&
+			originalDirName !== name
+		) {
 			return {
 				error: {
 					path: normalized.canonical,
@@ -343,6 +396,7 @@ export class SkillsResolver {
 				},
 			};
 		}
+		const dir = discoveredDir;
 		const description = frontmatter.description?.trim();
 		if (!description || description.length > 1024) {
 			return {
@@ -386,13 +440,17 @@ export class SkillsResolver {
 			}
 		}
 
-		const dedup = new Map<string, { path: string; scope: "repo" | "user" }>();
+		const dedup = new Map<
+			string,
+			{ path: string; originalPath: string; scope: "repo" | "user" }
+		>();
 		for (const file of files) {
 			const normalized = await tryResolvePath(file.path);
 			const previous = dedup.get(normalized.canonical);
 			if (!previous || scopeRank(file.scope) < scopeRank(previous.scope)) {
 				dedup.set(normalized.canonical, {
 					path: normalized.canonical,
+					originalPath: file.path,
 					scope: file.scope,
 				});
 			}
@@ -401,7 +459,11 @@ export class SkillsResolver {
 		const skills: SkillMetadata[] = [];
 		const errors: SkillLoadError[] = [];
 		for (const entry of dedup.values()) {
-			const resolved = await this.resolveSkillMetadata(entry.path, entry.scope);
+			const resolved = await this.resolveSkillMetadata(
+				entry.path,
+				entry.scope,
+				entry.originalPath,
+			);
 			if (resolved.metadata) {
 				skills.push(resolved.metadata);
 			} else if (resolved.error) {
@@ -683,13 +745,20 @@ export class SkillsResolver {
 				return { ok: false, message: `skill not found: ${nameInput}` };
 			}
 			if (matches.length > 1) {
-				return {
-					ok: false,
-					message: `ambiguous skill name: ${nameInput}`,
-					ambiguous_paths: matches.map((entry) => entry.path),
-				};
+				const repoMatches = matches.filter((entry) => entry.scope === "repo");
+				if (repoMatches.length === 1) {
+					selected = repoMatches[0];
+				} else {
+					const conflicting = repoMatches.length > 1 ? repoMatches : matches;
+					return {
+						ok: false,
+						message: `ambiguous skill name: ${nameInput}`,
+						ambiguous_paths: conflicting.map((entry) => entry.path),
+					};
+				}
+			} else {
+				selected = matches[0];
 			}
-			selected = matches[0];
 		} else {
 			return { ok: false, message: "name or path is required" };
 		}

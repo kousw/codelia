@@ -40,6 +40,7 @@ capability the sender checks before sending.
 | `image.model.get` | UI → runtime | request | `ImageModelGetParams` | `ImageModelStatus` | server `supports_image_generation` |
 | `initialize` | UI → runtime | request | `InitializeParams` | `InitializeResult` | - |
 | `mcp.list` | UI → runtime | request | `McpListParams` | `McpListResult` | server `supports_mcp_list` |
+| `mcp.reload` | UI → runtime | request | `McpReloadParams` | `McpReloadResult` | server `supports_mcp_reload` |
 | `model.list` | UI → runtime | request | `ModelListParams` | `ModelListResult` | - |
 | `model.set` | UI → runtime | request | `ModelSetParams` | `ModelSetResult` | - |
 | `permissions.list` | UI → runtime | request | `PermissionsListParams` | `PermissionsListResult` | server `supports_permissions_rw` |

@@ -48,11 +48,12 @@ pub(super) fn handle(app: &mut AppState, tx: &mut dyn RuntimeTx, args: &str) {
         "archive" => (None, Some(true)),
         _ => (None, Some(false)),
     };
-    let id = tx.next_id();
-    app.rpc_pending
-        .insert(id.clone(), PendingRpc::SessionUpdate);
-    if let Err(error) = send_session_update(tx, &id, &session_id, pinned, archived) {
-        app.rpc_pending.remove_slot(PendingRpcSlot::SessionUpdate);
+    if let Err(error) = crate::app::handlers::send_tracked_rpc(
+        &mut app.rpc_pending,
+        tx,
+        PendingRpc::SessionUpdate,
+        |tx, id| send_session_update(tx, id, &session_id, pinned, archived),
+    ) {
         app.push_error_report("send error", error.to_string());
     }
 }

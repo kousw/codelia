@@ -59,6 +59,25 @@ const ruleHasBashConstraint = (rule: PermissionRule): boolean =>
 const ruleHasSkillConstraint = (rule: PermissionRule): boolean =>
 	typeof rule.skill_name === "string" && rule.skill_name.length > 0;
 
+const ruleHasMcpConstraint = (rule: PermissionRule): boolean =>
+	(typeof rule.mcp_server === "string" && rule.mcp_server.length > 0) ||
+	(typeof rule.mcp_tool === "string" && rule.mcp_tool.length > 0);
+
+const toMcpSlug = (value: string): string => {
+	const slug = value
+		.toLowerCase()
+		.replace(/[^a-z0-9_]+/g, "_")
+		.replace(/^_+|_+$/g, "");
+	return slug || "tool";
+};
+
+export type McpPermissionContext = Readonly<{
+	serverId: string;
+	toolName: string;
+}>;
+
+export type MatchToolRuleMode = "allow" | "deny";
+
 export const parseRawArgsForPrompt = (
 	rawArgs: string,
 ): Record<string, unknown> | null => {
@@ -121,16 +140,71 @@ const matchSkillLoadRule = (rule: PermissionRule, rawArgs: string): boolean => {
 	return requested !== null && configured !== null && requested === configured;
 };
 
+const matchMcpToolRule = (
+	rule: PermissionRule,
+	toolName: string,
+	mcpContext: McpPermissionContext | undefined,
+	mode: MatchToolRuleMode,
+): boolean => {
+	if (!mcpContext) return false;
+	if (ruleHasBashConstraint(rule) || ruleHasSkillConstraint(rule)) return false;
+
+	// Structured server-scoped rule: { tool: "mcp", mcp_server: "<id>", mcp_tool?: "<name-or-glob>" }
+	if (rule.tool === "mcp") {
+		if (!rule.mcp_server) {
+			// Bare { tool: "mcp" } fails closed for allow, and conservatively blocks all MCP tools for deny.
+			return mode === "deny" && !rule.mcp_tool;
+		}
+		if (rule.mcp_server !== mcpContext.serverId) {
+			return false;
+		}
+		if (!rule.mcp_tool) return true;
+		return globToRegExp(rule.mcp_tool).test(mcpContext.toolName);
+	}
+
+	// Non-structured mcp_* shorthands are disallowed on allow (use structured mcp_server/mcp_tool rules)
+	// and matched conservatively on deny so users cannot fail-open when blocking MCP tools.
+	if (
+		mode === "deny" &&
+		rule.tool.startsWith("mcp_") &&
+		!ruleHasMcpConstraint(rule)
+	) {
+		if (rule.tool === "mcp_*") return true;
+		const candidates = [
+			toolName,
+			`mcp_${mcpContext.serverId}_${mcpContext.toolName}`,
+			`mcp_${toMcpSlug(mcpContext.serverId)}_${toMcpSlug(mcpContext.toolName)}`,
+		];
+		if (rule.tool.includes("*") || rule.tool.includes("?")) {
+			const matcher = globToRegExp(rule.tool);
+			return candidates.some((candidate) => matcher.test(candidate));
+		}
+		return candidates.includes(rule.tool);
+	}
+
+	return false;
+};
+
 export const matchToolRule = (
 	rule: PermissionRule,
 	toolName: string,
 	rawArgs: string,
+	mcpContext?: McpPermissionContext,
+	options?: { mode?: MatchToolRuleMode },
 ): boolean => {
+	const mode = options?.mode ?? "deny";
+	if (matchMcpToolRule(rule, toolName, mcpContext, mode)) {
+		return true;
+	}
 	if (rule.tool !== toolName) return false;
 	if (toolName === "skill_load") {
 		return matchSkillLoadRule(rule, rawArgs);
 	}
-	return !ruleHasBashConstraint(rule) && !ruleHasSkillConstraint(rule);
+	return (
+		!ruleHasBashConstraint(rule) &&
+		!ruleHasSkillConstraint(rule) &&
+		!ruleHasMcpConstraint(rule)
+	);
 };
 
 const normalizeCommand = (value: string): string =>
@@ -138,7 +212,8 @@ const normalizeCommand = (value: string): string =>
 
 export const isShellPermissionRule = (rule: PermissionRule): boolean =>
 	(rule.tool === "shell" || rule.tool === "bash") &&
-	!ruleHasSkillConstraint(rule);
+	!ruleHasSkillConstraint(rule) &&
+	!ruleHasMcpConstraint(rule);
 
 export const matchBashRule = (
 	rule: PermissionRule,

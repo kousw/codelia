@@ -2,7 +2,8 @@ use crate::request::{FilesystemSpec, LaunchRequest, VERSION};
 use crate::unix::build_minimal_environment;
 use mxc_sdk::v1::{
     self, ContainerRequest, Containment, FilesystemPolicy, MxcProcess, NetworkAction,
-    NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy, SpawnExtendedOptions, SpawnStdio,
+    NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy, NetworkRuntimeConfig,
+    ProxyEnforcement, SpawnExtendedOptions, SpawnStdio,
 };
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -140,7 +141,9 @@ pub fn launch(request: LaunchRequest) -> io::Result<MxcProcess> {
             default: Some(NetworkAction::Deny),
             host_loopback: Some(NetworkAction::Deny),
         }),
-        runtime_config: None,
+        runtime_config: request.network_proxy_port.map(|port| NetworkRuntimeConfig {
+            network_proxy: Some(format!("http://127.0.0.1:{port}")),
+        }),
     });
     let mut options = SpawnExtendedOptions::default();
     options.stdio = SpawnStdio::Inherit;
@@ -176,5 +179,17 @@ pub fn probe_request(bwrap_path: Option<String>) -> LaunchRequest {
             denied_paths: vec![],
         }),
         bwrap_path,
+        network_proxy_port: None,
+    }
+}
+
+pub fn probe_proxy_support(bwrap_path: Option<String>) -> io::Result<()> {
+    let _ = resolve_trusted_bwrap(bwrap_path.as_deref())?;
+    let support = v1::platform_support();
+    match support.bubblewrap_network {
+        Some(network) if network.proxy_enforcement == ProxyEnforcement::Supported => Ok(()),
+        _ => Err(io::Error::other(
+            "Bubblewrap proxy-only egress enforcement is unavailable on this host",
+        )),
     }
 }
