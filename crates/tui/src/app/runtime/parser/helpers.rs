@@ -95,6 +95,8 @@ fn is_builtin_tool(tool: &str) -> bool {
             | "done"
             | "skill_search"
             | "skill_load"
+            | "tool_search"
+            | "mcp_call"
             | "tool_output_cache"
             | "tool_output_cache_grep"
             | "search"
@@ -120,6 +122,8 @@ fn tool_display_name(tool: &str) -> String {
             "todo_clear" => "TodoClear".to_string(),
             "skill_search" => "SkillSearch".to_string(),
             "skill_load" => "SkillLoad".to_string(),
+            "tool_search" => "ToolSearch".to_string(),
+            "mcp_call" => "MCP".to_string(),
             "tool_output_cache" => "ToolOutputCache".to_string(),
             "tool_output_cache_grep" => "ToolOutputCacheGrep".to_string(),
             _ => {
@@ -210,6 +214,46 @@ pub(super) fn summarize_tool_call(tool: &str, args: &Value) -> ToolCallSummary {
         return ToolCallSummary {
             label: "TODO:".to_string(),
             detail,
+        };
+    }
+    if tool == "tool_search" {
+        let query = obj
+            .and_then(|value| value.get("query"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let server = obj
+            .and_then(|value| value.get("server"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let detail = match (server, query) {
+            (Some(server), Some(query)) => format!("{server}: {query}"),
+            (Some(server), None) => format!("server={server}"),
+            (None, Some(query)) => query.to_string(),
+            (None, None) => "all MCP tools".to_string(),
+        };
+        return ToolCallSummary {
+            label: "ToolSearch:".to_string(),
+            detail: truncate_line(&detail, MAX_ARG_LENGTH),
+        };
+    }
+    if tool == "mcp_call" {
+        let server = obj
+            .and_then(|value| value.get("server"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("?");
+        let target_tool = obj
+            .and_then(|value| value.get("tool"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("?");
+        return ToolCallSummary {
+            label: "MCP:".to_string(),
+            detail: truncate_line(&format!("{server}/{target_tool}"), MAX_ARG_LENGTH),
         };
     }
     if tool == "agents_resolve" {
@@ -754,4 +798,27 @@ pub(super) fn parse_runtime_log_line(trimmed: &str) -> Option<LogLine> {
 
 pub(super) fn is_legacy_permission_raw_args_message(content: &str) -> bool {
     content.starts_with("Permission request raw args (")
+}
+
+#[cfg(test)]
+mod mcp_discovery_summary_tests {
+    use super::summarize_tool_call;
+    use serde_json::json;
+
+    #[test]
+    fn summarizes_tool_search_and_mcp_call() {
+        let search = summarize_tool_call(
+            "tool_search",
+            &json!({ "server": "github", "query": "create issue" }),
+        );
+        assert_eq!(search.label, "ToolSearch:");
+        assert_eq!(search.detail, "github: create issue");
+
+        let call = summarize_tool_call(
+            "mcp_call",
+            &json!({ "server": "github", "tool": "create_issue", "arguments": { "title": "Bug" } }),
+        );
+        assert_eq!(call.label, "MCP:");
+        assert_eq!(call.detail, "github/create_issue");
+    }
 }

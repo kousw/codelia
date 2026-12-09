@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { ContentPart, Tool, ToolResult } from "@codelia/core";
+import type { ContentPart, Tool, ToolContext, ToolResult } from "@codelia/core";
 import type { JSONSchema7 } from "json-schema";
 import type { ResolvedMcpServerConfig } from "../config";
 import type { McpClient } from "./client";
@@ -78,7 +78,19 @@ export type McpToolDescriptor = {
 	name: string;
 	description?: string;
 	inputSchema?: unknown;
+	annotations?: Record<string, unknown>;
 };
+
+export type McpToolIdentity = Readonly<{
+	serverId: string;
+	toolName: string;
+	publicName: string;
+}>;
+
+const mcpToolIdentities = new WeakMap<Tool, McpToolIdentity>();
+
+export const getMcpToolIdentity = (tool: Tool): McpToolIdentity | undefined =>
+	mcpToolIdentities.get(tool);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -102,7 +114,7 @@ const clampToolName = (value: string): string => {
 	return value.slice(0, 63);
 };
 
-const buildToolName = (serverId: string, toolName: string): string => {
+export const buildToolName = (serverId: string, toolName: string): string => {
 	const serverSlug = toSlug(serverId);
 	const toolSlug = toSlug(toolName);
 	const fingerprint = hash8(`${serverId}:${toolName}`);
@@ -116,7 +128,7 @@ const fallbackSchema = (): JSONSchema7 => ({
 	additionalProperties: true,
 });
 
-const normalizeSchema = (value: unknown): JSONSchema7 => {
+export const normalizeSchema = (value: unknown): JSONSchema7 => {
 	if (!isRecord(value)) return fallbackSchema();
 	let encoded = "";
 	try {
@@ -399,14 +411,44 @@ export const fetchAllMcpTools = async (
 	return tools;
 };
 
+export const executeMcpToolCall = async (params: {
+	serverId: string;
+	toolName: string;
+	args: unknown;
+	timeoutMs: number;
+	client: McpClient;
+	signal?: AbortSignal;
+}): Promise<ToolResult> => {
+	const { serverId, toolName, args, timeoutMs, client, signal } = params;
+	const response = await client.request(
+		"tools/call",
+		{
+			name: toolName,
+			arguments: args,
+		},
+		{
+			timeoutMs,
+			signal,
+		},
+	);
+	const { result, errorText } = convertMcpToolResult(response);
+	if (isCallErrorResult(response)) {
+		throw new Error(
+			errorText || `MCP tool call failed (${serverId}/${toolName})`,
+		);
+	}
+	return result;
+};
+
 export const createMcpToolAdapter = (params: {
 	serverId: string;
 	tool: McpToolDescriptor;
 	config: ResolvedMcpServerConfig;
 	client: McpClient;
 	describeError: (error: unknown) => string;
+	invoke?: (args: unknown, ctx: ToolContext) => Promise<ToolResult>;
 }): Tool => {
-	const { serverId, tool, config, client, describeError } = params;
+	const { serverId, tool, config, client, describeError, invoke } = params;
 	const mappedName = buildToolName(serverId, tool.name);
 	const descriptionBase =
 		typeof tool.description === "string" && tool.description.trim().length > 0
@@ -415,7 +457,7 @@ export const createMcpToolAdapter = (params: {
 	const description = `${descriptionBase} (origin: MCP ${serverId}/${tool.name})`;
 	const parameters = normalizeSchema(tool.inputSchema);
 
-	return {
+	const adapted: Tool = {
 		name: mappedName,
 		description,
 		definition: {
@@ -433,24 +475,26 @@ export const createMcpToolAdapter = (params: {
 					`Invalid tool arguments JSON for ${mappedName}: ${describeError(error)}`,
 				);
 			}
-			const response = await client.request(
-				"tools/call",
-				{
-					name: tool.name,
-					arguments: args,
-				},
-				{
-					timeoutMs: config.request_timeout_ms,
-					signal: ctx.signal,
-				},
-			);
-			const { result, errorText } = convertMcpToolResult(response);
-			if (isCallErrorResult(response)) {
-				throw new Error(
-					errorText || `MCP tool call failed (${serverId}/${tool.name})`,
-				);
+			if (invoke) {
+				return invoke(args, ctx);
 			}
-			return result;
+			return executeMcpToolCall({
+				serverId,
+				toolName: tool.name,
+				args,
+				timeoutMs: config.request_timeout_ms,
+				client,
+				signal: ctx.signal,
+			});
 		},
 	};
+	mcpToolIdentities.set(
+		adapted,
+		Object.freeze({
+			serverId,
+			toolName: tool.name,
+			publicName: mappedName,
+		}),
+	);
+	return adapted;
 };

@@ -1,4 +1,4 @@
-import type { Tool } from "@codelia/core";
+import type { Tool, ToolContext, ToolResult } from "@codelia/core";
 import {
 	getInitializeProtocolVersion,
 	getMcpCompatibleProtocolVersions,
@@ -34,7 +34,15 @@ import {
 	resolveMcpServerBinding,
 } from "./oauth-helpers";
 import {
+	type McpCatalogServerSnapshot,
+	type McpCatalogSnapshot,
+	type McpCatalogToolEntry,
+	sortMcpCatalogSnapshot,
+	toMcpCatalogToolEntry,
+} from "./catalog";
+import {
 	createMcpToolAdapter,
+	executeMcpToolCall,
 	fetchAllMcpTools,
 	hasToolCapability,
 	type McpToolDescriptor,
@@ -49,6 +57,7 @@ type McpServerRuntime = {
 	last_connected_at?: string;
 	tools_count?: number;
 	client?: McpClient;
+	descriptors: McpToolDescriptor[];
 	toolAdapters: Tool[];
 };
 
@@ -195,6 +204,90 @@ export class McpManager {
 		);
 	}
 
+	getToolsForServers(serverIds: ReadonlySet<string>): Tool[] {
+		const tools: Tool[] = [];
+		for (const [id, server] of this.servers.entries()) {
+			if (!serverIds.has(id)) continue;
+			tools.push(...server.toolAdapters);
+		}
+		return tools;
+	}
+
+	getCurrentCatalogSnapshot(): McpCatalogSnapshot {
+		const servers: McpCatalogServerSnapshot[] = [];
+		for (const [id, runtime] of this.servers.entries()) {
+			servers.push({
+				id,
+				transport: runtime.config.transport,
+				enabled: runtime.config.enabled,
+				state: runtime.state,
+				configuredLoading: runtime.config.tool_loading,
+				tools: runtime.descriptors.map((descriptor) =>
+					toMcpCatalogToolEntry(id, descriptor),
+				),
+			});
+		}
+		return sortMcpCatalogSnapshot({ servers });
+	}
+
+	async getCatalogSnapshot(
+		connectOptions?: McpConnectOptions,
+	): Promise<McpCatalogSnapshot> {
+		await this.start(connectOptions);
+		return this.getCurrentCatalogSnapshot();
+	}
+
+	findCatalogTool(
+		serverId: string,
+		toolName: string,
+	):
+		| { server: McpCatalogServerSnapshot; tool?: McpCatalogToolEntry }
+		| undefined {
+		const runtime = this.servers.get(serverId);
+		if (!runtime) return undefined;
+		const tools = runtime.descriptors.map((descriptor) =>
+			toMcpCatalogToolEntry(serverId, descriptor),
+		);
+		const server: McpCatalogServerSnapshot = {
+			id: serverId,
+			transport: runtime.config.transport,
+			enabled: runtime.config.enabled,
+			state: runtime.state,
+			configuredLoading: runtime.config.tool_loading,
+			tools,
+		};
+		const tool = tools.find((entry) => entry.toolName === toolName);
+		return { server, tool };
+	}
+
+	async invokeTool(
+		serverId: string,
+		toolName: string,
+		args: unknown,
+		ctx: ToolContext,
+	): Promise<ToolResult> {
+		const runtime = this.servers.get(serverId);
+		if (!runtime) {
+			throw new Error(`Unknown MCP server: ${serverId}`);
+		}
+		if (!runtime.config.enabled) {
+			throw new Error(`MCP server '${serverId}' is disabled`);
+		}
+		if (!runtime.client || runtime.state !== "ready") {
+			throw new Error(
+				`MCP server '${serverId}' is not ready (state=${runtime.state})`,
+			);
+		}
+		return executeMcpToolCall({
+			serverId,
+			toolName,
+			args,
+			timeoutMs: runtime.config.request_timeout_ms,
+			client: runtime.client,
+			signal: ctx.signal,
+		});
+	}
+
 	list(_scope: McpListScope = "loaded"): McpListResult {
 		const servers = Array.from(this.servers.entries())
 			.map(([id, runtime]) => toListServer(id, runtime))
@@ -255,6 +348,7 @@ export class McpManager {
 				config,
 				state: config.enabled ? "connecting" : "disabled",
 				tools_count: 0,
+				descriptors: [],
 				toolAdapters: [],
 			});
 		}
@@ -346,6 +440,7 @@ export class McpManager {
 					? await this.fetchAllTools(client, runtime.config.request_timeout_ms)
 					: [];
 				if (this.closed) return;
+				runtime.descriptors = tools;
 				runtime.toolAdapters = tools.map((tool) =>
 					this.createToolAdapter(
 						runtime.config.id,
@@ -391,6 +486,7 @@ export class McpManager {
 					if (hasOAuthFlow) {
 						runtime.state = "auth_required";
 						runtime.last_error = undefined;
+						runtime.descriptors = [];
 						runtime.toolAdapters = [];
 						runtime.tools_count = 0;
 						this.options.log(
@@ -407,6 +503,7 @@ export class McpManager {
 				}
 				runtime.state = "error";
 				runtime.last_error = describeError(error);
+				runtime.descriptors = [];
 				runtime.toolAdapters = [];
 				runtime.tools_count = 0;
 				this.options.log(

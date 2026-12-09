@@ -248,6 +248,60 @@ describe("@codelia/config", () => {
 		});
 	});
 
+	test("parseConfig and ConfigRegistry merge mcp.tool_discovery and per-server tool_loading", () => {
+		const globalLayer = parseConfig(
+			{
+				version: CONFIG_VERSION,
+				mcp: {
+					tool_discovery: {
+						mode: "auto",
+						eager_threshold: 12,
+						catalog: { max_entries: 100, max_bytes: 16384 },
+						search: { default_limit: 8, max_limit: 30 },
+					},
+					servers: {
+						github: {
+							transport: "http",
+							url: "https://example.com/github",
+							tool_loading: "deferred",
+						},
+					},
+				},
+			},
+			"global.json",
+		);
+		const projectLayer = parseConfig(
+			{
+				version: CONFIG_VERSION,
+				mcp: {
+					tool_discovery: {
+						eager_threshold: 0,
+						search: { default_limit: 5 },
+					},
+				},
+			},
+			"project.json",
+		);
+
+		const registry = new ConfigRegistry();
+		const merged = registry.resolve([globalLayer, projectLayer]);
+		expect(merged.mcp).toEqual({
+			servers: {
+				github: {
+					transport: "http",
+					url: "https://example.com/github",
+					tool_loading: "deferred",
+				},
+			},
+			tool_discovery: {
+				mode: "auto",
+				eager_threshold: 0,
+				catalog: { max_entries: 100, max_bytes: 16384 },
+				search: { default_limit: 5, max_limit: 30 },
+			},
+		});
+	});
+
 	test("parseConfig rejects non-object config values", () => {
 		const cases: Array<{ label: string; value: unknown }> = [
 			{ label: "null", value: null },

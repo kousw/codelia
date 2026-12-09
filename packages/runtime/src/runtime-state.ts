@@ -321,6 +321,7 @@ export class RuntimeState {
 	skillsResolver: SkillsResolver | null = null;
 	skillsCatalogByCwd = new Map<string, SkillCatalog>();
 	loadedSkillVersions = new Map<string, number>();
+	mcpCatalogDigest: string | null = null;
 	runtimeWorkingDir: string | null = null;
 	runtimeSandboxRoot: string | null = null;
 	approvalMode: ApprovalMode | null = null;

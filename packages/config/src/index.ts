@@ -54,6 +54,21 @@ export type PermissionsConfig = {
 	deny?: PermissionRule[];
 };
 
+export type McpToolLoadingMode = "auto" | "eager" | "deferred";
+
+export type McpToolDiscoveryConfig = {
+	mode?: McpToolLoadingMode;
+	eager_threshold?: number;
+	catalog?: {
+		max_entries?: number;
+		max_bytes?: number;
+	};
+	search?: {
+		default_limit?: number;
+		max_limit?: number;
+	};
+};
+
 export type McpServerConfig = {
 	transport: "stdio" | "http";
 	enabled?: boolean;
@@ -64,6 +79,7 @@ export type McpServerConfig = {
 	url?: string;
 	headers?: Record<string, string>;
 	request_timeout_ms?: number;
+	tool_loading?: McpToolLoadingMode;
 	oauth?: {
 		authorization_url?: string;
 		token_url?: string;
@@ -76,6 +92,7 @@ export type McpServerConfig = {
 
 export type McpConfig = {
 	servers: Record<string, McpServerConfig>;
+	tool_discovery?: McpToolDiscoveryConfig;
 };
 
 export type SkillsConfig = {
@@ -281,6 +298,20 @@ const pickPositiveInt = (value: unknown): number | undefined => {
 	return num;
 };
 
+const pickNonNegativeInt = (value: unknown): number | undefined => {
+	const num = pickNumber(value);
+	if (num === undefined) return undefined;
+	if (!Number.isInteger(num) || num < 0) return undefined;
+	return num;
+};
+
+const parseMcpToolLoadingMode = (
+	value: unknown,
+): McpToolLoadingMode | undefined =>
+	value === "auto" || value === "eager" || value === "deferred"
+		? value
+		: undefined;
+
 const pickStringArray = (value: unknown): string[] | undefined => {
 	if (!Array.isArray(value)) return undefined;
 	const values = value.filter(
@@ -358,6 +389,7 @@ const parseMcpServerConfig = (value: unknown): McpServerConfig | null => {
 	if (!transport) return null;
 	const enabled = pickBoolean(value.enabled);
 	const requestTimeoutMs = pickNumber(value.request_timeout_ms);
+	const toolLoading = parseMcpToolLoadingMode(value.tool_loading);
 	const oauth = isRecord(value.oauth)
 		? {
 				...(pickString(value.oauth.authorization_url)
@@ -397,6 +429,7 @@ const parseMcpServerConfig = (value: unknown): McpServerConfig | null => {
 			...(requestTimeoutMs !== undefined
 				? { request_timeout_ms: requestTimeoutMs }
 				: {}),
+			...(toolLoading ? { tool_loading: toolLoading } : {}),
 			...(oauth && Object.keys(oauth).length ? { oauth } : {}),
 		};
 	}
@@ -417,24 +450,68 @@ const parseMcpServerConfig = (value: unknown): McpServerConfig | null => {
 		...(requestTimeoutMs !== undefined
 			? { request_timeout_ms: requestTimeoutMs }
 			: {}),
+		...(toolLoading ? { tool_loading: toolLoading } : {}),
 		...(oauth && Object.keys(oauth).length ? { oauth } : {}),
 	};
 };
 
+const parseMcpToolDiscoveryConfig = (
+	value: unknown,
+): McpToolDiscoveryConfig | undefined => {
+	if (!isRecord(value)) return undefined;
+	const mode = parseMcpToolLoadingMode(value.mode);
+	const eagerThreshold = pickNonNegativeInt(value.eager_threshold);
+	const catalog = isRecord(value.catalog)
+		? {
+				...(pickPositiveInt(value.catalog.max_entries) !== undefined
+					? { max_entries: pickPositiveInt(value.catalog.max_entries) }
+					: {}),
+				...(pickPositiveInt(value.catalog.max_bytes) !== undefined
+					? { max_bytes: pickPositiveInt(value.catalog.max_bytes) }
+					: {}),
+			}
+		: undefined;
+	const search = isRecord(value.search)
+		? {
+				...(pickPositiveInt(value.search.default_limit) !== undefined
+					? { default_limit: pickPositiveInt(value.search.default_limit) }
+					: {}),
+				...(pickPositiveInt(value.search.max_limit) !== undefined
+					? { max_limit: pickPositiveInt(value.search.max_limit) }
+					: {}),
+			}
+		: undefined;
+	const result: McpToolDiscoveryConfig = {
+		...(mode ? { mode } : {}),
+		...(eagerThreshold !== undefined
+			? { eager_threshold: eagerThreshold }
+			: {}),
+		...(catalog && Object.keys(catalog).length > 0 ? { catalog } : {}),
+		...(search && Object.keys(search).length > 0 ? { search } : {}),
+	};
+	return Object.keys(result).length > 0 ? result : undefined;
+};
+
 const parseMcpConfig = (value: unknown): McpConfig | undefined => {
-	if (!isRecord(value) || !isRecord(value.servers)) return undefined;
+	if (!isRecord(value)) return undefined;
 	const servers: Record<string, McpServerConfig> = {};
-	for (const [serverId, serverValue] of Object.entries(value.servers)) {
-		if (!MCP_SERVER_ID_PATTERN.test(serverId)) {
-			continue;
-		}
-		const parsed = parseMcpServerConfig(serverValue);
-		if (parsed) {
-			servers[serverId] = parsed;
+	if (isRecord(value.servers)) {
+		for (const [serverId, serverValue] of Object.entries(value.servers)) {
+			if (!MCP_SERVER_ID_PATTERN.test(serverId)) {
+				continue;
+			}
+			const parsed = parseMcpServerConfig(serverValue);
+			if (parsed) {
+				servers[serverId] = parsed;
+			}
 		}
 	}
-	if (!Object.keys(servers).length) return undefined;
-	return { servers };
+	const toolDiscovery = parseMcpToolDiscoveryConfig(value.tool_discovery);
+	if (!Object.keys(servers).length && !toolDiscovery) return undefined;
+	return {
+		servers,
+		...(toolDiscovery ? { tool_discovery: toolDiscovery } : {}),
+	};
 };
 
 const parseSkillsConfig = (value: unknown): SkillsConfig | undefined => {
@@ -1203,12 +1280,38 @@ export class ConfigRegistry {
 					}
 				}
 			}
-			if (layer?.mcp?.servers) {
+			if (layer?.mcp) {
+				const nextDiscovery = layer.mcp.tool_discovery;
+				const prevDiscovery = merged.mcp?.tool_discovery;
+				const mergedDiscovery: McpToolDiscoveryConfig | undefined =
+					prevDiscovery || nextDiscovery
+						? {
+								...(prevDiscovery ?? {}),
+								...(nextDiscovery ?? {}),
+								...(prevDiscovery?.catalog || nextDiscovery?.catalog
+									? {
+											catalog: {
+												...(prevDiscovery?.catalog ?? {}),
+												...(nextDiscovery?.catalog ?? {}),
+											},
+										}
+									: {}),
+								...(prevDiscovery?.search || nextDiscovery?.search
+									? {
+											search: {
+												...(prevDiscovery?.search ?? {}),
+												...(nextDiscovery?.search ?? {}),
+											},
+										}
+									: {}),
+							}
+						: undefined;
 				merged.mcp = {
 					servers: {
 						...(merged.mcp?.servers ?? {}),
-						...layer.mcp.servers,
+						...(layer.mcp.servers ?? {}),
 					},
+					...(mergedDiscovery ? { tool_discovery: mergedDiscovery } : {}),
 				};
 			}
 			if (layer?.agents) {
