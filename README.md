@@ -49,8 +49,8 @@ codelia update
 # or: npm update -g @codelia/cli@latest
 ```
 
-Starting with the first standalone-enabled release tag, [GitHub Releases](https://github.com/kousw/codelia/releases)
-will provide standalone archives and [`install.sh`](docs/getting-started.md#standalone-install)
+[GitHub Releases](https://github.com/kousw/codelia/releases) also provides
+standalone archives and [`install.sh`](docs/getting-started.md#standalone-install)
 for `linux-x64`, `linux-x64-baseline`, and `darwin-arm64`. These builds run
 without Node.js or Bun.
 
@@ -174,4 +174,4 @@ Useful development commands:
 ## Known limitations
 
 - Native Windows MXC containment and local subagent execution are still under evaluation: confined shell launches are unavailable in the local CLI/TUI on native Windows (explicit `--sandbox-mode full-access` runs outside OS isolation).
-- Snapshot-based file rollback, lifecycle hooks, LSP/IDE extensions, hosted/remote worker isolation, and automatic retention GC for generated image artifacts remain planned work.
+- Snapshot-based file rollback, LSP/IDE extensions, hosted/remote worker isolation, and automatic retention GC for generated image artifacts remain planned work.

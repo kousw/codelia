@@ -30,8 +30,8 @@ bun run tui
 
 ### Standalone install
 
-Starting with the first standalone-enabled release tag, [GitHub Releases](https://github.com/kousw/codelia/releases)
-will provide `install.sh` and archives for `linux-x64` (AVX2),
+[GitHub Releases](https://github.com/kousw/codelia/releases) provides
+`install.sh` and standalone archives for `linux-x64` (AVX2),
 `linux-x64-baseline` (without AVX2), and `darwin-arm64`. Standalone Codelia
 runs without Node.js or Bun. On Linux, use glibc 2.35 or newer, as provided by
 Ubuntu 22.04 and newer releases. On macOS, install via `curl` and `install.sh`

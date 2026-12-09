@@ -51,7 +51,7 @@ External baseline:
 2. Harbor supplies the outer trial environment. Selecting `full-access` inside that environment removes Codelia’s inner OS sandbox.
 3. Terminal-Bench execution path must be separate from normal TUI interactive path.
 
-See [tool admission and command isolation](command-approval-and-auto-review.md) and [sandbox isolation](sandbox-isolation.md).
+See [tool admission and command isolation](command-approval-and-auto-review.md) and [permission model](permission-model.md).
 
 ---
 
@@ -257,7 +257,7 @@ Current status against that checklist:
 ## 11. References
 
 - `dev-docs/specs/command-approval-and-auto-review.md`
-- `dev-docs/specs/sandbox-isolation.md`
+- `dev-docs/specs/permission-model.md`
 - Harbor docs: Running Terminal-Bench (`harborframework.com/docs/datasets/running-tbench`)
 - Harbor docs: Agents integration (`harborframework.com/docs/agents`)
 - Harbor docs: ATIF overview (`harborframework.com/docs/agents/trajectory-format`)

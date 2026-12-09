@@ -37,11 +37,13 @@ tools/terminal-bench/scripts/run-local.sh \
 
 This path runs Codelia directly and writes local artifacts. It is useful for
 startup checks, built-in file reads and trajectory debugging. The local and Docker
-smoke runners have no approval UI. A shell operation that needs confirmation,
-including a typical build or test, is denied even with `--sandbox-mode full-access`.
+smoke runners have no approval UI: in confined modes (`readonly` /
+`workspace-write`), operations that require confirmation are denied. With
+`--sandbox-mode full-access`, Codelia disables OS isolation and runs non-denied
+shell commands, built-in tools, and MCP/client tools without confirmation
+(explicit `permissions.deny` rules and hard gates still apply).
 The Compose service mounts the working copy and host Docker socket. For
-unattended shell execution, use the managed Harbor trial below. The Harbor
-adapter answers eligible shell requests once for the active full-access trial.
+official scoring, use the managed Harbor trial below.
 
 ```bash
 tools/terminal-bench/scripts/run-docker.sh \
@@ -51,14 +53,18 @@ tools/terminal-bench/scripts/run-docker.sh \
   --task-id sample-task-1
 ```
 
-### Docker run with OpenAI OAuth auth.json (Codelia-only run)
+### Docker run with OpenAI OAuth credentials (Codelia-only run)
 
-If your target model requires OpenAI OAuth credentials, pass only the auth file
-into the container (instead of mounting the whole `~/.codelia` directory):
+If your target model requires OpenAI OAuth credentials, mount a dedicated
+writable credentials directory containing `auth.json` (instead of bind-mounting
+a single `auth.json` file or the entire `~/.codelia` directory, because
+`AuthStore` persists refreshes via atomic sibling-file rename and uses a
+directory-local lockfile, which fails with `EBUSY` on single-file Linux bind
+mounts):
 
 ```bash
 docker compose -f tools/terminal-bench/docker-compose.yml run --rm \
-  -v "$HOME/.codelia/auth.json:/root/.codelia/auth.json:rw" \
+  -v "$HOME/.codelia/credentials:/root/.codelia/credentials:rw" \
   terminal-bench \
   --prompt "Read README.md with the read tool and summarize the project" \
   --sandbox-mode full-access \
@@ -70,8 +76,8 @@ docker compose -f tools/terminal-bench/docker-compose.yml run --rm \
 
 Notes:
 
-- `:rw` is recommended so token refresh can be persisted.
-- `:ro` may fail when refresh is required.
+- `:rw` on the directory is recommended so atomic token refreshes and `.auth-store-lock.sqlite` work cleanly; copy credentials into an isolated directory if you do not want benchmark runs sharing host credential state.
+- `:ro` may fail when token refresh is required.
 
 ## Scoring (Harbor, official)
 
@@ -90,7 +96,7 @@ harbor run --debug \
   --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/auth.json
+  --ak auth_file=$HOME/.codelia/credentials/auth.json
 ```
 
 Pass reasoning / websocket experimental overrides to the Harbor adapter (optional):
@@ -104,7 +110,7 @@ harbor run --debug \
   --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/auth.json \
+  --ak auth_file=$HOME/.codelia/credentials/auth.json \
   --ak reasoning=high \
   --ak experimental_openai_websocket_mode=on
 ```
@@ -120,7 +126,7 @@ harbor run --debug \
   --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/auth.json \
+  --ak auth_file=$HOME/.codelia/credentials/auth.json \
   --ak codelia_npm_version=0.1.22
 ```
 
@@ -135,7 +141,7 @@ harbor run --debug \
   --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/auth.json \
+  --ak auth_file=$HOME/.codelia/credentials/auth.json \
   --ak system_prompt_file=$PWD/tmp/prompts/bench-system.md
 ```
 
@@ -216,7 +222,7 @@ node tools/terminal-bench/scripts/quick-subset.mjs \
   --retries 2 \
   --model openai/gpt-5.5 \
   --sandbox-mode full-access \
-  --auth-file '~/.codelia/auth.json' \
+  --auth-file '~/.codelia/credentials/auth.json' \
   --reasoning high \
   --experimental-openai-websocket-mode on \
   --prompt-progress-stderr on \
@@ -235,7 +241,7 @@ node tools/terminal-bench/scripts/quick-subset.mjs \
   --retries 2 \
   --model openai/gpt-5.5 \
   --sandbox-mode full-access \
-  --auth-file '~/.codelia/auth.json' \
+  --auth-file '~/.codelia/credentials/auth.json' \
   --reasoning high \
   --experimental-openai-websocket-mode on \
   --prompt-progress-stderr on \
@@ -329,6 +335,6 @@ differences do not depend on existing `~/.codelia/config.json` state.
 
 ## Notes
 
-- The local runner defaults to `workspace-write`. An explicit `--sandbox-mode full-access` runs shell commands with the authority of the current OS user. Harbor selects full access inside supported managed trial environments. The sandbox setting and the headless client’s response to a confirmation request are separate.
+- The local runner defaults to `workspace-write`. In confined modes (`readonly` / `workspace-write`), sandbox enforcement and headless confirmation handling are separate. An explicit `--sandbox-mode full-access` disables OS isolation and supersedes confirmation for non-denied shell commands and tools (running shell commands with the authority of the current OS user). Harbor selects `full-access` inside supported managed trial environments.
 - Explicit deny rules in project permissions still apply.
 - ATIF output currently uses best-effort mapping from session records.

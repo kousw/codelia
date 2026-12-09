@@ -3,11 +3,13 @@
 This document defines search support for codelia with provider-native tools and
 runtime local fallback.
 
-Implementation status (as of 2026-02-17):
-- Planned in this spec.
-- Scope is search only.
-- `image_generation` and other hosted/server tools are out of scope for this
-  phase.
+Status: `Implemented` (reviewed 2026-12-09)
+
+Implemented:
+- Runtime strategy (`search.mode`: `auto | native | local`) in `packages/runtime/src/tool-composition.ts`.
+- Provider-native hosted search in runtime composition: OpenAI (`web_search`), Anthropic (`web_search_20250305`), and xAI (`web_search` and opt-in `x_search`). (`@codelia/core`'s OpenRouter serializer supports `web_search`, while runtime keeps OpenRouter on local fallback.)
+- Runtime local fallback `search` tool (`ddg` and `brave` backends) in `packages/runtime/src/tools/search.ts`, excluded from default system allowlists.
+- Image generation is specified separately in `dev-docs/specs/image-generation.md`.
 
 ## 1. Goal
 
@@ -46,7 +48,7 @@ Add `search` to config:
   "search": {
     "mode": "auto",
     "native": {
-      "providers": ["openai", "anthropic"]
+      "providers": ["openai", "anthropic", "xai"]
     },
     "local": {
       "backend": "ddg",
@@ -62,7 +64,7 @@ Rules:
 - `mode=local`: always use local search tool.
 - Defaults:
   - `mode=auto`
-  - `native.providers=["openai","anthropic"]`
+  - `native.providers=["openai","anthropic","xai"]`
   - `local.backend="ddg"`
   - `local.brave_api_key_env="BRAVE_SEARCH_API_KEY"`
 

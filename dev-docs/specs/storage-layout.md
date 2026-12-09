@@ -1,5 +1,7 @@
 # Storage Layout Spec
 
+Status: `Implemented`
+
 This document defines the on-disk layout for Codelia local data.
 
 ## 1. Goals

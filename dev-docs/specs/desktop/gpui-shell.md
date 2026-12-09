@@ -1,5 +1,7 @@
 # Desktop Client (GPUI) Spec
 
+Status: `Proposed` (`crates/desktop` is not implemented yet)
+
 Note:
 - Product-level desktop specs live alongside this file in `dev-docs/specs/desktop/` (start with [`overview.md`](./overview.md)).
 - This document is the GPUI-oriented shell implementation strategy and prototype reference, complementary to the framework-agnostic product specs.

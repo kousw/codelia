@@ -10,7 +10,6 @@ Implemented:
 - `model.list(provider=openrouter)` via OpenRouter `GET /models`.
 - `model.set(provider=openrouter)` pass-through support for model IDs.
 - Compaction remains enabled; provider-qualified model IDs (`provider/model`) are resolved with fallback logic.
-- Connector split design/spec is archived in `dev-docs/archive/openrouter-core-connector.md` (implemented).
 
 Planned:
 - Expanded routing/provider preference config fields beyond MVP.

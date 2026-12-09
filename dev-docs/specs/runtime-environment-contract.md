@@ -43,7 +43,7 @@ injection object or a full runtime configuration DSL.
 
 ## 2. Non-Goals
 
-1. Defining every concrete sandbox backend. See `sandbox-isolation.md`.
+1. Defining every concrete sandbox backend. See `command-approval-and-auto-review.md` and `permission-model.md`.
 2. Replacing the existing UI protocol in one step. See `ui-protocol.md`.
 3. Moving product/UI presentation settings such as TUI theme into the generic
    runtime environment contract. TUI theme remains a TUI-owned compatibility
@@ -1200,8 +1200,8 @@ MVP status:
 
 - `dev-docs/specs/ui-protocol.md`
 - `dev-docs/specs/tui-remote-runtime-ssh.md`
-- `dev-docs/specs/sandbox-isolation.md`
 - [Sandbox modes and tool admission](./command-approval-and-auto-review.md)
+- [Permission model](./permission-model.md)
 - `dev-docs/specs/auth.md`
 - `dev-docs/specs/session-resume-semantics.md`
 - `dev-docs/specs/terminal-bench.md`

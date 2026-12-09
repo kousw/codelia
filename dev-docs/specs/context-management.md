@@ -1,5 +1,7 @@
 # Context Management Spec（tool output cache / compaction）
 
+Status: `Implemented`
+
 This document defines two mechanisms for the problem of conversational context becoming bloated and corrupted.
 
 - tool output cache: stores a searchable text copy, bounds immediate text previews,

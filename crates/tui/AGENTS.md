@@ -1,6 +1,6 @@
 # codelia-tui (`crates/tui`)
 
-Rust inline-or-alternate-screen TUI client built with Ratatui + crossterm (`dev-docs/specs/tui-architecture.md`, `tui-tea-architecture.md`, `tui-render-state-machine.md`, `tui-terminal-mode.md`, `ui-protocol.md`, `tui-owned-text-selection.md`, `tui-inline-scrollback-validation.md`).
+Rust inline-or-alternate-screen TUI client built with Ratatui + crossterm (`dev-docs/specs/tui-architecture.md`, `tui-tea-architecture.md`, `tui-render-state-machine.md`, `tui-terminal-mode.md`, `ui-protocol.md`, `tui-owned-text-selection.md`).
 
 ## Commands & Checks
 

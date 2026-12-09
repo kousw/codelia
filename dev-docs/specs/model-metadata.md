@@ -1,5 +1,7 @@
 # Model Metadata Spec（models.dev）
 
+Status: `Implemented`
+
 This document is a specification for the function that "obtains meta information such as context window / input/output limits from model name".
 The main purpose is to obtain the information required for token threshold calculation in Compaction.
 

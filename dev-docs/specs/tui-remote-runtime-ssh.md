@@ -250,5 +250,4 @@ flowchart LR
 - [`image-generation.md`](./image-generation.md) — `image.artifact.get` remote-safe inline transfer
 - [`desktop/context-and-runtime.md`](./desktop/context-and-runtime.md) — Planned desktop runtime surfaces
 - [`managed-agent-architecture.md`](./managed-agent-architecture.md) — Future durable-lite split runtime
-- [`agentic-web.md`](./agentic-web.md) — Durable-lite `runs`/`run_events` model
 - [`../environment-variables.md`](../environment-variables.md) — `CODELIA_*` environment variable policy

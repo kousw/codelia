@@ -71,7 +71,7 @@ The following behavior is implemented now:
   invalid terminal-mode input fails before the child starts.
 
 The semantic validation boundary for the implemented inline path remains defined
-in [`tui-inline-scrollback-validation.md`](./tui-inline-scrollback-validation.md).
+in [`tui-render-state-machine.md`](./tui-render-state-machine.md#6-viewport-and-scrollback-rules).
 
 ---
 

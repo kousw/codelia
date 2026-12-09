@@ -17,6 +17,8 @@ usage: codelia [options] [-- <tui-options>]
 | `-V`, `-v`, `--version` | Show the CLI version |
 | `-p`, `--prompt <text>` | Run one headless prompt and exit |
 | `-w`, `--worktree [name]` | Launch the interactive TUI in a managed Git worktree, with an optional name |
+| `--ssh <host>[:<path>]` | Connect the interactive TUI to a runtime over SSH (`host`, `user@host`, or `[IPv6]`, with optional remote directory) |
+| `--ssh-remote-cmd <cmd>` | Override the remote runtime command launched over SSH (requires `--ssh`) |
 | `--base <ref>` | With `--worktree`, create the checkout from this Git ref (default `HEAD`) |
 | `--detach` | With `--worktree`, create a detached checkout |
 | `--sandbox-mode <mode>` | Select `readonly`, `workspace-write` (default) or `full-access`. `full-access` disables OS isolation and runs non-denied operations without confirmation (Auto approve settings have no effect). |
@@ -79,6 +81,32 @@ Git worktree locks and active provisioning block removal even with `--force`.
 `prune` clears stale Git and Codelia worktree records. The TUI offers the same
 management operations through `/worktree`.
 [Worktree configuration](./config.md#worktree)
+
+## Remote runtime over SSH
+
+Connect the local TUI to a runtime on another host over SSH:
+
+```sh
+codelia --ssh devbox
+codelia --ssh user@devbox:/path/to/repo
+codelia --ssh '[2001:db8::1]:~/repo' --ssh-remote-cmd "/usr/local/bin/codelia runtime stdio --startup-from-stdin"
+```
+
+- `--ssh` cannot be combined with `-w`/`--worktree` or `-p`/`--prompt`.
+- `--ssh-remote-cmd` requires `--ssh` and overrides the default remote runtime invocation (`codelia runtime stdio --startup-from-stdin`).
+- If the SSH connection drops, press `F5` or run `/reconnect` in the TUI to reconnect while keeping your composer draft.
+
+## `runtime` command
+
+Start the JSON-RPC runtime directly over `stdio` (used by standalone launches, SSH remote targets, and custom JSON-RPC clients):
+
+```text
+codelia runtime stdio [--startup-from-stdin] [--cwd <path>] [--sandbox-mode <readonly|workspace-write|full-access>]
+```
+
+- `--startup-from-stdin`: read the Line-1 JSON startup envelope (e.g. `{"type":"runtime.startup","cwd":".","sandbox_mode":"workspace-write"}`, with `sandbox_mode` optional) from `stdin` before starting the runtime; cannot be combined with `--cwd` or `--sandbox-mode`.
+- `--cwd <path>`: resolve and change into an accessible working directory before starting the runtime.
+- `--sandbox-mode <mode>`: set the runtime sandbox mode (`readonly`, `workspace-write`, or `full-access`).
 
 ## Prompt mode
 

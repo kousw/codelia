@@ -1,5 +1,7 @@
 # Model Reasoning Mapping Spec
 
+Status: `Implemented`
+
 ## 1. Goal
 
 - Keep one user-facing reasoning control: `model.reasoning`.

@@ -25,7 +25,7 @@ File I/O lives in `@codelia/config-loader`.
       { "tool": "read" },
       { "tool": "skill_load", "skill_name": "repo-review" }
     ],
-    "deny": [{ "tool": "bash", "command": "rm" }]
+    "deny": [{ "tool": "shell", "command": "rm" }]
   }
 }
 ```
