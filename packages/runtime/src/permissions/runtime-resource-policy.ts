@@ -139,10 +139,10 @@ export async function resolveWorkspaceProtectedPaths(
 
 export function policyFileRevision(file: string): string {
 	try {
-		const { dev, ino, size, ctimeNs, mtimeNs } = statSync(file, {
+		const { dev, ino, size, mtimeNs, uid, mode } = statSync(file, {
 			bigint: true,
 		});
-		return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+		return `${dev}:${ino}:${size}:${mtimeNs}:${uid}:${mode}`;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		return "missing";

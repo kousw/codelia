@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import {
-	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -25,7 +24,6 @@ import {
 	workspacePathProtection,
 } from "../src/permissions/shell-backend";
 import { SandboxContext } from "../src/sandbox/context";
-import { createDirectoryMutationBroker } from "../src/sandbox/file-mutations";
 
 test.skipIf(process.platform === "win32")(
 	"standalone reserves its version tree inside the workspace and fails closed if libexec cannot be verified",
@@ -67,7 +65,6 @@ test.skipIf(process.platform === "win32")(
 				...workspacePathProtection(root),
 			});
 			expect(protection().readOnlyPaths).toContain(version);
-			expect(protection().readOnlyAliasPaths).toContain(version);
 			expect(protectedSeatbeltAncestors(protection())).toContain(
 				path.dirname(version),
 			);
@@ -83,13 +80,6 @@ test.skipIf(process.platform === "win32")(
 			expect(ctx.resolvePath(path.join(root, "output.txt"), "write")).toBe(
 				path.join(root, "output.txt"),
 			);
-			const linked = path.join(root, "linked-executable");
-			linkSync(executable, linked);
-			await expect(
-				ctx.writeSelectedFile(linked, "replacement"),
-			).rejects.toThrow("Path aliases a read-only file");
-			expect(readFileSync(executable, "utf8")).toBe("fixture");
-			rmSync(linked);
 
 			const output = path.join(root, "output.txt");
 			writeFileSync(output, "original");
@@ -104,10 +94,6 @@ test.skipIf(process.platform === "win32")(
 				backend,
 				dispatcher: new ApprovalDispatcher({}),
 			});
-			const broker = createDirectoryMutationBroker({
-				backend,
-				resolveProtection: protection,
-			});
 			const pendingWrite = approved.writeSelectedFile(output, "in-flight");
 			rmSync(libexec, { recursive: true });
 			await expect(pendingWrite).rejects.toThrow(
@@ -117,11 +103,7 @@ test.skipIf(process.platform === "win32")(
 				approved.writeSelectedFile(output, "updated"),
 			).rejects.toThrow("Invalid standalone Codelia installation");
 			expect(readFileSync(output, "utf8")).toBe("original");
-			for (const resolve of [
-				localShellInstallPaths,
-				runtimeReadOnlyPaths,
-				broker.supports,
-			])
+			for (const resolve of [localShellInstallPaths, runtimeReadOnlyPaths])
 				expect(() => resolve()).toThrow(
 					"Invalid standalone Codelia installation",
 				);
@@ -175,7 +157,6 @@ test.skipIf(process.platform === "win32")(
 			);
 			const protection = workspacePathProtection(root);
 			expect(protection.readOnlyPaths).toContain(versions);
-			expect(protection.readOnlyAliasPaths).toContain(versions);
 
 			const context = await SandboxContext.create(root, {
 				protectResources: true,

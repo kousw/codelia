@@ -81,12 +81,7 @@ import {
 	isShellCommandShapeConcurrencyEligible,
 	SHELL_SHARED_CONCURRENCY,
 } from "./shell-inspection";
-import {
-	areAllExecutableLinksOutsideRestrictedPaths,
-	bindBashCommand,
-	bindKnownSystemExecutable,
-	isRootControlledSharedExecutable,
-} from "./shell-path";
+import { bindBashCommand, bindKnownSystemExecutable } from "./shell-path";
 import { resolveSystemBash } from "./system-bash";
 import {
 	resolveConfinedEnvironment,
@@ -370,7 +365,6 @@ export const createShellAuthorizer = ({
 	confinedLaunchRevision,
 	confinedLaunchUnavailable,
 	fullAccessAutoAllow = false,
-	allowSharedGitObjects = false,
 	allowGitWrites = false,
 	allowsAdditionalWrite,
 	startEgressProxy,
@@ -417,7 +411,6 @@ export const createShellAuthorizer = ({
 	confinedLaunchUnavailable?: () => boolean;
 	/** `full-access` runs all non-denied shell commands without confirmation. */
 	fullAccessAutoAllow?: boolean;
-	allowSharedGitObjects?: boolean;
 	/**
 	 * Explicit opt-in to open workspace-root Git metadata writes on backends
 	 * declaring `supportsAbsentPathDenial`. Defaults to false so SDK hosts
@@ -616,9 +609,6 @@ export const createShellAuthorizer = ({
 						extraProtectedPaths,
 						[cwd, ...extraWrite],
 						sandboxMode,
-						allowSharedGitObjects &&
-							profile === "development" &&
-							extraWrite.length === 0,
 						extraReadOnlyPaths,
 						{
 							writeRoots,
@@ -727,7 +717,9 @@ export const createShellAuthorizer = ({
 			...(profile === "full-access"
 				? []
 				: process.platform === "darwin"
-					? ["/dev"]
+					? profile === "development"
+						? ["/dev", "/private/tmp"]
+						: ["/dev"]
 					: ["/dev", "/proc", "/sys"]),
 		];
 		const maskedCommandPaths = [
@@ -934,13 +926,6 @@ export const createShellAuthorizer = ({
 				requestedExecutable ?? words[0],
 				binPaths,
 				commandPathPolicy,
-				(file, info) =>
-					isRootControlledSharedExecutable(file, info) ||
-					areAllExecutableLinksOutsideRestrictedPaths(
-						file,
-						info,
-						commandPathPolicy,
-					),
 			);
 			return invocation.kind === "argv" &&
 				binding?.executable !== invocation.executable
@@ -1077,12 +1062,8 @@ export const createShellAuthorizer = ({
 				!backend.supportsLaunchBinding ||
 				process.platform === "win32" ||
 				(invocation.kind === "source" && !fixedShell) ||
-				bindBashCommand(
-					"bun",
-					binPaths,
-					commandPathPolicy,
-					isRootControlledSharedExecutable,
-				)?.executable !== trustedBun
+				bindBashCommand("bun", binPaths, commandPathPolicy)?.executable !==
+					trustedBun
 			)
 				return undefined;
 			const candidate = legacyLocalTestEvidence({
@@ -1474,12 +1455,8 @@ export const createShellAuthorizer = ({
 					serviceLauncherCurrent() &&
 					ptyHelperCurrent() &&
 					(!legacyTest ||
-						(bindBashCommand(
-							"bun",
-							binPaths,
-							commandPathPolicy,
-							isRootControlledSharedExecutable,
-						)?.executable === legacyTest.rule.executable &&
+						(bindBashCommand("bun", binPaths, commandPathPolicy)?.executable ===
+							legacyTest.rule.executable &&
 							fileIdentity(legacyTest.rule.executable) ===
 								legacyTest.rule.executableIdentity &&
 							realpathSync(path.resolve(cwd, legacyTest.operand)) ===

@@ -228,15 +228,19 @@ export const createEditTool = (
 				if (stat.isDirectory()) {
 					throw new Error(`Path is a directory: ${input.file_path}`);
 				}
-				fileExists = true;
 				content = sandbox.hasResourceProtection
 					? (await sandbox.readSelectedFile(input.file_path, "write")).toString(
 							"utf8",
 						)
 					: await fs.readFile(resolved, "utf8");
-			} catch (_error) {
-				if (input.old_string !== "") {
-					throw new Error(`File not found: ${input.file_path}`);
+				fileExists = true;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+					if (input.old_string !== "") {
+						throw new Error(`File not found: ${input.file_path}`);
+					}
+				} else {
+					throw error;
 				}
 			}
 

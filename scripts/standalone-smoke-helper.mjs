@@ -5,28 +5,16 @@ import {
 	appendFileSync,
 	chmodSync,
 	cpSync,
-	existsSync,
 	lstatSync,
 	mkdirSync,
 	readFileSync,
 	realpathSync,
 	statSync,
-	symlinkSync,
 } from "node:fs";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { withRuntime } from "./standalone-smoke-runtime.mjs";
 import { runProcess } from "./standalone-test-process.mjs";
-
-const directoryIdentity = (target) => {
-	const info = lstatSync(target, { bigint: true });
-	return [info.dev, info.ino, info.birthtimeNs].join(":");
-};
-
-const sourceIdentity = (target) => {
-	const info = lstatSync(target, { bigint: true });
-	return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
-};
 
 export async function checkHelper(helper, options, version) {
 	const run = (args, input, expected) =>
@@ -36,87 +24,7 @@ export async function checkHelper(helper, options, version) {
 		`codelia-helper ${version}`,
 	);
 
-	const dir = options.cwd;
-	const stored = path.join(dir, "helper-source");
-	const moved = path.join(dir, "helper-destination");
-	const parent = directoryIdentity(dir);
 	const content = Buffer.from([0, 0x7f, 0xff, 0x0a]);
-	await run(
-		[
-			"file-mutation",
-			"--",
-			"create",
-			"",
-			stored,
-			"",
-			"384",
-			dir,
-			parent,
-			"helper-source",
-		],
-		content,
-	);
-	assert.deepEqual(readFileSync(stored), content);
-	assert.equal(lstatSync(stored).mode & 0o777, 0o600);
-	await run(
-		[
-			"file-mutation",
-			"--",
-			"move",
-			stored,
-			moved,
-			sourceIdentity(stored),
-			"384",
-			dir,
-			parent,
-			"helper-destination",
-		],
-		content,
-	);
-	assert.ok(!existsSync(stored));
-	assert.deepEqual(readFileSync(moved), content);
-	await run([
-		"file-mutation",
-		"--",
-		"delete",
-		moved,
-		"",
-		sourceIdentity(moved),
-		"384",
-		"",
-		"",
-		"",
-	]);
-	assert.ok(!existsSync(moved));
-
-	// A symlink in the destination path must not be traversed, even when its
-	// target is inside this disposable workspace.
-	symlinkSync(dir, stored);
-	const protectedFile = path.join(dir, "helper-protected");
-	const blocked = await run(
-		[
-			"file-mutation",
-			"--",
-			"create",
-			"",
-			path.join(stored, "helper-protected"),
-			"",
-			"384",
-			dir,
-			parent,
-			"helper-source/helper-protected",
-		],
-		content,
-		1,
-	);
-	assert.equal(blocked.stdout.length, 0);
-	assert.match(
-		blocked.stderr.toString(),
-		/ELOOP|ENOTDIR|unsafe_path|path_changed/,
-	);
-	assert.ok(!existsSync(protectedFile));
-	assert.ok(lstatSync(stored).isSymbolicLink());
-
 	const injected = await run(
 		[
 			"mcp-env",

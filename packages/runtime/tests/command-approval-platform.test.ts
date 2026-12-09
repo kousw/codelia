@@ -4,7 +4,6 @@ import { promises as fs } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
-import { executableMountSnapshot } from "../src/permissions/linux-mountinfo";
 import { LinuxMxcBackend } from "../src/permissions/linux-mxc-backend";
 import {
 	checkLinuxMountTopology,
@@ -130,55 +129,6 @@ test("ambiguous host mount aliases reject a Linux profile before launch", () => 
 			`${mounts}553 1 0:4 mnt:[4026532202] /var/ns/lxd.mnt rw - nsfs nsfs rw\n`,
 		),
 	).toThrow("unmediated_system_mount");
-	expect(
-		executableMountSnapshot(
-			"/usr/bin/tool",
-			0x801n,
-			`${mounts}${snapdRunMounts}\n`,
-		),
-	).toBe(mounts.trimEnd());
-});
-
-test("executable mount snapshots ignore unrelated binds and reject relevant aliases and stacks", () => {
-	const root = "1 0 8:1 / / rw - ext4 /dev/a rw\n";
-	const home = "2 1 0:274 / /home rw - btrfs /dev/b rw\n";
-	const unrelated = "3 1 8:1 /opt /altopt rw - ext4 /dev/a rw\n";
-	const alias = "4 2 0:274 /user /work/user rw - btrfs /dev/b rw\n";
-	const overmount = "6 2 8:1 / /home/user rw - ext4 /dev/a rw\n";
-	const peerAlias =
-		"7 1 8:1 /home/user/bin/peer /work/peer rw - ext4 /dev/a rw\n";
-	const file = "/home/user/bin/tool";
-	const device = 0x100012n; // Linux dev_t for 0:274.
-	const snapshot = (text: string) =>
-		executableMountSnapshot(file, device, text);
-	expect(snapshot(root + home + unrelated)).toBe(snapshot(root + home));
-	expect(() => snapshot(root + home + alias)).toThrow("aliased_host_mount");
-	expect(() => snapshot(root + home + home.replace("2 1", "5 2"))).toThrow(
-		"unbound_executable_mount",
-	);
-	expect(() => snapshot(root + home + overmount)).toThrow(
-		"unbound_executable_mount",
-	);
-	expect(() => snapshot(root)).toThrow("unbound_executable_mount");
-	expect(snapshot(root.replace("1 0", "9 0") + home)).not.toBe(
-		snapshot(root + home),
-	);
-	expect(executableMountSnapshot(file, 0x801n, root + unrelated)).toBe(
-		executableMountSnapshot(file, 0x801n, root),
-	);
-	expect(() => executableMountSnapshot(file, 0x801n, root + peerAlias)).toThrow(
-		"aliased_host_mount",
-	);
-});
-
-test("an individual file mount in the executable directory cannot account for a hard link", () => {
-	const root = "1 0 8:1 / / rw - ext4 /dev/a rw\n";
-	const home = "2 1 0:42 /home /my\\040home rw - btrfs /dev/b rw\n";
-	const peer =
-		"3 2 0:42 /elsewhere/tool /my\\040home/bin/peer rw - btrfs /dev/b rw\n";
-	expect(() =>
-		executableMountSnapshot("/my home/bin/tool", 42n, root + home + peer),
-	).toThrow("unbound_executable_mount");
 });
 
 const readWorkspaceFixture = `
@@ -397,14 +347,6 @@ test.skipIf(process.env.CODELIA_TEST_APPROVAL_LINUX_LIVE !== "1")(
 			expect(
 				await Bun.file(path.join(workspace, "descendant-finished")).exists(),
 			).toBe(false);
-
-			const alias = path.join(workspace, "metadata-alias");
-			await fs.link(gitHead, alias);
-			expect(backend.supports(development)).toBe(false);
-			await fs.unlink(alias);
-			await fs.link(secret, alias);
-			expect(backend.supports(development)).toBe(false);
-			expect(backend.supports(investigation)).toBe(false);
 		} finally {
 			host.close();
 			unix.close();

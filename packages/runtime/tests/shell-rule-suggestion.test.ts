@@ -514,16 +514,17 @@ test.skipIf(process.platform === "win32").each([
 
 				if (shared) {
 					const outsideAlias = path.join(root, program);
-					await expect(
-						run([], () => link(executable, outsideAlias)),
-					).rejects.toThrow("approval_expired");
-					expect(order).toHaveLength(5);
+					// Hard-link alias accounting is out of scope; multi-link tools remain
+					// reusable until the bound executable itself changes.
+					await run([], () => link(executable, outsideAlias));
+					expect(order).toHaveLength(6);
 					await rm(outsideAlias);
 				}
+				const beforeReplacement = order.length;
 				executableReplaced = true;
 				await writeFile(executable, "Replacement executable fixture");
 				await run();
-				expect(order.slice(5)).toEqual(["initial", "launch"]);
+				expect(order.slice(beforeReplacement)).toEqual(["initial", "launch"]);
 				reviewFetch.verify();
 			} finally {
 				reviewFetch.restore();

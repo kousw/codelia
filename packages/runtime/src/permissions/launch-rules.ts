@@ -71,7 +71,7 @@ export type ExactLaunchCandidate = Readonly<{
 export const fileIdentity = (file: string): string => {
 	const stat = statSync(file, { bigint: true });
 	if (!stat.isFile()) throw new Error("expected_regular_file");
-	return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+	return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.uid}:${stat.mode}`;
 };
 
 // Render proposed authority as data, including paths containing newlines or
@@ -408,7 +408,7 @@ export class LaunchRuleStore {
 				(process.getuid && stat.uid !== BigInt(process.getuid()))
 			)
 				return undefined;
-			const revision = `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
+			const revision = `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}`;
 			const current = this.cached.get(file);
 			if (current?.revision === revision) return current.rule;
 			const raw = readFileSync(file, "utf8");

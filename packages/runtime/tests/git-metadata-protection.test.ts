@@ -154,19 +154,12 @@ test.skipIf(process.platform === "win32")(
 	() =>
 		withGitFixture(async ({ root, main, linked, common, gitdir, secret }) => {
 			const commonAlias = path.join(root, "common-alias");
-			const hardAlias = path.join(linked, "linked-config");
 			symlinkSync(common, commonAlias);
-			linkSync(path.join(common, "config"), hardAlias);
 			for (const [tree, operands] of [
 				[main, [".git/config", ".git/missing"]],
 				[
 					linked,
-					[
-						".git",
-						"linked-config",
-						path.join(gitdir, "HEAD"),
-						path.join(common, "config"),
-					],
+					[".git", path.join(gitdir, "HEAD"), path.join(common, "config")],
 				],
 				[
 					root,
@@ -221,9 +214,6 @@ test.skipIf(process.platform === "win32")(
 				protectResources: true,
 				extraProtectedPaths: [secret],
 			});
-			expect((await sandbox.readSelectedFile(hardAlias)).toString()).toContain(
-				"visible-repo-config",
-			);
 			expect(() => sandbox.selectFile(secret, "read")).toThrow("protected");
 
 			const alternateCase = path.join(main, ".GIT", "config");
@@ -307,12 +297,6 @@ test.skipIf(process.platform === "win32")(
 						"*** Begin Patch\n*** Update File: document.txt\n*** Move to: .codelia/moved.txt\n@@\n-changed line\n+moved\n*** End Patch",
 				}),
 			).rejects.toThrow("read-only");
-			const hardAlias = path.join(main, "config-hardlink");
-			linkSync(projectConfig, hardAlias);
-			expect((await sandbox.readSelectedFile(hardAlias)).toString()).toBe(
-				visible,
-			);
-			expect(() => sandbox.selectFile(hardAlias, "write")).toThrow("read-only");
 			const symbolicTarget = path.join(main, "symbolic-target");
 			writeFileSync(symbolicTarget, "visible alias");
 			symlinkSync(symbolicTarget, path.join(directory, "symbolic-link"));
@@ -410,9 +394,6 @@ test.skipIf(process.platform === "win32")(
 				);
 				expect(() => sandbox.selectFile(history, "write")).toThrow("read-only");
 				expect(workspacePathProtection(main).readOnlyPaths).toContain(
-					storage.root,
-				);
-				expect(workspacePathProtection(main).readOnlyAliasPaths).not.toContain(
 					storage.root,
 				);
 			} finally {
@@ -529,7 +510,6 @@ test.skipIf(!darwinLive)(
 
 			const alias = path.join(root, "existing-hardlink");
 			linkSync(config, alias);
-			expect(backend.supports(protection(linked))).toBe(false);
 			const state = new RuntimeState();
 			state.runtimeSandboxRoot = linked;
 			state.setRuntimeEnvironment({

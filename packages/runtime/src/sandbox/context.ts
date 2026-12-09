@@ -10,13 +10,10 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { DependencyKey, ToolContext } from "@codelia/core";
 import type { ApprovalMode, SandboxMode } from "@codelia/shared-types";
+import { debugLog } from "../logger";
 import { gitMetadataPaths } from "../permissions/git-metadata";
 import { isHomeWriteReserved } from "../permissions/home-dot-paths";
 import { standaloneInstallPaths } from "../permissions/local-shell-installation";
-import {
-	hasReadOnlyAliases,
-	isProtectedAlias,
-} from "../permissions/protected-aliases";
 import { resourceContainsPath } from "../permissions/resource-paths";
 import {
 	canonicalPolicyPaths,
@@ -28,7 +25,6 @@ import {
 	workspaceConfigProtection,
 } from "../permissions/workspace-config-paths";
 import { isWithin } from "../utils/paths";
-import type { DirectoryMutationBroker } from "./file-mutations";
 
 export class SecurityError extends Error {
 	constructor(message: string) {
@@ -52,12 +48,24 @@ export type MissingFileSelection = FileOperand &
 		tail: string;
 	}>;
 
-export type FileSelection =
-	| (FileOperand & Readonly<{ identity: string }>)
-	| MissingFileSelection;
+export type ExistingFileSelection = FileOperand &
+	Readonly<{
+		identity: string;
+	}>;
 
-const identity = (info: BigIntStats): string =>
-	`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+export type FileSelection = ExistingFileSelection | MissingFileSelection;
+
+export type OpenedTargetRejectionReason =
+	| "not_regular_file"
+	| "identity_mismatch";
+
+/**
+ * Identifies a regular file by its inode and content timestamps without
+ * `ctimeNs`, so OS-managed metadata/xattr updates (such as macOS
+ * `com.apple.provenance` on `open(O_RDWR)`) never cause false rejections.
+ */
+export const fileIdentity = (info: BigIntStats): string =>
+	`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`;
 
 const directoryIdentity = (stat: BigIntStats): string =>
 	`${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
@@ -94,7 +102,12 @@ export const missingDestinationCurrent = (
 		const segments = selection.tail.split(path.sep);
 		if (
 			segments.some(
-				(segment) => !segment || segment === "." || segment === "..",
+				(segment) =>
+					!segment ||
+					segment === "." ||
+					segment === ".." ||
+					(process.platform === "win32" &&
+						(segment.includes("/") || segment.includes(":"))),
 			) ||
 			path.join(selection.parent, selection.tail) !== selection.target ||
 			!directoryBindingCurrent(selection)
@@ -138,11 +151,8 @@ type SandboxContextInit = {
 	sessionId: string;
 	approvalMode: ApprovalMode;
 	protectedPaths?: readonly string[];
-	protectedAliasPaths?: readonly string[];
 	readOnlyPaths?: readonly string[];
 	homeDotDirectory?: string;
-	readOnlyAliasPaths?: readonly string[];
-	mutations?: DirectoryMutationBroker;
 	selections?: ReadonlyMap<string, FileSelection>;
 };
 
@@ -153,11 +163,8 @@ export class SandboxContext {
 	readonly sessionId: string;
 	readonly approvalMode: ApprovalMode;
 	private readonly protectedPaths?: readonly string[];
-	private readonly protectedAliasPaths?: readonly string[];
 	private readonly homeDotDirectory?: string;
 	private readonly readOnlyPaths: readonly string[];
-	private readonly readOnlyAliasPaths: readonly string[];
-	private readonly mutations?: DirectoryMutationBroker;
 	private readonly selections?: ReadonlyMap<string, FileSelection>;
 
 	private constructor(init: SandboxContextInit) {
@@ -167,12 +174,9 @@ export class SandboxContext {
 		this.sessionId = init.sessionId;
 		this.approvalMode = init.approvalMode;
 		this.protectedPaths = init.protectedPaths;
-		this.protectedAliasPaths = init.protectedAliasPaths;
 		this.homeDotDirectory = init.homeDotDirectory;
 		this.readOnlyPaths = init.readOnlyPaths ?? [];
-		this.readOnlyAliasPaths = init.readOnlyAliasPaths ?? this.readOnlyPaths;
 		this.selections = init.selections;
-		this.mutations = init.mutations;
 	}
 
 	static async create(
@@ -185,9 +189,6 @@ export class SandboxContext {
 			requireExistingRoot?: boolean;
 			extraProtectedPaths?: readonly string[];
 			extraReadOnlyPaths?: readonly string[];
-			mutations?:
-				| DirectoryMutationBroker
-				| ((root: string) => Promise<DirectoryMutationBroker | undefined>);
 		} = {},
 	): Promise<SandboxContext> {
 		const sessionId = options.sessionId ?? crypto.randomUUID().slice(0, 8);
@@ -204,16 +205,11 @@ export class SandboxContext {
 						options.extraProtectedPaths,
 						[],
 						options.sandboxMode,
-						false,
 						options.extraReadOnlyPaths,
 						{ recheckHomeLinksOnWrite: true },
 					)
 				: {}),
 			sessionId,
-			mutations:
-				typeof options.mutations === "function"
-					? await options.mutations(directory)
-					: options.mutations,
 			approvalMode: options.approvalMode ?? "minimal",
 			sandboxMode: options.sandboxMode,
 		});
@@ -272,7 +268,7 @@ export class SandboxContext {
 				throw new SecurityError("Expected a regular file for this operation");
 			return Object.freeze({
 				...entry,
-				identity: identity(info),
+				identity: fileIdentity(info),
 			});
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -288,11 +284,8 @@ export class SandboxContext {
 			approvalMode: this.approvalMode,
 			sandboxMode: this.sandboxMode,
 			protectedPaths: this.protectedPaths,
-			protectedAliasPaths: this.protectedAliasPaths,
 			homeDotDirectory: this.homeDotDirectory,
 			readOnlyPaths: this.readOnlyPaths,
-			readOnlyAliasPaths: this.readOnlyAliasPaths,
-			mutations: this.mutations,
 			selections: new Map(files.map((file) => [file.operand, file])),
 		});
 	}
@@ -327,22 +320,20 @@ export class SandboxContext {
 			(mode === "read" ? constants.O_RDONLY : constants.O_RDWR) |
 			(constants.O_NOFOLLOW ?? 0) |
 			(constants.O_NONBLOCK ?? 0);
+		const rejectOpenedTarget = (reason: OpenedTargetRejectionReason): never => {
+			debugLog(
+				`sandbox.opened_target_rejected reason=${reason} mode=${mode} access=${access}`,
+			);
+			throw new SecurityError(
+				`Opened file does not match approved target (${reason})`,
+			);
+		};
 		const handle = await fs.open(selected.target, flags);
 		try {
 			const opened = await handle.stat({ bigint: true });
-			if (
-				!opened.isFile() ||
-				identity(opened) !== selected.identity ||
-				isProtectedAlias(
-					opened,
-					canonicalPolicyPaths(this.protectedAliasPaths ?? []),
-				) ||
-				(this.sandboxMode !== "full-access" &&
-					access === "write" &&
-					this.isReadOnlyAlias(opened, selected.target))
-			)
-				throw new SecurityError("Opened file does not match approved target");
-			// Opening and stat'ing the handle can yield after the approved path check.
+			if (!opened.isFile()) rejectOpenedTarget("not_regular_file");
+			if (fileIdentity(opened) !== selected.identity)
+				rejectOpenedTarget("identity_mismatch");
 			if (
 				mode === "update" &&
 				this.hasResourceProtection &&
@@ -362,16 +353,17 @@ export class SandboxContext {
 		return this.withSelectedFile(operand, access, "read", async (handle) => {
 			const before = await handle.stat({ bigint: true });
 			const bytes = await handle.readFile();
-			if (identity(await handle.stat({ bigint: true })) !== identity(before))
+			if (
+				fileIdentity(await handle.stat({ bigint: true })) !==
+				fileIdentity(before)
+			)
 				throw new SecurityError("File changed during read");
 			return bytes;
 		});
 	}
 
 	supportsDirectoryMutation(): boolean {
-		return (
-			this.sandboxMode === "full-access" || this.mutations?.supports() === true
-		);
+		return this.sandboxMode !== "readonly";
 	}
 
 	private checkSelected(
@@ -403,19 +395,11 @@ export class SandboxContext {
 	): Promise<void> {
 		const selected = this.checkSelected(operand, "write");
 		if (selected.identity === null) {
-			if (this.sandboxMode === "full-access") {
-				signal?.throwIfAborted();
-				await fs.mkdir(path.dirname(selected.target), { recursive: true });
-				signal?.throwIfAborted();
-				await fs.writeFile(selected.target, value, { flag: "wx" });
-				return;
-			}
-			if (!this.mutations)
-				throw new SecurityError("sandbox_write_creation_unavailable");
-			return this.mutations.run(
-				{ kind: "create", destination: selected, content: value },
-				signal,
-			);
+			signal?.throwIfAborted();
+			await fs.mkdir(path.dirname(selected.target), { recursive: true });
+			signal?.throwIfAborted();
+			await fs.writeFile(selected.target, value, { flag: "wx" });
+			return;
 		}
 		return this.withSelectedFile(operand, "write", "update", async (handle) => {
 			signal?.throwIfAborted();
@@ -434,20 +418,11 @@ export class SandboxContext {
 		const selected = this.checkSelected(operand, "write");
 		if (selected.identity !== null)
 			throw new SecurityError("Destination exists");
-		if (this.sandboxMode === "full-access") {
-			signal?.throwIfAborted();
-			await fs.mkdir(path.dirname(selected.target), { recursive: true });
-			signal?.throwIfAborted();
-			await fs.writeFile(selected.target, value, { flag: "wx", mode });
-			await fs.chmod(selected.target, mode);
-			return;
-		}
-		if (!this.mutations)
-			throw new SecurityError("sandbox_write_creation_unavailable");
-		return this.mutations.run(
-			{ kind: "create", destination: selected, content: value, mode },
-			signal,
-		);
+		signal?.throwIfAborted();
+		await fs.mkdir(path.dirname(selected.target), { recursive: true });
+		signal?.throwIfAborted();
+		await fs.writeFile(selected.target, value, { flag: "wx", mode });
+		await fs.chmod(selected.target, mode);
 	}
 
 	async deleteSelectedFile(
@@ -455,14 +430,8 @@ export class SandboxContext {
 		signal?: AbortSignal,
 	): Promise<void> {
 		const source = this.checkSelected(operand, "write", true);
-		if (this.sandboxMode === "full-access") {
-			signal?.throwIfAborted();
-			await fs.unlink(source.target);
-			return;
-		}
-		if (!this.mutations)
-			throw new SecurityError("sandbox_directory_mutation_unavailable");
-		return this.mutations.run({ kind: "delete", source }, signal);
+		signal?.throwIfAborted();
+		await fs.unlink(source.target);
 	}
 
 	async moveSelectedFile(
@@ -476,42 +445,48 @@ export class SandboxContext {
 		if (destination.identity !== null)
 			throw new SecurityError("Move destination exists");
 		const source = this.checkSelected(operand, "write", true);
-		if (this.sandboxMode === "full-access") {
-			signal?.throwIfAborted();
-			await fs.mkdir(path.dirname(destination.target), { recursive: true });
-			signal?.throwIfAborted();
-			await fs.writeFile(destination.target, content, {
-				flag: "wx",
-				...(mode !== undefined ? { mode } : {}),
-			});
+		if (source.identity === null) {
+			const error = new Error("File not found") as NodeJS.ErrnoException;
+			error.code = "ENOENT";
+			throw error;
+		}
+		signal?.throwIfAborted();
+		await fs.mkdir(path.dirname(destination.target), { recursive: true });
+		signal?.throwIfAborted();
+		const flags =
+			constants.O_WRONLY |
+			constants.O_CREAT |
+			constants.O_EXCL |
+			(constants.O_NOFOLLOW ?? 0);
+		const handle = await fs.open(destination.target, flags, mode ?? 0o666);
+		let closed = false;
+		try {
+			await handle.writeFile(content, "utf8");
+			await handle.close();
+			closed = true;
 			if (mode !== undefined) {
 				await fs.chmod(destination.target, mode);
 			}
-			try {
-				signal?.throwIfAborted();
-				await fs.unlink(source.target);
-			} catch (error) {
-				// Best-effort rollback of the newly created destination preserves the original unlink/abort error.
-				await fs.unlink(destination.target).catch(() => {});
-				throw error;
+			signal?.throwIfAborted();
+			const currentSource = lstatSync(source.target, { bigint: true });
+			if (
+				!currentSource.isFile() ||
+				fileIdentity(currentSource) !== source.identity
+			)
+				throw new SecurityError("File selection changed after approval");
+			await fs.unlink(source.target);
+		} catch (error) {
+			if (!closed) {
+				// Best-effort close before rollback unlink preserves the original write/abort error.
+				await handle.close().catch(() => {});
 			}
-			return;
+			// Best-effort rollback of the newly created destination preserves the original write/unlink/abort error.
+			await fs.unlink(destination.target).catch(() => {});
+			throw error;
 		}
-		if (!this.mutations)
-			throw new SecurityError("sandbox_directory_mutation_unavailable");
-		return this.mutations.run(
-			{
-				kind: "move",
-				source,
-				destination,
-				content,
-				mode,
-			},
-			signal,
-		);
 	}
 
-	private writeProtection(target: string, alias = false): readonly string[] {
+	private writeProtection(target: string): readonly string[] {
 		const { readOnlyPaths } = gitMetadataPaths(
 			this.rootDir,
 			path.dirname(target),
@@ -520,9 +495,8 @@ export class SandboxContext {
 		return [
 			...standaloneInstallPaths(),
 			...readOnlyPaths,
-			...(alias
-				? [...this.readOnlyAliasPaths, ...projectConfig.readOnlyAliasPaths]
-				: [...this.readOnlyPaths, ...projectConfig.readOnlyPaths]),
+			...this.readOnlyPaths,
+			...projectConfig.readOnlyPaths,
 		];
 	}
 
@@ -533,14 +507,6 @@ export class SandboxContext {
 			)
 		)
 			throw new SecurityError("Path is read-only under the resource policy");
-	}
-
-	private isReadOnlyAlias(stat: BigIntStats, target: string): boolean {
-		return (
-			this.hasResourceProtection &&
-			stat.nlink > 1n &&
-			hasReadOnlyAliases(this.writeProtection(target, true), stat)
-		);
 	}
 
 	private resolveProtectedPath(
@@ -581,17 +547,6 @@ export class SandboxContext {
 					const stat = lstatSync(target);
 					if (!stat.isFile() && !stat.isDirectory())
 						throw new SecurityError("Unsupported file type");
-					if (stat.isFile() && stat.nlink > 1) {
-						const inode = lstatSync(target, { bigint: true });
-						if (isProtectedAlias(inode, protectedPaths))
-							throw new SecurityError("Path aliases a protected file");
-						if (
-							!fullAccess &&
-							access === "write" &&
-							this.isReadOnlyAlias(inode, target)
-						)
-							throw new SecurityError("Path aliases a read-only file");
-					}
 				}
 				return target;
 			} catch (error) {

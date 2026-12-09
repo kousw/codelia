@@ -12,7 +12,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { resolveSandboxHelper } from "../sandbox/helper-binary";
-import { hasHomeDotHardLinkAliases, isHomeDotTarget } from "./home-dot-paths";
+import { isHomeDotTarget } from "./home-dot-paths";
 import type { ExactLaunchCandidate, LaunchRuleCandidate } from "./launch-rules";
 import { checkLinuxMountTopology } from "./linux-mountinfo";
 import {
@@ -24,7 +24,6 @@ import {
 	resolveMxcLauncher,
 } from "./mxc-launcher";
 import { MANAGED_PROXY_ENV_KEYS } from "./network-egress";
-import { findProtectedAliases, hasReadOnlyAliases } from "./protected-aliases";
 import { resolveReservedTarget, resourceContainsPath } from "./resource-paths";
 import { type ShellInvocation, shellInvocationArgs } from "./shell-analysis";
 import {
@@ -165,7 +164,7 @@ const resolveManagedLinuxTool = (
 			return {
 				candidate,
 				file: resolved,
-				identity: `${fileInfo.dev}:${fileInfo.ino}:${fileInfo.size}:${fileInfo.ctimeNs}`,
+				identity: `${fileInfo.dev}:${fileInfo.ino}:${fileInfo.size}:${fileInfo.mtimeNs}:${fileInfo.mode}`,
 			};
 		} catch {
 			if (options?.firstPresentMustBeTrusted) return undefined;
@@ -591,23 +590,6 @@ export class LinuxMxcBackend implements ProtectedShellBackend {
 			helperFile,
 			...(extraReadableDirs !== undefined ? { extraReadableDirs } : {}),
 		});
-		if (
-			findProtectedAliases(policy.protectedAliasPaths ?? policy.protectedPaths)
-				.size > 0
-		)
-			throw new Error("protected_file_has_alias");
-		const readOnly = policy.readOnlyPaths ?? [];
-		if (
-			policy.writeRoots.length &&
-			hasReadOnlyAliases(policy.readOnlyAliasPaths ?? readOnly)
-		)
-			throw new Error("read_only_file_has_alias");
-		if (
-			policy.homeDotDirectory &&
-			policy.writeRoots.includes(policy.homeDotDirectory) &&
-			hasHomeDotHardLinkAliases(policy.homeDotDirectory)
-		)
-			throw new Error("home_dot_file_has_alias");
 		checkLinuxMountTopology(readFileSync("/proc/self/mountinfo", "utf8"));
 		return spec;
 	}

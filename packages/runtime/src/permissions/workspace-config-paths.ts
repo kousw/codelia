@@ -48,11 +48,9 @@ export const workspaceConfigProtection = (root: string) => {
 	const config = resolveProjectConfigPath(root);
 	const directory = path.dirname(config);
 	const readOnlyPaths = new Set([directory]);
-	const readOnlyAliasPaths = new Set<string>();
 	const reserveTarget = (file: string) => {
 		const target = resolveConfigTarget(file);
 		readOnlyPaths.add(target);
-		readOnlyAliasPaths.add(target);
 	};
 	if (lstatSync(directory, { throwIfNoEntry: false })) {
 		const canonical = resolveConfigTarget(directory);
@@ -90,11 +88,6 @@ export const workspaceConfigProtection = (root: string) => {
 							if (target === file || target === worktrees) continue;
 							if (entry.isSymbolicLink()) reserveTarget(target);
 							else if (entry.isDirectory()) pending.push(target);
-							else if (
-								entry.isFile() &&
-								(lstatSync(target, { throwIfNoEntry: false })?.nlink ?? 0) > 1
-							)
-								readOnlyAliasPaths.add(target);
 						}
 					} finally {
 						children.closeSync();
@@ -105,6 +98,5 @@ export const workspaceConfigProtection = (root: string) => {
 	}
 	return {
 		readOnlyPaths: [...readOnlyPaths].sort(),
-		readOnlyAliasPaths: [...readOnlyAliasPaths].sort(),
 	};
 };

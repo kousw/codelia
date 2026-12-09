@@ -10,7 +10,6 @@ import {
 } from "../rpc/shell-snapshot";
 import { requestUiPick } from "../rpc/ui-requests";
 import type { RuntimeState } from "../runtime-state";
-import { createDirectoryMutationBroker } from "../sandbox/file-mutations";
 import { helperAdditionalWritePaths } from "../sandbox/helper-binary";
 import { runtimeSandboxModeSnapshot } from "../sandbox/mode";
 import { isWithin } from "../utils/paths";
@@ -49,9 +48,7 @@ import {
 	MacSeatbeltBackend,
 	mxcAdditionalWriteLauncherPaths,
 	selectProtectedShellBackend,
-	shellBinPaths,
 	UserShellBackend,
-	workspacePathProtection,
 } from "./shell-backend";
 
 export const parseLinuxShellBackend = (
@@ -345,41 +342,6 @@ export const runtimeApprovalDispatcher = (
 	return dispatcher;
 };
 
-export const runtimeFileMutations = async (
-	state: RuntimeState,
-	root: string,
-	mode: SandboxMode = state.sandboxMode.value,
-) => {
-	if (mode === "readonly") return undefined;
-	const environment = state.effectiveEnvironment;
-	const adapters = environment.adapters;
-	const backend = runtimeShellBackend(environment, mode);
-	if (!backend) return undefined;
-	const workspace = realpathSync(root);
-	const resourcePolicy = await runtimeResourcePolicy(state, workspace);
-	return createDirectoryMutationBroker({
-		backend,
-		useFixedSeatbelt: !adapters.shellProtectionBackend,
-		resolveProtection: () =>
-			Object.freeze({
-				profile: mode === "full-access" ? "full-access" : "development",
-				root: workspace,
-				cwd: workspace,
-				writeRoots: Object.freeze([workspace]),
-				stdin: "pipe",
-				...workspacePathProtection(
-					workspace,
-					resourcePolicy.protectedPaths,
-					[],
-					mode,
-					false,
-					resourcePolicy.readOnlyPaths,
-				),
-				binPaths: shellBinPaths(adapters.shellPath),
-			}),
-	});
-};
-
 const bindShellDirectory = (requested: string) => {
 	const resolved = realpathSync(requested);
 	const identity = directoryIdentity(resolved);
@@ -659,12 +621,6 @@ export const authorizeRuntimeShell = (
 			shellEnvPolicy: shellConfig?.env,
 			shellNetworkPolicy: shellConfig?.network,
 			shellEpoch: shellResolver?.getEpoch(),
-			allowSharedGitObjects:
-				!child?.isolated &&
-				effectiveMode.value === "workspace-write" &&
-				environment.sourcePreset === "tui-local" &&
-				!adapters.shellProtectionBackend &&
-				backend instanceof MacSeatbeltBackend,
 			allowGitWrites:
 				!child?.isolated &&
 				sandboxMode === "workspace-write" &&

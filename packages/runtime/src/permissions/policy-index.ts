@@ -25,7 +25,7 @@ const snapshots = new WeakMap<
 const stamp = (file: string): string => {
 	try {
 		const info = statSync(file, { bigint: true });
-		return `${file}:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+		return `${file}:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.uid}:${info.mode}`;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT")
 			return `${file}:missing`;

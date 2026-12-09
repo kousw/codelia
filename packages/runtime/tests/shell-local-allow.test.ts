@@ -6,7 +6,6 @@ import {
 	mkdtempSync,
 	realpathSync,
 	rmSync,
-	symlinkSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -53,8 +52,8 @@ test.skipIf(process.platform === "win32")(
 			mkdirSync(bin);
 			const executable = path.join(bin, "cargo");
 			const sibling = path.join(bin, "cargo-copy");
-			const outsideAlias = path.join(root, "cargo-copy");
 			writeFileSync(executable, "fixture", { mode: 0o700 });
+			// Multi-link tools (e.g. rustup proxies) remain bindable without alias scanning.
 			linkSync(executable, sibling);
 			const configure = (allow: PermissionRule[]) =>
 				writeFileSync(
@@ -102,20 +101,14 @@ test.skipIf(process.platform === "win32")(
 			expect(launches).toBe(2);
 			await expect(
 				authorize(request, (admit) => {
-					linkSync(executable, outsideAlias);
+					// Replacing the bound executable invalidates the launch admission.
+					unlinkSync(executable);
+					writeFileSync(executable, "replaced", { mode: 0o700 });
 					return admit();
 				}),
 			).rejects.toThrow("approval_expired");
 			expect(prompts).toBe(0);
 			expect(launches).toBe(2);
-			unlinkSync(sibling);
-			symlinkSync(executable, sibling);
-			await authorize(directRequest, (admit) => admit());
-			expect(prompts).toBe(1);
-			expect(launches).toBe(3);
-			unlinkSync(outsideAlias);
-			unlinkSync(sibling);
-			linkSync(executable, sibling);
 			await expect(
 				authorize(request, (admit) => {
 					chmodSync(base, 0o770);
@@ -129,10 +122,10 @@ test.skipIf(process.platform === "win32")(
 					return admit();
 				}),
 			).rejects.toThrow("approval_expired");
-			expect(launches).toBe(3);
+			expect(launches).toBe(2);
 			await authorize(request, (admit) => admit());
-			expect(prompts).toBe(2);
-			expect(launches).toBe(4);
+			expect(prompts).toBe(1);
+			expect(launches).toBe(3);
 		} finally {
 			for (const [key, value] of before) {
 				if (value === undefined) delete process.env[key];

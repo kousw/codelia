@@ -25,9 +25,9 @@ import {
 import { LocalAutoReview } from "../src/permissions/local-reviewer";
 import { authorizeRuntimeShell } from "../src/permissions/runtime-approval";
 import {
+	resolveWorkspaceProtectedPaths,
 	runtimeResourcePolicy,
 	runtimeResourceReader,
-	resolveWorkspaceProtectedPaths,
 } from "../src/permissions/runtime-resource-policy";
 import {
 	type ShellChild,
@@ -612,15 +612,10 @@ test.skipIf(process.platform === "win32")(
 				disjointWorktreesDir({ ...storage, worktreesDir: os.tmpdir() }),
 			).toBeUndefined();
 			const paths = (workspace: string, writeRoots = [workspace]) =>
-				workspacePathProtection(
-					workspace,
-					[],
-					[],
-					"workspace-write",
-					false,
-					[],
-					{ storage, writeRoots },
-				);
+				workspacePathProtection(workspace, [], [], "workspace-write", [], {
+					storage,
+					writeRoots,
+				});
 			expect(paths(base).readOnlyPaths).toContain(storage.worktreesDir);
 			expect(paths(path.dirname(root)).readOnlyPaths).toContain(
 				storage.worktreesDir,

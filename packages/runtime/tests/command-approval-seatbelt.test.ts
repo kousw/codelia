@@ -13,8 +13,8 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import http from "node:http";
+import { createServer } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -27,6 +27,11 @@ import {
 	type ShellProtection,
 	workspacePathProtection,
 } from "../src/permissions/shell-backend";
+import {
+	computeEnvAuthorityDigest,
+	MANAGED_SANDBOX_ENV_KEYS,
+	PROBE_SYNTHETIC_ENV_KEYS,
+} from "../src/permissions/user-shell/env-filter";
 import { resolveSandboxHelper } from "../src/sandbox/helper-binary";
 
 test("Seatbelt pins writable ancestors of both kinds of protected resource", () => {
@@ -62,6 +67,46 @@ test("Seatbelt pins writable ancestors of both kinds of protected resource", () 
 			readOnlyPaths,
 		}),
 	).toEqual([]);
+	// Under development, `/private/tmp` is writable on macOS so protected entries
+	// placed under `/private/tmp` pin their ancestors; investigation does not.
+	const tmpProtected = "/private/tmp/codelia-fixture/secret.txt";
+	const devTmpAncestors = new Set(
+		protectedSeatbeltAncestors({
+			root,
+			cwd: root,
+			stdin: "closed",
+			profile: "development",
+			writeRoots: [root],
+			protectedPaths: [tmpProtected],
+		}),
+	);
+	expect(devTmpAncestors.has("/private/tmp/codelia-fixture")).toBe(true);
+	expect(
+		protectedSeatbeltAncestors({
+			root,
+			cwd: root,
+			stdin: "closed",
+			profile: "investigation",
+			writeRoots: [],
+			protectedPaths: [tmpProtected],
+		}),
+	).toEqual([]);
+});
+
+test("TMPPREFIX is treated as probe-synthetic/managed and excluded from authority digests", () => {
+	expect(PROBE_SYNTHETIC_ENV_KEYS.has("TMPPREFIX")).toBe(true);
+	expect(MANAGED_SANDBOX_ENV_KEYS.has("TMPPREFIX")).toBe(true);
+	expect(
+		computeEnvAuthorityDigest({
+			LANG: "en_US.UTF-8",
+			TMPPREFIX: "/private/var/folders/x/codelia-shell-1/zsh",
+		}),
+	).toBe(
+		computeEnvAuthorityDigest({
+			LANG: "en_US.UTF-8",
+			TMPPREFIX: "/private/var/folders/x/codelia-shell-2/zsh",
+		}),
+	);
 });
 
 const enabled =
@@ -92,6 +137,7 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 		const tcp = createServer((client) => client.end());
 		const socketPath = path.join(temp, "sock");
 		const unix = createServer((client) => client.end());
+		const tmpProbe = `/tmp/codelia-seatbelt-probe-${process.pid}-${Date.now()}`;
 		try {
 			tcp.listen(0, "127.0.0.1");
 			unix.listen(socketPath);
@@ -130,6 +176,8 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 					"set -e",
 					'/bin/bash --noprofile --norc -c "cat alias/data"',
 					'printf scratch > "$TMPDIR/okay"',
+					"/bin/zsh -fc 'cat <<\"EOF\" >/dev/null\nheredoc-ok\nEOF'",
+					`if /bin/bash --noprofile --norc -c "printf no > '${tmpProbe}'"; then exit 40; fi`,
 					'if /bin/bash --noprofile --norc -c "printf no > denied-write"; then exit 41; fi',
 					'if /bin/bash --noprofile --norc -c "cat protected-alias/data"; then exit 42; fi',
 					`if /usr/bin/nc -G 1 -z 127.0.0.1 ${address.port}; then exit 43; fi`,
@@ -142,6 +190,7 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 			expect(result.code).toBe(0);
 			expect(result.stdout).toBe("ordinary-file");
 			expect(result.stderr).toContain("Operation not permitted");
+			expect(existsSync(tmpProbe)).toBe(false);
 			expect(existsSync(path.join(root, "denied-write"))).toBe(false);
 			expect(readFileSync(path.join(adjacent, "data"), "utf8")).toBe(
 				"ordinary-file",
@@ -158,6 +207,8 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 					"set -e",
 					"printf yes > allowed-write",
 					"printf shared-update > linked",
+					`printf tmp-ok > '${tmpProbe}'`,
+					"/bin/zsh -fc 'cat <<\"EOF\" >/dev/null\nheredoc-ok\nEOF'",
 					'if /bin/bash --noprofile --norc -c "printf no > alias/data"; then exit 45; fi',
 					"if /bin/ln alias/data new-link; then exit 46; fi",
 					'if /bin/bash --noprofile --norc -c "cat protected-alias/data"; then exit 47; fi',
@@ -166,6 +217,8 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 				development,
 			);
 			expect(writable.code).toBe(0);
+			expect(readFileSync(tmpProbe, "utf8")).toBe("tmp-ok");
+			rmSync(tmpProbe, { force: true });
 			expect(existsSync(path.join(root, "new-link"))).toBe(false);
 			expect(readFileSync(path.join(root, "allowed-write"), "utf8")).toBe(
 				"yes",
@@ -173,25 +226,13 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 			expect(readFileSync(path.join(adjacent, "data"), "utf8")).toBe(
 				"shared-update",
 			);
-
-			linkSync(
-				path.join(secret, "data"),
-				path.join(root, "protected-hardlink"),
-			);
-			expect(backend.supports(development)).toBe(false);
-			expect(backend.supports(base)).toBe(false);
-			expect(() =>
-				backend.launch(
-					fixedBash("printf no > protected-hardlink"),
-					development,
-				),
-			).toThrow("sandbox_unavailable");
 			expect(readFileSync(path.join(secret, "data"), "utf8")).toBe(
 				"protected-fixture",
 			);
 		} finally {
 			tcp.close();
 			unix.close();
+			rmSync(tmpProbe, { force: true });
 			rmSync(temp, { recursive: true, force: true });
 		}
 	},
@@ -298,7 +339,7 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 					writeRoots: [workspace],
 					...workspacePathProtection(workspace, [], []),
 				});
-			expect(supportsShell(root)).toBe(false);
+			expect(supportsShell(root)).toBe(true);
 			expect(supportsShell(independent)).toBe(true);
 			for (const key of [
 				"XDG_CONFIG_HOME",
@@ -375,7 +416,7 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 			);
 			const { createAgentFactory } = await import("../src/agent-factory");
 			const { RuntimeState } = await import("../src/runtime-state");
-			const { authorizeRuntimeShell, runtimeFileMutations } = await import(
+			const { authorizeRuntimeShell } = await import(
 				"../src/permissions/runtime-approval"
 			);
 			const { createToolContext } = await import("../src/rpc/tool");
@@ -480,15 +521,11 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 			).rejects.toThrow("Fixture command failed:");
 			expect(readFileSync(configPath, "utf8")).toBe(originalConfig);
 
-			await expect(shell(root, developmentCommand, [object])).rejects.toThrow(
-				"sandbox_unavailable",
-			);
 			const protections = workspacePathProtection(
 				root,
 				[],
 				[],
 				"workspace-write",
-				true,
 			);
 			expect(protections.readOnlyPaths).toEqual(
 				expect.arrayContaining([
@@ -497,8 +534,8 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 				]),
 			);
 			expect(protections.readOnlyPaths).toContain(hookTarget);
-			expect(protections.readOnlyAliasPaths).toContain(
-				resolveStoragePaths().projectsFile,
+			expect(protections.readOnlyPaths).toContain(
+				resolveStoragePaths().configDir,
 			);
 			expect(protections.protectedPaths).toContain(
 				resolveStoragePaths().credentialsDir,
@@ -506,17 +543,7 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 			expect(protections.protectedPaths).toContain(
 				resolveStoragePaths().legacyAuthFile,
 			);
-			expect(protections.readOnlyAliasPaths).not.toContain(storage.cacheDir);
-			expect(protections.readOnlyAliasPaths).not.toContain(storage.sessionsDir);
-
-			const incomplete = path.join(temp, "incomplete");
-			mkdirSync(path.join(incomplete, ".git", "objects"), { recursive: true });
-			mkdirSync(path.join(incomplete, ".git", "refs"));
-			writeFileSync(path.join(incomplete, ".git", "HEAD"), "ordinary text\n");
-			expect(
-				workspacePathProtection(incomplete, [], [], "workspace-write", true)
-					.sharedGitObjectDirectories,
-			).toBeUndefined();
+			expect(protections.readOnlyPaths).toContain(storage.root);
 			type Channel = import("../src/subagents/contracts").SubagentChannel;
 			type TaskExecutionResult = import("../src/tasks").TaskExecutionResult;
 			const channels = new Map<string, Channel>();
@@ -555,9 +582,6 @@ test.skipIf(!enabled).each(seatbeltBackends)(
 			state.runtimeWorkingDir = root;
 			state.runtimeSandboxRoot = root;
 			state.sessionId = state.nextSessionId();
-			expect(
-				await runtimeFileMutations(state, root, "readonly"),
-			).toBeUndefined();
 			await createAgentFactory(state, {
 				subagents,
 				taskManager: tasks,

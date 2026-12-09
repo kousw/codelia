@@ -201,7 +201,6 @@ export async function runWorktreeSetupCommand({
 					}),
 					[],
 					"workspace-write",
-					false,
 					hostReadOnlyPaths,
 					{ storage },
 				),
