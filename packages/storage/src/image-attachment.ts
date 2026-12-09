@@ -1,6 +1,10 @@
 import type { ImageMediaType } from "@codelia/shared-types";
 import { imageSize } from "image-size";
-import { IMAGE_MAX_BYTES, IMAGE_MAX_PIXELS, IMAGE_MAX_SIDE } from "./image-png";
+import {
+	IMAGE_ATTACHMENT_MAX_BYTES,
+	IMAGE_MAX_PIXELS,
+	IMAGE_MAX_SIDE,
+} from "./image-png";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -24,14 +28,15 @@ export function detectImageAttachmentType(
 export function validateImageAttachment(
 	bytes: Buffer,
 	mediaType: ImageMediaType,
+	maxBytes = IMAGE_ATTACHMENT_MAX_BYTES,
 ) {
 	if (
 		!bytes.length ||
-		bytes.length > IMAGE_MAX_BYTES ||
+		bytes.length > maxBytes ||
 		detectImageAttachmentType(bytes) !== mediaType
 	)
 		throw new Error(
-			"Invalid image attachment: MIME mismatch or exceeds 32 MiB",
+			`Invalid image attachment: MIME mismatch or exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB`,
 		);
 	try {
 		const { width, height } = imageSize(bytes);
@@ -46,7 +51,7 @@ export function validateImageAttachment(
 		return { width, height };
 	} catch {
 		throw new Error(
-			"Invalid image attachment: unreadable header or exceeds 12288px/20 MP",
+			"Invalid image attachment: unreadable header or exceeds 24576px/70 MP",
 		);
 	}
 }

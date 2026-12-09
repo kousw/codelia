@@ -357,3 +357,43 @@ test("run.start ingests pasted images before model history, run records and sess
 	expect(JSON.stringify(start)).toContain('"type":"image_ref"');
 	expect(output.join("")).not.toContain('"status":"error"');
 });
+
+test("inline image attachments keep the 32 MiB ceiling separate from 128 MiB generated artifacts", async () => {
+	const store = await storeFixture();
+	const basePng = Buffer.from(referencePng64, "base64");
+	const exact32MiB = Buffer.alloc(32 * 1024 * 1024);
+	basePng.copy(exact32MiB);
+	const over32MiB = Buffer.alloc(32 * 1024 * 1024 + 1);
+	basePng.copy(over32MiB);
+
+	const accepted = await persistImageAttachments(
+		[
+			{
+				type: "image_url",
+				image_url: {
+					url: `data:image/png;base64,${exact32MiB.toString("base64")}`,
+				},
+			},
+		],
+		store,
+	);
+	expect(Array.isArray(accepted)).toBe(true);
+
+	await expect(
+		persistImageAttachments(
+			[
+				{
+					type: "image_url",
+					image_url: {
+						url: `data:image/png;base64,${over32MiB.toString("base64")}`,
+					},
+				},
+			],
+			store,
+		),
+	).rejects.toThrow("32 MiB");
+
+	await expect(store.saveAttachment(over32MiB, "image/png")).rejects.toThrow(
+		"32 MiB",
+	);
+});

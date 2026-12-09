@@ -1,7 +1,9 @@
 import type { ContentPart } from "@codelia/core";
 import type { ImageMediaType } from "@codelia/shared-types";
-import type { ImageArtifactStore } from "@codelia/storage";
-import { IMAGE_REFERENCE_MAX_BYTES } from "./references";
+import {
+	IMAGE_ATTACHMENT_MAX_BYTES,
+	type ImageArtifactStore,
+} from "@codelia/storage";
 
 /** Import only explicitly submitted inline images; never fetch remote URLs here. */
 export async function persistImageAttachments(
@@ -22,7 +24,7 @@ export async function persistImageAttachments(
 			result.push(part);
 			continue;
 		}
-		if (url.length > Math.ceil(IMAGE_REFERENCE_MAX_BYTES / 3) * 4 + 64)
+		if (url.length > Math.ceil(IMAGE_ATTACHMENT_MAX_BYTES / 3) * 4 + 64)
 			throw new Error("Image attachment exceeds 32 MiB");
 		const match =
 			/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]*={0,2})$/.exec(
@@ -35,6 +37,8 @@ export async function persistImageAttachments(
 		const mediaType = match[1] as ImageMediaType;
 		const encoded = match[2] ?? "";
 		const bytes = Buffer.from(encoded, "base64");
+		if (bytes.length > IMAGE_ATTACHMENT_MAX_BYTES)
+			throw new Error("Image attachment exceeds 32 MiB");
 		if (
 			!encoded ||
 			bytes.toString("base64") !== encoded ||

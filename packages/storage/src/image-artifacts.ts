@@ -19,7 +19,11 @@ import {
 } from "./image-files";
 import { parseImageMetadata } from "./image-metadata";
 import { prepareModelView, readModelView } from "./image-model-view";
-import { IMAGE_MAX_BYTES, validateImagePng } from "./image-png";
+import {
+	IMAGE_ATTACHMENT_MAX_BYTES,
+	IMAGE_MAX_BYTES,
+	validateImagePng,
+} from "./image-png";
 
 const ID = /^codelia-image-[0-9a-f-]{36}$/;
 type AttachmentWriteOptions = {
@@ -45,7 +49,7 @@ export class ImageArtifactStore {
 		const dimensions =
 			mediaType === "image/png"
 				? await validateImagePng(bytes)
-				: validateImageAttachment(bytes, "image/jpeg");
+				: validateImageAttachment(bytes, "image/jpeg", IMAGE_MAX_BYTES);
 		if (
 			mediaType === "image/jpeg" &&
 			(bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9)
@@ -176,14 +180,20 @@ export class ImageArtifactStore {
 				throw new Error("Image artifact owned by another session");
 			const bytes = await readBounded(
 				path.join(dir, imageOriginalFilename(metadata.media_type)),
-				IMAGE_MAX_BYTES,
+				metadata.kind === "attachment"
+					? IMAGE_ATTACHMENT_MAX_BYTES
+					: IMAGE_MAX_BYTES,
 			);
 			const dims =
 				metadata.kind === "attachment"
-					? validateImageAttachment(bytes, metadata.media_type)
+					? validateImageAttachment(
+							bytes,
+							metadata.media_type,
+							IMAGE_ATTACHMENT_MAX_BYTES,
+						)
 					: metadata.media_type === "image/png"
 						? await validateImagePng(bytes)
-						: validateImageAttachment(bytes, "image/jpeg");
+						: validateImageAttachment(bytes, "image/jpeg", IMAGE_MAX_BYTES);
 			if (
 				metadata.kind !== "attachment" &&
 				metadata.media_type === "image/jpeg" &&

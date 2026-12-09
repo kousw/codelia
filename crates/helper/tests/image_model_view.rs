@@ -118,7 +118,7 @@ fn skips_small_non_shrinking_png_and_apng() {
 
 #[test]
 fn rejects_oversize_png_at_the_header() {
-    for (width, height) in [(12_289, 1), (4_500, 4_500)] {
+    for (width, height) in [(24_577, 1), (8_500, 8_500)] {
         let mut png = Vec::new();
         png::Encoder::new(&mut png, width, height)
             .write_header()
@@ -134,7 +134,7 @@ fn rejects_oversize_png_at_the_header() {
 
 #[test]
 fn rejects_corrupt_or_oversize_input_without_stdout() {
-    let oversized = vec![0; 32 * 1024 * 1024 + 1];
+    let oversized = vec![0; 128 * 1024 * 1024 + 1];
     for input in [
         &b"broken"[..],
         b"\xff\xd8\xff\xd9",

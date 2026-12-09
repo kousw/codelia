@@ -43,18 +43,43 @@ const originalReference = ({
 	height,
 });
 
+const MODEL_INPUT_MAX_SIDE = 8_000;
+const MODEL_INPUT_MAX_PIXELS = 20_000_000;
+const MODEL_INPUT_MAX_BYTES = 32 * 1024 * 1024;
+
+const exceedsModelInputDimensions = (m: ImageArtifactMetadata): boolean =>
+	m.width > MODEL_INPUT_MAX_SIDE ||
+	m.height > MODEL_INPUT_MAX_SIDE ||
+	m.width * m.height > MODEL_INPUT_MAX_PIXELS;
+
+const effectiveRefBytes = (ref: ImageArtifactRef): number =>
+	ref.model_view?.byte_size ?? ref.byte_size;
+
+const artifactProvenance = (m: ImageArtifactMetadata): string =>
+	m.kind === "attachment"
+		? "Source: user attachment (not generated)."
+		: `Provider: ${m.provider}; requested model: ${m.requested_model}; effective model: ${m.effective_model ?? "unknown"}. Cost: ${m.usage?.cost_usd === undefined ? "unknown" : `${m.usage.cost_usd} USD`}.`;
+
+const outputOnlyParts = (m: ImageArtifactMetadata): ContentPart[] => [
+	{
+		type: "text",
+		text: `Image artifact: ${m.artifact_id}\n${m.width}x${m.height}, ${m.byte_size} bytes, ${m.media_type}\n${artifactProvenance(m)}\nPreview: /image-artifact ${m.artifact_id}\nOutput-only artifact: exceeds conversation model input limits (8000px per side, 20 MP, or 32 MiB), so no inline image was attached to conversation history. Use /image-artifact ${m.artifact_id} to preview or image_export to save to the workspace. Original is immutable.\n`,
+	},
+];
+
 const imageParts = (
 	m: ImageArtifactMetadata,
 	ref: ImageArtifactRef,
 ): ContentPart[] => {
-	const provenance =
-		m.kind === "attachment"
-			? "Source: user attachment (not generated)."
-			: `Provider: ${m.provider}; requested model: ${m.requested_model}; effective model: ${m.effective_model ?? "unknown"}. Cost: ${m.usage?.cost_usd === undefined ? "unknown" : `${m.usage.cost_usd} USD`}.`;
+	if (
+		exceedsModelInputDimensions(m) ||
+		effectiveRefBytes(ref) > MODEL_INPUT_MAX_BYTES
+	)
+		return outputOnlyParts(m);
 	return [
 		{
 			type: "text",
-			text: `Image artifact: ${m.artifact_id}\n${m.width}x${m.height}, ${m.byte_size} bytes, ${m.media_type}\n${provenance}\nPreview: /image-artifact ${m.artifact_id}\nUse image_inspect to revisit; image_generate images with type=artifact to edit. Original is immutable.${ref.model_view ? " Model input uses a fixed JPEG quality-90 view; inspect with original=true for exact pixels." : ""}\n`,
+			text: `Image artifact: ${m.artifact_id}\n${m.width}x${m.height}, ${m.byte_size} bytes, ${m.media_type}\n${artifactProvenance(m)}\nPreview: /image-artifact ${m.artifact_id}\nUse image_inspect to revisit; image_generate images with type=artifact to edit. Original is immutable.${ref.model_view ? " Model input uses a fixed JPEG quality-90 view; inspect with original=true for exact pixels." : ""}\n`,
 		},
 		{ type: "image_ref", image_ref: ref },
 	];
@@ -77,7 +102,7 @@ export function createImageTools(input: {
 		defineTool({
 			name: "image_inspect",
 			description:
-				"Revisit one saved image artifact in this workspace without generating or charging. Generated opaque images use a smaller fixed JPEG view by default. Use original=true for exact pixels or fine text; this does not replace earlier images. Attachments and transparent images keep originals.",
+				"Revisit one saved image artifact in this workspace without generating or charging. Generated opaque images use a smaller fixed JPEG view by default. Use original=true for exact pixels or fine text; this does not replace earlier images. Attachments and transparent images keep originals. Artifacts exceeding 8000px/side, 20 MP, or 32 MiB are output-only (metadata text only, no inline model image).",
 			input: z.object({
 				artifact_id: artifactId.describe(
 					"Saved codelia-image artifact id from a prior image result.",
@@ -91,6 +116,8 @@ export function createImageTools(input: {
 			}),
 			execute: async ({ artifact_id, original }) => {
 				const { metadata } = await input.store.read(artifact_id);
+				if (exceedsModelInputDimensions(metadata))
+					return outputOnlyParts(metadata);
 				try {
 					return imageParts(
 						metadata,
@@ -98,6 +125,8 @@ export function createImageTools(input: {
 					);
 				} catch (error) {
 					if (!(error instanceof ImageModelViewUnavailableError)) throw error;
+					if (metadata.byte_size > MODEL_INPUT_MAX_BYTES)
+						return outputOnlyParts(metadata);
 					return [
 						...imageParts(metadata, originalReference(metadata)),
 						{
@@ -162,7 +191,7 @@ export function createImageTools(input: {
 	tools.push(
 		defineTool({
 			name: "image_generate",
-			description: `Generate or edit images using selected ${route.provider}/${route.model} (${route.endpoint}); ${billing}. Only use when the user requests images. Supply images explicitly; viewing an image does not select it. Returns immutable artifacts and image inputs. No automatic retry or fallback; timeout may consume usage. PNG/JPEG output max 32 MiB/12288px/20 MP.`,
+			description: `Generate or edit images using selected ${route.provider}/${route.model} (${route.endpoint}); ${billing}. Only use when the user requests images. Supply images explicitly; viewing an image does not select it. Returns immutable artifacts (and inline image inputs when <= 8000px/side, 20 MP, and 32 MiB; larger outputs such as 8K are saved as output-only artifacts). No automatic retry or fallback; timeout may consume usage. PNG/JPEG output max 128 MiB/24576px/70 MP.`,
 			input: z
 				.object({
 					prompt: z
@@ -171,14 +200,14 @@ export function createImageTools(input: {
 						.min(1)
 						.max(16000)
 						.describe(
-							"Image generation/edit instruction; refer to images by their 1-based order and describe what to preserve/change. Do not include credentials or unrelated private data.",
+							"Image generation/edit instruction; refer to images by their 1-based order (mask is excluded from numbering) and describe what to preserve/change. Do not include credentials or unrelated private data.",
 						),
 					images: z
 						.array(imageSourceSchema)
 						.max(IMAGE_REFERENCE_MAX_COUNT)
 						.optional()
 						.describe(
-							"Ordered reference images (URL/file/artifact); omit for text-only generation. Up to 16 total, further limited by route: Codex 5, Google 14, OpenRouter endpoint-specific. PNG/JPEG/WebP, max 32 MiB each/128 MiB combined, 12288px per side/20 MP. Original bytes are acquired after approval; failure aborts generation. Cannot combine with reference_artifact_ids.",
+							"Ordered reference images (URL/file/artifact); omit for text-only generation. Up to 16 total, further limited by route: Codex 5, Google 14, OpenRouter endpoint-specific. PNG/JPEG/WebP, max 128 MiB each/256 MiB combined, 24576px per side/70 MP. Original bytes are acquired after approval; failure aborts generation. Cannot combine with reference_artifact_ids.",
 						),
 					reference_artifact_ids: z
 						.array(artifactId)
@@ -187,12 +216,30 @@ export function createImageTools(input: {
 						.describe(
 							"Legacy artifact-only alternative to images, subject to the same route/count/byte limits. Do not combine with images; prefer images with type=artifact.",
 						),
+					background: z
+						.enum(["auto", "transparent", "opaque"])
+						.optional()
+						.describe(
+							"Optional background mode for supported routes (public OpenAI API and Google gemini-nano-banana-3). Transparent outputs RGBA PNG (cannot combine with a configured Google route output_format=jpeg); rejected on unsupported routes.",
+						),
+					mask: imageSourceSchema
+						.optional()
+						.describe(
+							"Optional lossless PNG mask matching exact dimensions of the first image in images/reference_artifact_ids (excluded from 1-based images numbering; public OpenAI API and Google gemini-nano-banana-3 only; counts toward reference count and 256 MiB total). Not auto-converted: Google hard mask edits white (#FFFFFF) and preserves black (#000000) on an opaque base image (EXIF-rotated dimensions); OpenAI edits transparent pixels (alpha=0, under 4 MiB).",
+						),
 				})
 				.refine(
 					(args) =>
 						args.images === undefined ||
 						args.reference_artifact_ids === undefined,
 					"Provide images or reference_artifact_ids, not both",
+				)
+				.refine(
+					(args) =>
+						args.mask === undefined ||
+						(args.images?.length ?? 0) > 0 ||
+						(args.reference_artifact_ids?.length ?? 0) > 0,
+					"mask requires at least one base image in images or reference_artifact_ids",
 				),
 			execute: async (args, ctx) => {
 				if (busy)
@@ -235,17 +282,31 @@ export function createImageTools(input: {
 						sources.length,
 						ctx.signal,
 						input.fetcher,
+						{
+							...(args.background !== undefined
+								? { background: args.background }
+								: {}),
+							...(args.mask !== undefined ? { hasMask: true } : {}),
+						},
 					);
-					const references = await resolveImageSources(
-						sources,
+					const allSources = args.mask ? [...sources, args.mask] : sources;
+					const resolved = await resolveImageSources(
+						allSources,
 						input.store,
 						(await input.readSourceForContext?.(ctx)) ?? input.readSource,
 						ctx.signal,
 					);
-					const ids = sources.flatMap((source) =>
+					const mask = args.mask ? resolved.pop() : undefined;
+					const references = resolved;
+					const ids = allSources.flatMap((source) =>
 						source.type === "artifact" ? [source.artifact_id] : [],
 					);
-					const result = await generate(args.prompt, references);
+					const result = await generate(args.prompt, references, {
+						...(args.background !== undefined
+							? { background: args.background }
+							: {}),
+						...(mask ? { mask } : {}),
+					});
 					ctx.signal?.throwIfAborted();
 					const outputs = result.images ?? [
 						{
@@ -269,6 +330,10 @@ export function createImageTools(input: {
 							},
 							output.media_type,
 						);
+						if (exceedsModelInputDimensions(metadata)) {
+							parts.push(...outputOnlyParts(metadata));
+							continue;
+						}
 						try {
 							parts.push(
 								...imageParts(
@@ -277,11 +342,17 @@ export function createImageTools(input: {
 								),
 							);
 						} catch {
-							parts.push(...imageParts(metadata, originalReference(metadata)));
-							parts.push({
-								type: "text",
-								text: "JPEG model view could not be prepared. Generation succeeded and the original is saved; this new reference uses original pixels. Do not regenerate.",
-							});
+							if (metadata.byte_size > MODEL_INPUT_MAX_BYTES) {
+								parts.push(...outputOnlyParts(metadata));
+							} else {
+								parts.push(
+									...imageParts(metadata, originalReference(metadata)),
+								);
+								parts.push({
+									type: "text",
+									text: "JPEG model view could not be prepared. Generation succeeded and the original is saved; this new reference uses original pixels. Do not regenerate.",
+								});
+							}
 						}
 					}
 					return parts;

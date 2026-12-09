@@ -12,8 +12,8 @@ import { resolveTrustedHelperBinary } from "./helper-binary";
 import { imageHash, readImageFileBounded } from "./image-files";
 
 const VERSION = "jpeg-q90-444-v1";
-const MAX_VIEW_BYTES = 32 * 1024 * 1024;
-const VIEW_TIMEOUT_MS = 15_000;
+const MAX_VIEW_BYTES = 128 * 1024 * 1024;
+const VIEW_TIMEOUT_MS = 30_000;
 const directory = (root: string) => path.join(root, VERSION);
 const errorCode = (error: unknown): unknown =>
 	error && typeof error === "object" && "code" in error
@@ -33,6 +33,7 @@ export class ImageModelViewUnavailableError extends Error {
 function convertImage(
 	file: string,
 	bytes: Buffer,
+	timeoutMs = VIEW_TIMEOUT_MS,
 ): Promise<Buffer | undefined> {
 	return new Promise((resolve, reject) => {
 		let child: ChildProcessWithoutNullStreams;
@@ -55,7 +56,7 @@ function convertImage(
 		};
 		const timer = setTimeout(
 			() => stop(new Error("Image model view helper timed out")),
-			VIEW_TIMEOUT_MS,
+			timeoutMs,
 		);
 		child.stderr.resume();
 		child.stdout.on("data", (chunk: Buffer) => {
@@ -142,6 +143,7 @@ export async function prepareModelView(
 	original: ImageArtifactMetadata,
 	bytes: Buffer,
 	resolveHelper = resolveTrustedHelperBinary,
+	timeoutMs = VIEW_TIMEOUT_MS,
 ): Promise<ImageModelView | undefined> {
 	if (
 		original.kind === "attachment" ||
@@ -160,7 +162,7 @@ export async function prepareModelView(
 	if (exists) return (await readModelView(root, original)).view;
 	const helper = resolveHelper();
 	if (!helper) throw new ImageModelViewUnavailableError();
-	const jpeg = await convertImage(helper.file, bytes);
+	const jpeg = await convertImage(helper.file, bytes, timeoutMs);
 	if (jpeg === undefined) return undefined;
 	if (jpeg.length >= bytes.length || jpeg[0] !== 0xff || jpeg[1] !== 0xd8)
 		throw new Error("Invalid JPEG output from image model view helper");

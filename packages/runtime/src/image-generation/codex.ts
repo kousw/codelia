@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { IMAGE_MAX_BYTES } from "@codelia/storage";
 import { OPENAI_OAUTH_BASE_URL } from "../auth/openai-oauth";
 import { type ImageFetch, ImageGenerationError, imageJson } from "./http";
 import { type ImageReference, imageReferenceDataUrl } from "./references";
 import type { CodexImageToken, ImageRoute } from "./route";
+
+const CODEX_RESPONSE_MAX_BYTES =
+	Math.ceil(IMAGE_MAX_BYTES / 3) * 4 + 1024 * 1024;
 
 /** Codex's standalone JSON image API, not public Image API or a hosted chat tool. */
 export async function requestCodexImage(
@@ -69,5 +73,6 @@ export async function requestCodexImage(
 			signal,
 		},
 		fetcher,
+		CODEX_RESPONSE_MAX_BYTES,
 	);
 }

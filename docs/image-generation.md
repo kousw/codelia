@@ -41,7 +41,7 @@ Useful commands:
 /image-model openai gpt-image-2.5-sunburst
 /image-model openai gpt-image-2.6-flare
 /image-model openrouter <model-id> <endpoint-tag>
-/image-model google <model> [1K|2K|4K [ratio [jpeg]]]
+/image-model google <model> [1K|2K|4K|8K [ratio [png|jpeg]]]
 ```
 
 `/model` still selects the conversation model. `/image <path>` still previews a
@@ -56,13 +56,15 @@ the 2.6 complexity, SVG, GIF and markup options are not exposed. Public API and
 Codex OAuth access to 2.6 have not been live-verified.
 
 The custom Google route uses the Gemini Interactions API with `store=false`.
-Select `gemini-nano-banana-2.1` (general generation and reference editing),
+Select `gemini-nano-banana-3` (precision generation, transparent PNG, hard-mask editing, 1K/2K/4K/8K, extended aspect ratios, and layer outputs), `gemini-nano-banana-2.1` (general generation and reference editing),
 `gemini-3.1-flash-lite-image` (1K only), or `gemini-3-pro-image` (1K/2K/4K). Codelia
-validates `output_format` to accept only `"jpeg"` or Google's default (omitted)
-because the upstream API rejects explicit PNG output selection, while returned
-PNG and JPEG originals are both accepted. Google selections are not silently
-replaced with another model or provider. Google edit quality and broader model
-access remain unverified against live APIs.
+allows explicit `output_format: "png"` and `image_size: "8K"` on `gemini-nano-banana-3`,
+and `"jpeg"` or Google's default (omitted) on all Google image models; older Google
+models reject explicit PNG and `8K` locally, while returned PNG and JPEG originals
+are always preserved. Layered SVG (`image/svg+xml`) outputs are not exposed. Google
+selections are not silently replaced with another model or provider. Nano Banana 3
+live execution, broader Google edit quality, and account access remain unverified
+against live APIs.
 
 ## Configuration and authentication
 
@@ -91,8 +93,10 @@ unknown provider options are rejected. Stored OAuth and API-key credentials for
 the same provider can coexist, though there is no separate image-key entry UI.
 
 For `provider: "google"`, `provider_options.google` accepts `image_size`
-(`1K`, `2K`, or `4K`), `aspect_ratio` (for example `1:1` or `16:9`), and
-`output_format: "jpeg"`. `gemini-3.1-flash-lite-image` accepts only `1K`.
+(`1K`, `2K`, `4K`, or `8K` on `gemini-nano-banana-3`), `aspect_ratio` (for example
+`1:1` or `16:9`; `1:4`, `4:1`, `1:8`, and `8:1` on `gemini-nano-banana-3` and
+`gemini-nano-banana-2.1`), and `output_format` (`"jpeg"`, or `"png"` on
+`gemini-nano-banana-3`). `gemini-3.1-flash-lite-image` accepts only `1K`.
 
 ## Use reference images
 
@@ -112,6 +116,20 @@ For a generated image use `{ "type": "artifact", "artifact_id": "codelia-image-.
 References are ordered and explicit; viewing an image does not automatically pass
 it to generation. The legacy `reference_artifact_ids` input still works but cannot
 be combined with `images`.
+
+On supported routes (public OpenAI API and Google `gemini-nano-banana-3`),
+`image_generate` also accepts per-call `background` (`"auto"`, `"transparent"`,
+or `"opaque"`) and `mask` (a lossless PNG `url`/`file`/`artifact` source matching
+the exact dimensions of the first reference image):
+
+- `background: "transparent"` outputs an RGBA PNG and cannot be combined with
+  Google `output_format: "jpeg"`.
+- `mask` is excluded from 1-based `images` numbering and is not auto-converted
+  between providers: Google `gemini-nano-banana-3` uses a binary hard mask
+  (white `#FFFFFF` to edit, black `#000000` to preserve, opaque base image,
+  EXIF-rotated dimensions), whereas OpenAI edits transparent pixels
+  (`alpha = 0`, under 4 MiB). Unsupported routes reject `background` and `mask`
+  before reading or charging.
 
 URL/file images are read in memory after approval, not saved as new artifacts or
 inserted into old conversation messages. Only public HTTP(S) image URLs on standard
@@ -151,26 +169,40 @@ guaranteeing server-side cache hits.
 - OpenAI/OpenRouter routes return one noninterlaced 8-bit PNG per request.
   OpenRouter models that return other formats are not supported: a non-PNG
   default is rejected, potentially after a charge. The Google route preserves
-  returned PNG/JPEG originals and accepts up to four final images per request.
-  Generated originals are limited to 32 MiB, 12,288 pixels per side and 20 MP on
+  returned PNG/JPEG originals and accepts up to eight final images per request
+  within a 384 MiB response transport limit (supporting multi-layer outputs such
+  as Nano Banana 3 layer decomposition and 8K outputs).
+  Generated originals are limited to 128 MiB, 24,576 pixels per side and 70 MP on
   every route; oversized or unsupported output is rejected, possibly after usage
   is consumed.
 - Reference count: up to 16 for public OpenAI/OpenRouter routes (OpenRouter
-  endpoints may support fewer), 5 for Codex, and 14 for Google. PNG/JPEG/WebP
-  references are limited to 32 MiB each, 128 MiB combined, 12,288 pixels per
-  side and 20 MP; headers are validated without re-encoding. A failed source or
+  endpoints may support fewer), 5 for Codex, and 14 for Google (including an
+  optional mask). PNG/JPEG/WebP references are limited to 128 MiB each, 256 MiB
+  combined, 24,576 pixels per
+  side and 70 MP (Google inline requests are additionally capped at 100 MB total);
+  headers are validated without re-encoding. User inline image attachments remain
+  capped at 32 MiB. A failed source or
   unsupported count stops generation rather than silently omitting images.
   Generated originals are immutable and retained across sessions; there is no
   automatic cleanup. Keep artifact IDs to revisit older images.
-- A vision-capable conversation model receives actual generated image input;
-  image generation does not add vision to a text-only conversation model. The
+- A vision-capable conversation model receives actual generated image input when
+  the artifact is at most 8,000 pixels per side, 20 MP, and 32 MiB (including
+  1K/2K/4K standard outputs). Larger outputs such as 8K (`8192x8192`) are
+  **output-only**: the full original is saved immutably for `/image-artifact`
+  and `image_export`, while only metadata text is returned to conversation
+  history so subsequent turns never fail provider image-dimension or payload
+  caps.
+  Image generation does not add vision to a text-only conversation model. The
   previous image inputs remain stable as history grows, rather than rotating old
   images into text and breaking the LLM input prefix. There is no fixed aggregate
   12 MiB history-image cap. Missing/corrupt image data or a transport size rejection
   stops the next model request; explicitly compact the conversation, then ask to
   inspect only the needed saved images again.
   Stable prefixes help cache reuse but do not guarantee server-side cache hits.
-- The TUI transfers artifact bytes explicitly over RPC, including SSH. Graphics
+- The TUI transfers artifact bytes explicitly over RPC in a single response
+  frame (up to 180 MiB encoded), including SSH; large 8K previews may hit the
+  16 MiB RPC backpressure queue cap if requested while streaming is active
+  (retry when idle, or export to disk with `image_export`). Graphics
   are transient, not embedded into permanent terminal history. Default rendering
   uses colored halfblocks; native terminal visual quality still needs manual
   confirmation.
