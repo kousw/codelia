@@ -296,6 +296,7 @@ fn apply_server_capabilities(app: &mut AppState, caps: &crate::protocol::ServerC
     // Omitted flags can be retained only for legacy local initialization.
     for (flag, target) in [
         (caps.supports_mcp_list, &mut info.supports_mcp_list),
+        (caps.supports_mcp_reload, &mut info.supports_mcp_reload),
         (caps.supports_skills_list, &mut info.supports_skills_list),
         (
             caps.supports_context_inspect,
@@ -507,6 +508,7 @@ fn handle_rpc_response(app: &mut AppState, response: RpcResponse, tx: &mut dyn R
             PendingRpc::McpList { detail_id } => {
                 mcp::handle_mcp_list_response(app, response, detail_id.as_deref())
             }
+            PendingRpc::McpReload => mcp::handle_mcp_reload_response(app, response),
             PendingRpc::WorktreeList => worktree::handle_list(app, response),
             PendingRpc::WorktreeCheckout => worktree::handle_checkout(app, response),
             PendingRpc::WorktreeCreate { refresh } => {

@@ -342,7 +342,7 @@ const resolveToolNames = (
 	}
 	if (contract.tools.mcp === "from-config") {
 		modelVisible.push("mcp:from-config");
-		operatorOnly.push("mcp.list");
+		operatorOnly.push("mcp.list", "mcp.reload");
 	} else {
 		disabled.push("mcp");
 	}

@@ -190,6 +190,16 @@ export const startRuntime = async (
 			? new McpManager({
 					workingDir,
 					log,
+					onCatalogChanged: (event) => {
+						if (mcpManager) {
+							state.mcpCatalogDigest = mcpManager.computeCurrentCatalogDigest();
+						}
+						if (event.eagerAffected) {
+							// Server-initiated list_changed must not abort active human approval prompts;
+							// defer agent rebuild until the active run completes.
+							state.requestAgentInvalidation({ reviseApproval: false });
+						}
+					},
 					spawnStdio: async (config, signal) => {
 						const trustedGlobal =
 							config.source === "global" &&

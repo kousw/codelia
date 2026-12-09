@@ -63,7 +63,12 @@ import {
 	ImageModelStatusSchema,
 } from "./image";
 import { InitializeParamsSchema, InitializeResultSchema } from "./initialize";
-import { McpListParamsSchema, McpListResultSchema } from "./mcp";
+import {
+	McpListParamsSchema,
+	McpListResultSchema,
+	McpReloadParamsSchema,
+	McpReloadResultSchema,
+} from "./mcp";
 import {
 	ModelListParamsSchema,
 	ModelListResultSchema,
@@ -573,6 +578,12 @@ export const protocolMethods = defineMethods({
 		params: McpListParamsSchema,
 		result: McpListResultSchema,
 		capability: "supports_mcp_list",
+	}),
+	"mcp.reload": request({
+		from: "ui",
+		params: McpReloadParamsSchema,
+		result: McpReloadResultSchema,
+		capability: "supports_mcp_reload",
 	}),
 	"skills.list": request({
 		from: "ui",

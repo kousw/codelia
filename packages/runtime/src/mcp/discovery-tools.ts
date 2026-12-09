@@ -104,6 +104,8 @@ export const createMcpCallTool = (deps: {
 	) =>
 		| { server: McpCatalogServerSnapshot; tool?: McpCatalogToolEntry }
 		| undefined;
+	ensureServerReady?: (serverId: string, signal?: AbortSignal) => Promise<void>;
+	getServerGeneration?: (serverId: string) => number;
 	invokeTool: (
 		serverId: string,
 		toolName: string,
@@ -133,7 +135,7 @@ export const createMcpCallTool = (deps: {
 		execute: async (input, ctx): Promise<ToolResult> => {
 			const serverId = input.server.trim();
 			const toolName = input.tool.trim();
-			const lookup = deps.findTool(serverId, toolName);
+			let lookup = deps.findTool(serverId, toolName);
 			if (!lookup) {
 				return {
 					type: "json",
@@ -152,13 +154,22 @@ export const createMcpCallTool = (deps: {
 					},
 				};
 			}
-			if (!lookup.tool) {
+			if (
+				!lookup.tool &&
+				lookup.server.transport === "stdio" &&
+				lookup.server.state !== "ready" &&
+				deps.ensureServerReady
+			) {
+				await deps.ensureServerReady(serverId, ctx.signal);
+				lookup = deps.findTool(serverId, toolName);
+			}
+			if (!lookup?.tool) {
 				return {
 					type: "json",
 					value: {
 						ok: false,
 						error:
-							lookup.server.state !== "ready"
+							lookup && lookup.server.state !== "ready"
 								? `MCP server '${serverId}' is not ready (state=${lookup.server.state}) and tool '${toolName}' is unavailable.`
 								: `Unknown MCP tool '${toolName}' on server '${serverId}'. Use tool_search with server="${serverId}" to find valid tool names.`,
 					},
@@ -186,7 +197,14 @@ export const createMcpCallTool = (deps: {
 				lookup.tool.inputSchema,
 			);
 			const expectedPublicName = lookup.tool.publicName;
+			const expectedGeneration = deps.getServerGeneration?.(serverId);
 			const isBindingStillCurrent = (): boolean => {
+				if (
+					expectedGeneration !== undefined &&
+					deps.getServerGeneration?.(serverId) !== expectedGeneration
+				) {
+					return false;
+				}
 				const latest = deps.findTool(serverId, toolName);
 				if (!latest?.server.enabled || !latest.tool) return false;
 				return (

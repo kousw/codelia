@@ -225,6 +225,7 @@ pub struct RuntimeInfoState {
     pub current_fast: Option<ModelFastMode>,
     pub current_model_source: Option<String>,
     pub supports_mcp_list: bool,
+    pub supports_mcp_reload: bool,
     pub supports_skills_list: bool,
     pub supports_context_inspect: bool,
     pub supports_telemetry: bool,
