@@ -291,17 +291,28 @@ mod tests {
         }
         let fixture = Fixture(dir);
         let binary = fixture.0.join("ssh");
-        fs::write(
-            &binary,
-            r#"#!/bin/sh
+        // Write via a short-lived child shell so the test process never holds a
+        // writable FD for `binary` across another thread's `fork()` (Linux ETXTBSY).
+        let status = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("printf -- '%s' \"$2\" > \"$1\"")
+            .arg("sh")
+            .arg(&binary)
+            .arg(
+                r#"#!/bin/sh
 [ -z "${CODELIA_NATIVE_TUI_PARENT_PID+x}" ] || exit 99
 IFS= read -r startup || exit 98
 printf '%s\n' "$startup" "$@"
 IFS= read -r rpc || exit 97
 printf '%s\n' "$rpc"
 "#,
-        )
-        .unwrap();
+            )
+            .status()
+            .expect("spawn /bin/sh to write fake ssh fixture");
+        assert!(
+            status.success(),
+            "failed to write fake ssh fixture: {status}"
+        );
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
         let target =
             RemoteTarget::parse("user@[2001:db8::1]:/path with '\"; $(literal) `literal`").unwrap();

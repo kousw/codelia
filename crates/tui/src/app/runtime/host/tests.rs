@@ -116,6 +116,27 @@ done
 printf 'EOF\n' > "$target/closed-$$"
 "#;
 
+pub(crate) fn write_executable_script(path: &Path, content: &str, mode: u32) {
+    // Write via a short-lived child shell so the test process never holds a
+    // writable FD for `path`. In multithreaded `cargo test` runs on Linux, a
+    // concurrent `Command::spawn()` (`fork`) on another thread can transiently
+    // inherit an open write FD before `execve` closes `O_CLOEXEC` descriptors,
+    // causing an immediate exec of `path` to fail with `ETXTBSY`.
+    let status = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("printf -- '%s' \"$2\" > \"$1\"")
+        .arg("sh")
+        .arg(path)
+        .arg(content)
+        .status()
+        .expect("spawn /bin/sh to write executable test fixture");
+    assert!(
+        status.success(),
+        "failed to write executable test fixture: {status}"
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
 pub(crate) struct Fixture {
     pub(crate) root: PathBuf,
     executable: PathBuf,
@@ -136,8 +157,7 @@ impl Fixture {
         fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
         let executable = root.join("runtime");
-        fs::write(&executable, FIXTURE).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable_script(&executable, FIXTURE, 0o700);
         let target = root.join("target");
         fs::create_dir(&target).unwrap();
         Self {
@@ -502,4 +522,17 @@ fn candidate_stderr_does_not_consume_its_protocol_message_budget() {
     let outcome = complete(&mut runtime, response);
     runtime.shutdown().unwrap();
     assert!(matches!(outcome, Err(reason) if reason.contains("too many messages")));
+}
+
+#[test]
+fn write_executable_script_preserves_exact_bytes_and_mode() {
+    let fixture = Fixture::new();
+    let script = fixture.root.join("special-script");
+    let content = "-n\n#!/bin/sh\nprintf '%s\\n' \"$1\" 'single' \"double\"\n\n";
+    write_executable_script(&script, content, 0o750);
+    assert_eq!(fs::read_to_string(&script).unwrap(), content);
+    assert_eq!(
+        fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
 }

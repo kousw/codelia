@@ -369,7 +369,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn standalone_update_control_runs_executable_directly_without_entry() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!(
             "codelia-tui-standalone-update-{}",
             std::process::id()
@@ -377,7 +376,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("codelia");
-        std::fs::write(
+        crate::app::runtime::host::tests::write_executable_script(
             &exe,
             r#"#!/bin/sh
 if [ "$1" != "update" ] || [ "$2" != "--tui-status" ] || [ "$#" -ne 2 ]; then
@@ -385,9 +384,8 @@ if [ "$1" != "update" ] || [ "$2" != "--tui-status" ] || [ "$#" -ne 2 ]; then
 fi
 printf '{"current_version":"1.2.3","channel":"latest","candidate":"1.2.4","saved_mode":"notify","effective_mode":"notify","mode_source":"config","auto_apply_supported":true}\n'
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
 
         let mut app = AppState {
             update_control_launcher: LauncherPaths::new(exe, None),

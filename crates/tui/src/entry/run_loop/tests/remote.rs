@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::runtime::host::tests::write_executable_script;
 use crate::app::runtime::parse_runtime_output;
 use crate::app::state::worktree::WorktreeOpenState;
 use crate::app::RemoteConnection;
@@ -7,7 +8,6 @@ use crate::protocol::{self, WorktreeEntry};
 use codelia_runtime_client::{ConnectionState, RemoteTarget, SshExecConfig};
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -181,12 +181,11 @@ impl Fixture {
         ));
         fs::create_dir(&root).unwrap();
         let binary = root.join("ssh");
-        fs::write(
+        write_executable_script(
             &binary,
-            FAKE_SSH.replace("PROTOCOL_VERSION", protocol::PROTOCOL_VERSION),
-        )
-        .unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+            &FAKE_SSH.replace("PROTOCOL_VERSION", protocol::PROTOCOL_VERSION),
+            0o700,
+        );
         let config = SshExecConfig {
             binary,
             sandbox_mode: Some("readonly".into()),
