@@ -36,7 +36,7 @@ A session explicitly started in `full-access` follows its existing startup appro
 | --- | --- |
 | I1 | Apply explicit denies, host ceilings and mandatory isolation before consulting a person or reviewer. |
 | I2 | Only trusted sources of authority listed above can establish consent. |
-| I3 | Require a grant for effects outside the delegated scope. Account for existing writable hard-link aliases, including shared Git objects in a local macOS clone. |
+| I3 | Require a grant for effects outside the delegated scope (path- and symlink-based boundaries; recursive hard-link alias scanning is an explicit non-goal). |
 | I4 | Bind approval to a scope the executor can enforce. If a broader release is necessary, display its actual scope and ask a human. |
 | I5 | Bind a one-use grant to the request, command, cwd, effective authority and intent revision. Substitution, revocation, Steer or cancellation invalidates it. Restore the original sandbox for the next command. |
 | I6 | Workspace edits are live. An agent can destroy uncommitted changes. A confined development shell can move or delete refs; committed objects stay recoverable through reflogs until pruned, and history-rewriting commands rely on the generic destructive classification rather than the OS boundary. |
@@ -128,5 +128,5 @@ The design draws on Codex's sandbox-first launches and destination checks, and C
 - Uncommitted and untracked content can be lost. A prior commit, `readonly` or a separate worktree changes the user's exposure. Snapshot rollback is future work. [Worktree management](./worktree.md)
 - Editable scripts, makefiles, `.envrc`, CI configurations and editor tasks can run later outside the sandbox.
 - A destination-limited proxy verifies TLS ClientHello SNI on `CONNECT`, but cannot inspect encrypted HTTPS content or inner HTTP `Host` headers (so shared-CDN inner-Host fronting remains a residual risk of non-MITM tunneling). A process allowed to fetch dependencies could also send an upload to the same endpoint, potentially using credentials readable in the sandbox. Operators can designate private paths.
-- An existing writable hard-link alias may expose changes outside the workspace. The macOS shared-clone exception also applies to Git objects. [Current protections](./command-approval-and-auto-review.md#what-the-sandbox-protects)
+- Pre-existing hard-link aliases and active same-UID local TOCTOU races are outside the local sandbox threat model (explicit non-goals). [Current protections and non-goals](./command-approval-and-auto-review.md#scope-and-non-goals)
 - A mistaken review can cause external effects within the destination and one-use scope actually granted.

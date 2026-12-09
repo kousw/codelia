@@ -1,4 +1,3 @@
-mod file_mutation;
 mod image_model_view;
 mod mcp_env;
 mod pty;
@@ -21,13 +20,6 @@ fn main() -> ExitCode {
             println!("codelia-helper {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        Some("file-mutation") => match file_mutation::run(args, io::stdin().lock()) {
-            Ok(()) => 0,
-            Err(error) => {
-                eprint!("{error}");
-                1
-            }
-        },
         Some("mcp-env") => mcp_env::run(args),
         Some("pty") => pty::run(args),
         Some("image-model-view") => match image_model_view::convert(io::stdin().lock()) {
@@ -48,9 +40,7 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!(
-                "Usage: codelia-helper <file-mutation|mcp-env|pty|image-model-view|--version>"
-            );
+            eprintln!("Usage: codelia-helper <mcp-env|pty|image-model-view|--version>");
             1
         }
     };

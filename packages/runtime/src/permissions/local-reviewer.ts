@@ -309,7 +309,7 @@ type Settings = {
 };
 
 const stamp = (stat: BigIntStats): string =>
-	`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+	`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.uid}:${stat.mode}`;
 
 const privateFile = (stat: BigIntStats): boolean =>
 	process.geteuid !== undefined &&

@@ -12,11 +12,9 @@ import {
 	realpathSync,
 } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { type ApprovalRequest, parseApprovalReviewDecision } from "./dispatch";
 import { fileIdentity } from "./launch-rules";
-import { isProtectedAlias } from "./protected-aliases";
 import { resourceContainsPath } from "./resource-paths";
 import { ReviewFailureError } from "./review-failure";
 import {
@@ -103,7 +101,7 @@ export type ReviewInspectContext = Readonly<{
 export type InspectResult = Readonly<Record<string, unknown>>;
 
 const statIdentity = (stat: BigIntStats): string =>
-	`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+	`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.uid}:${stat.mode}`;
 
 const hasDisallowedControls = hasDisallowedReviewControls;
 
@@ -426,8 +424,7 @@ const readBoundedUtf8File = (
 	try {
 		const before = fstatSync(fd, { bigint: true });
 		if (!before.isFile()) return { status: "not_regular" };
-		// Verify no concurrent ancestor swap redirected openSync outside workspace,
-		// and verify hard-link aliases cannot expose a protected inode.
+		// Verify no concurrent ancestor swap redirected openSync outside workspace.
 		if (!workspaceStillPinned(ctx)) return { status: "unreadable" };
 		const recheckedCanonical = realpathSync(lexicalPath);
 		if (
@@ -438,15 +435,6 @@ const readBoundedUtf8File = (
 		const pathStat = lstatSync(canonicalPath, { bigint: true });
 		if (pathStat.dev !== before.dev || pathStat.ino !== before.ino)
 			return { status: "unreadable" };
-		if (before.nlink > 1n) {
-			try {
-				if (isProtectedAlias(before, ctx.privateResources))
-					return { status: "withheld_privacy" };
-			} catch {
-				// Fail closed if the private alias index cannot be built.
-				return { status: "withheld_privacy" };
-			}
-		}
 		const truncatedBySize = before.size > BigInt(maxBytes);
 		const toRead = Number(truncatedBySize ? BigInt(maxBytes) : before.size);
 		const buffer = Buffer.alloc(toRead);

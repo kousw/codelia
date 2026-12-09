@@ -58,15 +58,10 @@ const protectionFor = (
 	workspace: string,
 	related: readonly string[] = [workspace],
 ) =>
-	workspacePathProtection(
-		workspace,
-		[],
-		related,
-		"workspace-write",
-		false,
-		[],
-		{ writeRoots: [workspace], gitWrites: true },
-	);
+	workspacePathProtection(workspace, [], related, "workspace-write", [], {
+		writeRoots: [workspace],
+		gitWrites: true,
+	});
 
 describe("Git write scope", () => {
 	test("an ordinary repository opens .git except redirecting and executable entries", () => {
@@ -109,35 +104,69 @@ describe("Git write scope", () => {
 		expect(protection.readOnlyPaths).toContain(path.join(temp, ".git"));
 	});
 
-	test("protects intermediate symlink hops and fails closed on symlink cycles", () => {
+	test("protects multi-hop and intermediate-directory symlink chains of config and hooks and fails closed on cycles", () => {
 		initRepository(temp);
 		const gitDirectory = path.join(temp, ".git");
 		const realConfig = path.join(temp, "real-config");
-		const hop2 = path.join(temp, "hop2");
-		const hop1 = path.join(temp, "hop1");
+		const configHop = path.join(temp, "config-hop");
 		writeFileSync(realConfig, readFileSync(path.join(gitDirectory, "config")));
-		symlinkSync(realConfig, hop2);
-		symlinkSync(hop2, hop1);
+		symlinkSync(realConfig, configHop);
 		rmSync(path.join(gitDirectory, "config"));
-		symlinkSync(hop1, path.join(gitDirectory, "config"));
+		symlinkSync(configHop, path.join(gitDirectory, "config"));
 
-		const realDir = path.join(temp, "real-hook-dir");
-		mkdirSync(realDir);
-		const dirLink = path.join(temp, "hook-dir-link");
-		symlinkSync(realDir, dirLink);
+		const realHookDir = path.join(temp, "real-hook-dir");
+		mkdirSync(realHookDir);
+		const hookDirLink = path.join(temp, "hook-dir-link");
+		symlinkSync(realHookDir, hookDirLink);
+		const realHook = path.join(realHookDir, "pre-commit-target");
+		writeFileSync(realHook, "#!/bin/sh\n");
 		symlinkSync(
-			path.join(dirLink, "pre-commit-target"),
+			path.join(hookDirLink, "pre-commit-target"),
 			path.join(gitDirectory, "hooks", "pre-commit"),
 		);
 
 		const protection = protectionFor(temp);
-		expect(protection.readOnlyPaths).toContain(hop1);
-		expect(protection.readOnlyPaths).toContain(hop2);
+		expect(protection.readOnlyPaths).toContain(configHop);
 		expect(protection.readOnlyPaths).toContain(realConfig);
-		expect(protection.readOnlyPaths).toContain(dirLink);
-		expect(protection.readOnlyPaths).toContain(
-			path.join(realDir, "pre-commit-target"),
+		expect(protection.readOnlyPaths).toContain(hookDirLink);
+		expect(protection.readOnlyPaths).toContain(realHook);
+
+		// A symlinked `.git/hooks` directory outside `.git` also stays read-only
+		// when `.git` as a whole stays read-only (allowGitWrites = false / fail-closed).
+		const externalHooks = path.join(temp, "external-hooks");
+		mkdirSync(externalHooks);
+		writeFileSync(path.join(externalHooks, "post-checkout"), "#!/bin/sh\n");
+		rmSync(path.join(gitDirectory, "hooks"), { recursive: true, force: true });
+		symlinkSync(externalHooks, path.join(gitDirectory, "hooks"));
+		const readOnlyRepo = workspacePathProtection(
+			temp,
+			[],
+			[temp],
+			"workspace-write",
+			[],
+			{ writeRoots: [temp] },
 		);
+		expect(readOnlyRepo.readOnlyPaths).toContain(externalHooks);
+		expect(readOnlyRepo.readOnlyPaths).toContain(configHop);
+		expect(readOnlyRepo.readOnlyPaths).toContain(realConfig);
+
+		// A dangling hook symlink with `..` after a missing segment must not crash
+		// non-strict discovery (`.git` read-only), while `allowGitWrites` fails closed.
+		symlinkSync(
+			"missing/../escaped-hook",
+			path.join(externalHooks, "pre-push"),
+		);
+		expect(() =>
+			workspacePathProtection(temp, [], [temp], "workspace-write", [], {
+				writeRoots: [temp],
+			}),
+		).not.toThrow();
+		const unresolvedWrite = protectionFor(temp);
+		expect(unresolvedWrite.gitProtectedPaths).toBeUndefined();
+		expect(unresolvedWrite.readOnlyPaths).toContain(gitDirectory);
+		expect(unresolvedWrite.readOnlyPaths).toContain(configHop);
+		expect(unresolvedWrite.readOnlyPaths).toContain(realConfig);
+		expect(unresolvedWrite.readOnlyPaths).toContain(externalHooks);
 
 		// A symlink cycle in a protected Git entry fails closed for the repo.
 		const loopA = path.join(temp, "loop-a");
@@ -149,118 +178,8 @@ describe("Git write scope", () => {
 		const cyclic = protectionFor(temp);
 		expect(cyclic.gitProtectedPaths).toBeUndefined();
 		expect(cyclic.readOnlyPaths).toContain(gitDirectory);
-	});
-
-	test("protects include.path, includeIf.*.path and core.hooksPath targets and fails closed on malformed config", () => {
-		initRepository(temp);
-		const gitDirectory = path.join(temp, ".git");
-		const localConf = path.join(gitDirectory, "local-settings");
-		const nestedConf = path.join(gitDirectory, "nested-settings");
-		const extraConf = path.join(gitDirectory, "extra.conf");
-		const customHooks = path.join(gitDirectory, "custom-hooks");
-		const customHookTarget = path.join(temp, "custom-hook-script");
-		mkdirSync(customHooks);
-		writeFileSync(nestedConf, "[user]\n\tname = Nested\n");
-		writeFileSync(localConf, "[include]\n\tpath = nested-settings\n");
-		writeFileSync(extraConf, "[user]\n\tname = Extra\n");
-		symlinkSync(customHookTarget, path.join(customHooks, "pre-commit"));
-		writeFileSync(
-			path.join(gitDirectory, "config"),
-			[
-				readFileSync(path.join(gitDirectory, "config"), "utf8"),
-				"[include]",
-				"\tpath = local-settings",
-				'[includeIf "gitdir:./"]',
-				"\tpath = extra.conf",
-				"[core]",
-				"\thooksPath = .git/custom-hooks",
-				"",
-			].join("\n"),
-		);
-
-		const protection = protectionFor(temp);
-		expect(protection.readOnlyPaths).not.toContain(gitDirectory);
-		expect(protection.readOnlyPaths).toContain(localConf);
-		expect(protection.readOnlyPaths).toContain(nestedConf);
-		expect(protection.readOnlyPaths).toContain(extraConf);
-		expect(protection.readOnlyPaths).toContain(customHooks);
-		expect(protection.readOnlyPaths).toContain(customHookTarget);
-
-		// Malformed include syntax fails closed (whole .git stays read-only).
-		writeFileSync(
-			path.join(gitDirectory, "config"),
-			'[include]\n\tpath = "unterminated\n',
-		);
-		const malformed = protectionFor(temp);
-		expect(malformed.gitProtectedPaths).toBeUndefined();
-		expect(malformed.readOnlyPaths).toContain(gitDirectory);
-	});
-
-	test("resolves symlinked config relative includes, preserves .. across symlinks, handles trailing-backslash comments, and scans sibling/global configs", () => {
-		const main = path.join(temp, "main");
-		const externalDir = path.join(temp, "external");
-		const linkDir = path.join(temp, "link-dir");
-		mkdirSync(main, { recursive: true });
-		mkdirSync(path.join(externalDir, "nested"), { recursive: true });
-		initRepository(main);
-		const commonGit = path.join(main, ".git");
-
-		// 1. Symlinked config: Git resolves relative include.path from the opened
-		// symlink directory (.git/), NOT the canonical target directory (external/).
-		const realConfig = path.join(externalDir, "real-config");
-		const gitDirInclude = path.join(commonGit, "from-opened-dir.conf");
-		const symlinkDirTarget = path.join(externalDir, "via-dotdot.conf");
-		writeFileSync(gitDirInclude, "[user]\n\tname = Opened\n");
-		writeFileSync(symlinkDirTarget, "[user]\n\tname = DotDot\n");
-		symlinkSync(path.join(externalDir, "nested"), linkDir);
-		writeFileSync(
-			realConfig,
-			[
-				readFileSync(path.join(commonGit, "config"), "utf8"),
-				"[user]",
-				"\tname = Example # inline comment ending with backslash \\",
-				"[include]",
-				"\tpath = from-opened-dir.conf",
-				"\tpath = ../../link-dir/../via-dotdot.conf",
-				"",
-			].join("\n"),
-		);
-		rmSync(path.join(commonGit, "config"));
-		symlinkSync(realConfig, path.join(commonGit, "config"));
-
-		// 2. Sibling worktree config.worktree pointing into the shared common dir.
-		const wtA = path.join(temp, "wt-a");
-		const wtB = path.join(temp, "wt-b");
-		git(main, "worktree", "add", "-q", "-b", "wt-a", wtA);
-		git(main, "worktree", "add", "-q", "-b", "wt-b", wtB);
-		const siblingHookDir = path.join(commonGit, "sibling-hooks");
-		mkdirSync(siblingHookDir, { recursive: true });
-		writeFileSync(
-			path.join(commonGit, "worktrees", "wt-b", "config.worktree"),
-			`[core]\n\thooksPath = ${siblingHookDir}\n`,
-		);
-
-		// 3. Global config pointing into the shared common dir.
-		const globalConfig = path.join(temp, "global.gitconfig");
-		const globalIncludedInGit = path.join(commonGit, "global-extra.conf");
-		writeFileSync(globalIncludedInGit, "[user]\n\tname = Global\n");
-		writeFileSync(globalConfig, `[include]\n\tpath = ${globalIncludedInGit}\n`);
-		const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
-		const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
-		process.env.GIT_CONFIG_GLOBAL = globalConfig;
-		process.env.GIT_CONFIG_NOSYSTEM = "1";
-		try {
-			const protection = protectionFor(wtA);
-			expect(protection.readOnlyPaths).toContain(gitDirInclude);
-			expect(protection.readOnlyPaths).toContain(symlinkDirTarget);
-			expect(protection.readOnlyPaths).toContain(siblingHookDir);
-			expect(protection.readOnlyPaths).toContain(globalIncludedInGit);
-		} finally {
-			if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-			else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-			if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
-			else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
-		}
+		expect(cyclic.readOnlyPaths).toContain(loopA);
+		expect(cyclic.readOnlyPaths).toContain(loopB);
 	});
 
 	test("createShellAuthorizer defaults allowGitWrites to false so SDK hosts keep .git read-only", async () => {

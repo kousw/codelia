@@ -174,9 +174,7 @@ test.skipIf(process.platform === "win32")(
 				"fixture",
 			);
 			await fs.writeFile(absent, '{"version":1}');
-			expect(workspaceConfigProtection(root).readOnlyAliasPaths).toEqual([
-				absent,
-			]);
+			expect(workspaceConfigProtection(root).readOnlyPaths).toContain(absent);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}

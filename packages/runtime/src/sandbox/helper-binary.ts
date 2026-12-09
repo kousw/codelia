@@ -10,6 +10,9 @@ export const resolveSandboxHelper = (protection: ShellProtection) => {
 			protection.root,
 			...protection.writeRoots,
 			...(protection.gitWriteRoots ?? []),
+			...(process.platform === "darwin" && protection.profile === "development"
+				? ["/private/tmp"]
+				: []),
 		],
 		protectedHome: protection.homeDotDirectory,
 	});

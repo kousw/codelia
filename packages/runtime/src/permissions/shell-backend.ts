@@ -14,22 +14,10 @@ import type { StoragePaths } from "@codelia/core";
 import type { SandboxMode } from "@codelia/shared-types";
 import { resolveStoragePaths } from "@codelia/storage";
 import { resolveConfigPath } from "../config";
-import {
-	type DirectoryMutation,
-	type FixedFileMutationPaths,
-	fixedFileMutation,
-} from "../sandbox/file-mutation-helper";
 import { resolveSandboxHelper } from "../sandbox/helper-binary";
 import { isWithin } from "../utils/paths";
 import { isManagedWorktreePath } from "../worktree/identity";
-import {
-	type GitObjectDirectory,
-	gitMetadataPaths,
-	gitMetadataWithObjectDirectories,
-	gitObjectDirectoryIdentity,
-	gitObjectStoreConfigPaths,
-	gitWriteScope,
-} from "./git-metadata";
+import { gitMetadataPaths, gitWriteScope } from "./git-metadata";
 import {
 	homeDotDirectory,
 	homeDotLinkTargets,
@@ -48,8 +36,7 @@ import {
 	buildLoopbackProxyEnv,
 	MANAGED_PROXY_ENV_KEYS,
 } from "./network-egress";
-import { findProtectedAliases, hasReadOnlyAliases } from "./protected-aliases";
-import { resolveReservedTarget, resourceContainsPath } from "./resource-paths";
+import { resolveReservedTarget } from "./resource-paths";
 import { type ShellInvocation, shellInvocationArgs } from "./shell-analysis";
 import { shellPathForLaunch } from "./shell-path";
 import { resolveSystemBash } from "./system-bash";
@@ -89,11 +76,6 @@ export type ShellProtection = Readonly<{
 	readOnlyPaths?: readonly string[];
 	/** Deny writes to immediate hidden home entries and their descendants, including future names. */
 	homeDotDirectory?: string;
-	/** Read-only names whose existing inode aliases also require validation. */
-	readOnlyAliasPaths?: readonly string[];
-	/** Local macOS admission only. Direct path restrictions still apply. */
-	sharedGitObjectDirectories?: readonly GitObjectDirectory[];
-	verifiedGitHooks?: readonly import("./git-metadata").GitHookAlias[];
 	/**
 	 * Git and common directories writable for ordinary local Git operations
 	 * (development profile, opted-in backends only). `gitProtectedPaths` stay
@@ -101,7 +83,6 @@ export type ShellProtection = Readonly<{
 	 */
 	gitWriteRoots?: readonly string[];
 	gitProtectedPaths?: readonly string[];
-	protectedAliasPaths?: readonly string[];
 	stdin: "closed" | "pipe";
 	/** Ordered native PATH components, including empty and relative entries. */
 	binPaths?: readonly string[];
@@ -168,12 +149,6 @@ export type ProtectedShellBackend = {
 	 * changes to builtin or external command resolution.
 	 */
 	supportsCommandBinding?: true;
-	/**
-	 * Set when the sandbox kernel virtualizes filesystem device/inode identities
-	 * (for example gVisor Sentry gofer mounts), so host-captured `(dev, ino)`
-	 * directory mutation checks cannot match inside the child.
-	 */
-	virtualizesHostFileIdentity?: true;
 	/**
 	 * Check the profile on the current host. The launcher must confine all
 	 * descendants, hide protected objects, restrict writes to the selected
@@ -314,14 +289,6 @@ export const platformShellSource = (
 	});
 };
 
-const realOrLexical = (value: string): string => {
-	try {
-		return realpathSync(value);
-	} catch {
-		return path.resolve(value);
-	}
-};
-
 // Resolve the nearest existing ancestor for a configured name that has not
 // been created yet. Retain the original spelling for path-based backends.
 export const resolvePolicyPath = (target: string): string => {
@@ -427,7 +394,6 @@ export const workspacePathProtection = (
 	extraProtectedPaths: readonly string[] = [],
 	relatedDirectories: readonly string[] = [],
 	sandboxMode: SandboxMode = "workspace-write",
-	allowSharedGitObjects = false,
 	extraReadOnlyPaths: readonly string[] = [],
 	homeScope: {
 		writeRoots?: readonly string[];
@@ -441,21 +407,11 @@ export const workspacePathProtection = (
 	| "gitWriteRoots"
 	| "gitProtectedPaths"
 	| "protectedPaths"
-	| "protectedAliasPaths"
 	| "homeDotDirectory"
 	| "readOnlyPaths"
-	| "readOnlyAliasPaths"
-	| "sharedGitObjectDirectories"
-	| "verifiedGitHooks"
 > => {
-	const discover =
-		allowSharedGitObjects &&
-		sandboxMode === "workspace-write" &&
-		!homeScope.gitWrites
-			? gitMetadataWithObjectDirectories
-			: gitMetadataPaths;
-	const metadata = discover(root, ...relatedDirectories);
-	const { reservedMarkers, objectDirectories, hookAliases } = metadata;
+	const metadata = gitMetadataPaths(root, ...relatedDirectories);
+	const { reservedMarkers } = metadata;
 	const gitScope = homeScope.gitWrites
 		? gitWriteScope(metadata.repositories)
 		: undefined;
@@ -514,21 +470,6 @@ export const workspacePathProtection = (
 		),
 	];
 	const strongerPaths = [...protectedPaths, ...additionalReadOnlyPaths];
-	const objectDirectoriesWithSharedFiles = objectDirectories.filter(
-		(directory) => {
-			const overlaps = (other: string) =>
-				resourceContainsPath(other, directory.path) ||
-				resourceContainsPath(directory.path, other);
-			const commonDirectory = path.dirname(directory.path);
-			return (
-				!strongerPaths.some(overlaps) &&
-				!readOnlyPaths.some(
-					(other) =>
-						overlaps(other) && realOrLexical(other) !== commonDirectory,
-				)
-			);
-		},
-	);
 	// Git directories already inside a write root need no extra grant. A Git
 	// directory under stronger protection is never opened for writes.
 	const gitWriteRoots = (gitScope?.writeRoots ?? []).filter(
@@ -548,28 +489,9 @@ export const workspacePathProtection = (
 				}
 			: {}),
 		protectedPaths,
-		protectedAliasPaths: protectedPaths,
 		readOnlyPaths: Object.freeze(
 			[...new Set([...readOnlyPaths, ...additionalReadOnlyPaths])].sort(),
 		),
-		readOnlyAliasPaths: Object.freeze([
-			...new Set([
-				...readOnlyPaths,
-				...reservedMarkers,
-				...projectConfig.readOnlyAliasPaths,
-				...hostReadOnlyPaths,
-				...runtimeAuthority,
-				...installPaths,
-			]),
-		]),
-		...(objectDirectoriesWithSharedFiles.length
-			? {
-					sharedGitObjectDirectories: Object.freeze(
-						objectDirectoriesWithSharedFiles,
-					),
-					...(hookAliases.length ? { verifiedGitHooks: hookAliases } : {}),
-				}
-			: {}),
 	};
 };
 
@@ -582,11 +504,19 @@ const sbplString = (value: string): string => {
 const subpaths = (paths: readonly string[]): string =>
 	paths.map((entry) => `(subpath ${sbplString(entry)})`).join(" ");
 
+const MACOS_PUBLIC_TMP = "/private/tmp";
+
+const seatbeltWritableRoots = (base: ShellProtection): readonly string[] =>
+	base.profile === "development"
+		? [...base.writeRoots, ...(base.gitWriteRoots ?? []), MACOS_PUBLIC_TMP]
+		: [...base.writeRoots, ...(base.gitWriteRoots ?? [])];
+
 // Renaming a writable ancestor could move a protected subtree out of the
 // paths enforced by Seatbelt. Keep those directory entries in place.
 export const protectedSeatbeltAncestors = (
 	base: ShellProtection,
 ): readonly string[] => {
+	const writableRoots = seatbeltWritableRoots(base);
 	const parents = new Set<string>();
 	if (base.homeDotDirectory) parents.add(base.homeDotDirectory);
 	for (const protectedPath of [
@@ -599,11 +529,7 @@ export const protectedSeatbeltAncestors = (
 			parent !== child;
 			child = parent, parent = path.dirname(child)
 		) {
-			if (
-				[...base.writeRoots, ...(base.gitWriteRoots ?? [])].some((root) =>
-					isWithin(root, parent),
-				)
-			)
+			if (writableRoots.some((root) => isWithin(root, parent)))
 				parents.add(parent);
 		}
 	}
@@ -621,7 +547,7 @@ export const absentProtectedSeatbeltAncestors = (
 ): readonly string[] => {
 	const gitProtected = base.gitProtectedPaths ?? [];
 	if (!gitProtected.length) return [];
-	const writableRoots = [...base.writeRoots, ...(base.gitWriteRoots ?? [])];
+	const writableRoots = seatbeltWritableRoots(base);
 	const parents = new Set<string>();
 	for (const protectedPath of gitProtected) {
 		for (
@@ -688,11 +614,7 @@ export const wrapPtyLaunch = (
 	};
 };
 
-const seatbeltProfile = (
-	base: ShellProtection,
-	scratch: string,
-	mutation?: FixedFileMutationPaths,
-): string => {
+const seatbeltProfile = (base: ShellProtection, scratch: string): string => {
 	const deviceAndIpcPaths = ["/dev", "/private/var/run"];
 	const ancestorList = protectedSeatbeltAncestors({
 		...base,
@@ -709,29 +631,13 @@ const seatbeltProfile = (
 		: "";
 	// An explicitly approved additional_write_root inside a home dot-directory
 	// (other than home itself) may be re-opened before final readOnlyPaths/protectedPaths denies.
-	const approvedHomeDotRoots =
-		!mutation && home
-			? base.writeRoots.filter(
-					(root) => root !== home && isHomeDotTarget(home, root),
-				)
-			: [];
-	const writeTrees = mutation
-		? [scratch]
-		: [scratch, ...base.writeRoots, ...(base.gitWriteRoots ?? [])];
-	const fixedWriteRules =
-		mutation &&
-		[
-			mutation.directories.length
-				? `(allow file-write-create ${mutation.directories.map(literal).join(" ")})`
-				: "",
-			mutation.destination
-				? `(allow file-write-create file-write-data file-write-mode ${literal(mutation.destination)})`
-				: "",
-			mutation.source
-				? `(allow file-write-unlink ${literal(mutation.source)})`
-				: "",
-		].join("\n");
-	const proxyPort = !mutation ? base.networkProxyPort : undefined;
+	const approvedHomeDotRoots = home
+		? base.writeRoots.filter(
+				(root) => root !== home && isHomeDotTarget(home, root),
+			)
+		: [];
+	const writeTrees = [scratch, ...seatbeltWritableRoots(base)];
+	const proxyPort = base.networkProxyPort;
 	if (
 		proxyPort !== undefined &&
 		(!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535)
@@ -751,13 +657,12 @@ const seatbeltProfile = (
 (allow sysctl-read)
 (allow file-read*)
 (allow file-write* ${subpaths(writeTrees)})
-${fixedWriteRules ?? ""}
 (deny file-read* file-write* ${subpaths(deviceAndIpcPaths)})
 (allow file-read* (literal "/dev/null") (literal "/dev/zero")
   (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write-data (literal "/dev/null"))
-${mutation ? "" : pseudoTerminalRules}
-${!mutation && base.pty ? '(allow file-read* file-write* file-ioctl (literal "/dev/tty"))' : ""}
+${pseudoTerminalRules}
+${base.pty ? '(allow file-read* file-write* file-ioctl (literal "/dev/tty"))' : ""}
 ${homeRule}
 ${approvedHomeDotRoots.length ? `(allow file-write* ${subpaths(approvedHomeDotRoots)})` : ""}
 ${base.protectedPaths.length ? `(deny file-read* file-write* ${subpaths(base.protectedPaths)})` : ""}
@@ -808,20 +713,6 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 	constructor(private readonly launcher: "seatbelt" | "mxc" = "seatbelt") {}
 
 	supports(protection: ShellProtection): boolean {
-		return this.supportsPolicy(protection);
-	}
-
-	supportsFixedFileMutation(protection: ShellProtection): boolean {
-		return (
-			resolveSandboxHelper(protection) !== undefined &&
-			this.supportsPolicy(protection, { directories: [] })
-		);
-	}
-
-	private supportsPolicy(
-		protection: ShellProtection,
-		mutation?: FixedFileMutationPaths,
-	): boolean {
 		if (process.platform !== "darwin" || protection.profile === "full-access")
 			return false;
 		if (
@@ -829,7 +720,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 			protection.writeRoots.length !== 0
 		)
 			return false;
-		if (!mutation && protection.pty) {
+		if (protection.pty) {
 			const helper = resolveSandboxHelper(protection);
 			if (
 				!helper ||
@@ -839,58 +730,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 			}
 		}
 		try {
-			if (
-				mutation &&
-				(protection.profile !== "development" ||
-					protection.stdin !== "pipe" ||
-					[...mutation.directories, mutation.destination, mutation.source].some(
-						(entry) =>
-							entry !== undefined &&
-							(!path.isAbsolute(entry) ||
-								path.normalize(entry) !== entry ||
-								!protection.writeRoots.some(
-									(root) => entry !== root && isWithin(root, entry),
-								)),
-					))
-			)
-				return false;
-			seatbeltProfile(protection, "/private/tmp/codelia-probe", mutation);
-			if (
-				findProtectedAliases(
-					protection.protectedAliasPaths ?? protection.protectedPaths,
-				).size > 0
-			)
-				return false;
-			// Investigation has only fresh private scratch. Development checks
-			// read-only aliases apart from the explicitly admitted Git storage.
-			if (
-				!mutation &&
-				protection.writeRoots.length &&
-				protection.readOnlyPaths?.length
-			) {
-				const sharedObjects = (protection.sharedGitObjectDirectories ?? []).map(
-					(directory) => {
-						if (
-							gitObjectDirectoryIdentity(directory.path) !== directory.identity
-						)
-							throw new Error("unbound_git_object_directory");
-						return directory.path;
-					},
-				);
-				const aliasRoots = [
-					...(protection.readOnlyAliasPaths ?? protection.readOnlyPaths),
-					...sharedObjects.flatMap(gitObjectStoreConfigPaths),
-				];
-				if (
-					hasReadOnlyAliases(
-						aliasRoots,
-						undefined,
-						sharedObjects,
-						protection.verifiedGitHooks,
-					)
-				)
-					return false;
-			}
+			seatbeltProfile(protection, "/private/tmp/codelia-probe");
 		} catch {
 			return false;
 		}
@@ -950,7 +790,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 	}
 
 	get exactLaunchBindingId(): string {
-		return `codelia.macos.${this.launcher}/v3`;
+		return `codelia.macos.${this.launcher}/v4`;
 	}
 
 	supportsExactLaunchBinding(_candidate: ExactLaunchCandidate): boolean {
@@ -958,30 +798,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 	}
 
 	launch(invocation: ShellInvocation, protection: ShellProtection): ShellChild {
-		return this.launchWithPolicy(invocation, protection);
-	}
-
-	launchFixedFileMutation(
-		protection: ShellProtection,
-		mutation: DirectoryMutation,
-	): ShellChild {
-		const helper = resolveSandboxHelper(protection);
-		if (!helper) throw new Error("sandbox_directory_mutation_unavailable");
-		const { invocation, paths } = fixedFileMutation(helper, mutation);
-		return this.launchWithPolicy(invocation, protection, paths);
-	}
-
-	private launchWithPolicy(
-		invocation: ShellInvocation,
-		protection: ShellProtection,
-		mutation?: FixedFileMutationPaths,
-	): ShellChild {
-		if (
-			!(mutation
-				? this.supportsPolicy(protection, mutation)
-				: this.supports(protection))
-		)
-			throw new Error("sandbox_unavailable");
+		if (!this.supports(protection)) throw new Error("sandbox_unavailable");
 		const scratch = realpathSync(
 			mkdtempSync(path.join(os.tmpdir(), "codelia-shell-")),
 		);
@@ -993,9 +810,8 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 			}
 		};
 		try {
-			const profile = seatbeltProfile(protection, scratch, mutation);
+			const profile = seatbeltProfile(protection, scratch);
 			const baseArgv =
-				!mutation &&
 				invocation.kind === "source" &&
 				protection.snapshotDigest &&
 				invocation.dialect !== "unsupported"
@@ -1010,21 +826,24 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 							}).args,
 						]
 					: shellInvocationArgs(invocation);
-			const wrapped = mutation
-				? { executable: invocation.executable, args: baseArgv }
-				: wrapPtyLaunch(invocation.executable, baseArgv, protection);
+			const wrapped = wrapPtyLaunch(
+				invocation.executable,
+				baseArgv,
+				protection,
+			);
 			const envKey = protection.launchEnvId ?? protection.envDigest;
 			const baseResolvedEnv = envKey
 				? resolveRegisteredLaunchEnvironment(envKey)
 				: { LANG: defaultUtf8Locale("darwin") };
 			const resolvedEnv: Record<string, string> = { ...baseResolvedEnv };
-			if (!mutation && protection.networkProxyPort !== undefined) {
+			if (protection.networkProxyPort !== undefined) {
 				for (const key of MANAGED_PROXY_ENV_KEYS) delete resolvedEnv[key];
 				Object.assign(
 					resolvedEnv,
 					buildLoopbackProxyEnv(protection.networkProxyPort),
 				);
 			}
+			const zshTmpPrefix = path.join(scratch, "zsh");
 			if (this.launcher === "mxc") {
 				const helper = resolveMxcLauncher(protection);
 				if (!helper || helper.identity !== this.mxcProbe?.identity)
@@ -1039,7 +858,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 						scratch,
 						path: shellPathForLaunch(protection.binPaths),
 						home: os.homedir(),
-						env: { ...resolvedEnv },
+						env: { ...resolvedEnv, TMPPREFIX: zshTmpPrefix },
 					},
 					protection.stdin,
 				);
@@ -1057,6 +876,7 @@ export class MacSeatbeltBackend implements ProtectedShellBackend {
 						LANG: resolvedEnv.LANG ?? defaultUtf8Locale("darwin"),
 						HOME: os.homedir(),
 						TMPDIR: scratch,
+						TMPPREFIX: zshTmpPrefix,
 						XDG_CACHE_HOME: scratch,
 						GIT_OPTIONAL_LOCKS: "0",
 					},

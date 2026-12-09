@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -104,14 +103,12 @@ const makeRequest = (
 });
 
 describe("review inspector tools", () => {
-	test("read_file reads bounded slices, enforces workspace/symlink/hardlink boundaries, withholds secrets before clipping, and binds TOCTOU", async () => {
+	test("read_file reads bounded slices, enforces workspace/symlink boundaries, withholds secrets before clipping, and binds TOCTOU", async () => {
 		mkdirSync(path.join(workspace, "scripts"));
 		const script = path.join(workspace, "scripts", "check.sh");
 		writeFileSync(script, "\uFEFF#!/bin/sh\nline2\nline3\nline4\n");
 		const secretFile = path.join(workspace, "private.txt");
 		writeFileSync(secretFile, "super private content\n");
-		const hardLinkAlias = path.join(workspace, "hardlink-to-private.txt");
-		linkSync(secretFile, hardLinkAlias);
 		const envFile = path.join(workspace, ".env.example");
 		writeFileSync(envFile, "OPENAI_API_KEY=sk-proj-1234567890abcdef123456\n");
 		const clippedSecret = path.join(workspace, "clipped-secret.txt");
@@ -177,21 +174,6 @@ describe("review inspector tools", () => {
 			status: "withheld_privacy",
 			path: "[redacted]",
 		});
-
-		// Hard link aliasing a protected inode is withheld via isProtectedAlias.
-		const hardLinkRead = await executeReviewInspection(
-			{
-				kind: "read_file",
-				path: "hardlink-to-private.txt",
-				start_line: null,
-				end_line: null,
-				pattern: null,
-			},
-			ctx,
-			bindings,
-		);
-		expect(hardLinkRead.result).toMatchObject({ status: "withheld_privacy" });
-		expect(JSON.stringify(hardLinkRead.result)).not.toContain("super private");
 
 		// File containing credential material (even past the 4 KiB clip boundary) is withheld before clipping.
 		for (const file of [".env.example", "clipped-secret.txt"]) {

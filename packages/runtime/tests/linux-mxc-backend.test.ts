@@ -17,7 +17,6 @@ import {
 import { createServer } from "node:net";
 import os, { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { hasHomeDotHardLinkAliases } from "../src/permissions/home-dot-paths";
 import {
 	buildLinuxMxcFilesystemPolicy,
 	DEFAULT_LINUX_MXC_READABLE_ROOTS,
@@ -29,7 +28,6 @@ import {
 	probeMxcLauncher,
 	resolveMxcLauncher,
 } from "../src/permissions/mxc-launcher";
-import { findProtectedAliases } from "../src/permissions/protected-aliases";
 import {
 	createLinuxMxcShellBackend,
 	fixedBash,
@@ -249,18 +247,13 @@ describe.skipIf(process.platform === "win32")(
 					{ readableRoots: [], homeDir: fixture },
 				);
 				expect(spec.denied_paths).toContain(socketPath);
-				// Hard-linked Unix socket aliases are detected by protected-aliases.
-				expect(findProtectedAliases([socketPath]).size).toBe(0);
-				const socketAlias = path.join(shortDir, "service-alias.sock");
-				linkSync(socketPath, socketAlias);
-				expect(findProtectedAliases([socketPath]).size).toBe(1);
 			} finally {
 				server.close();
 				rmSync(shortDir, { recursive: true, force: true });
 			}
 		});
 
-		test("projects home-directory workspaces without exposing dotfiles or symlinks as writable and detects dotfile hard-link aliases", () => {
+		test("projects home-directory workspaces without exposing dotfiles or symlinks as writable", () => {
 			const homeDir = path.join(fixture, "home");
 			const project = path.join(homeDir, "project");
 			const settings = path.join(homeDir, ".settings");
@@ -274,8 +267,6 @@ describe.skipIf(process.platform === "win32")(
 			writeFileSync(path.join(homeDir, ".zshrc"), "export SAFE=1\n");
 			symlinkSync(project, path.join(homeDir, "project-link"));
 			symlinkSync(external, path.join(homeDir, "external-link"));
-
-			expect(hasHomeDotHardLinkAliases(homeDir)).toBe(false);
 
 			const spec = buildLinuxMxcFilesystemPolicy(
 				{
@@ -322,29 +313,6 @@ describe.skipIf(process.platform === "win32")(
 			expect(approved.readwrite_paths).not.toContain(
 				path.join(homeDir, ".config"),
 			);
-
-			// Hard-linking a top-level dotfile into an ordinary child is detected.
-			const alias = path.join(project, "zshrc-alias");
-			linkSync(path.join(homeDir, ".zshrc"), alias);
-			expect(hasHomeDotHardLinkAliases(homeDir)).toBe(true);
-			rmSync(alias);
-			expect(hasHomeDotHardLinkAliases(homeDir)).toBe(false);
-
-			// Hard-linking inside ~/.ssh and arbitrary dot subtrees (e.g. ~/.config/systemd/user) is detected.
-			mkdirSync(path.join(homeDir, ".ssh"), { recursive: true });
-			writeFileSync(path.join(homeDir, ".ssh", "config"), "Host *\n");
-			const sshAlias = path.join(project, "ssh-alias");
-			linkSync(path.join(homeDir, ".ssh", "config"), sshAlias);
-			expect(hasHomeDotHardLinkAliases(homeDir)).toBe(true);
-			rmSync(sshAlias);
-			expect(hasHomeDotHardLinkAliases(homeDir)).toBe(false);
-
-			const systemdDir = path.join(homeDir, ".config", "systemd", "user");
-			mkdirSync(systemdDir, { recursive: true });
-			const unitFile = path.join(systemdDir, "agent.service");
-			writeFileSync(unitFile, "[Service]\nExecStart=/bin/true\n");
-			linkSync(unitFile, path.join(project, "unit-alias"));
-			expect(hasHomeDotHardLinkAliases(homeDir)).toBe(true);
 		});
 
 		test("rejects oversized filesystem policies before launch", () => {
@@ -838,15 +806,6 @@ describe.skipIf(!liveLinuxMxc)("Linux MXC Bubblewrap live acceptance", () => {
 			expect(existsSync(path.join(workspace, "detached-crash-leaked"))).toBe(
 				false,
 			);
-
-			// Hard-link aliases to protected/read-only entries reject supports().
-			const alias = path.join(workspace, "metadata-alias");
-			linkSync(gitHead, alias);
-			expect(backend.supports(development)).toBe(false);
-			rmSync(alias);
-			linkSync(secret, alias);
-			expect(backend.supports(development)).toBe(false);
-			expect(backend.supports(investigation)).toBe(false);
 		} finally {
 			host.close();
 			unixTmp.close();

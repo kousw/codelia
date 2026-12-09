@@ -3,17 +3,17 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { gitMetadataPaths } from "../permissions/git-metadata";
 import { isHomeWriteReserved } from "../permissions/home-dot-paths";
-import {
-	hasReadOnlyAliases,
-	isProtectedAlias,
-} from "../permissions/protected-aliases";
 import { resourceContainsPath } from "../permissions/resource-paths";
 import { workspacePathProtection } from "../permissions/shell-backend";
 import {
 	isWorkspaceConfigName,
 	workspaceConfigProtection,
 } from "../permissions/workspace-config-paths";
-import type { FileSelection, SandboxContext } from "../sandbox/context";
+import {
+	type FileSelection,
+	fileIdentity,
+	type SandboxContext,
+} from "../sandbox/context";
 import { hashUtf8Content } from "../tools/content-hash";
 
 export const MAX_CHILD_FILE_BYTES = 4 * 1024 * 1024;
@@ -36,16 +36,13 @@ export const createWorkspaceFiles = (
 ) => {
 	const {
 		protectedPaths,
-		protectedAliasPaths,
 		homeDotDirectory,
 		readOnlyPaths = [],
-		readOnlyAliasPaths = readOnlyPaths,
 	} = workspacePathProtection(
 		root,
 		extraProtectedPaths,
 		[],
 		"workspace-write",
-		false,
 		extraReadOnlyPaths,
 		{ recheckHomeLinksOnWrite: true },
 	);
@@ -155,6 +152,11 @@ export const createWorkspaceFiles = (
 			await fs.mkdir(path.dirname(file), { recursive: true });
 			await resolve(name, true);
 		}
+		if (selection && selection.identity !== null) {
+			const preOpen = await fs.lstat(file, { bigint: true });
+			if (!preOpen.isFile() || fileIdentity(preOpen) !== selection.identity)
+				throw new Error("File selection changed after approval");
+		}
 		const handle = await fs.open(
 			file,
 			expected === "missing"
@@ -163,26 +165,16 @@ export const createWorkspaceFiles = (
 		);
 		try {
 			const stat = await handle.stat({ bigint: true });
-			if (
-				!stat.isFile() ||
-				stat.size > MAX_CHILD_FILE_BYTES ||
-				isProtectedAlias(stat, protectedAliasPaths ?? []) ||
-				hasReadOnlyAliases(
-					[
-						...readOnlyAliasPaths,
-						...repositoryReadOnly,
-						...projectConfig.readOnlyAliasPaths,
-					],
-					stat,
-				)
-			)
+			if (!stat.isFile() || stat.size > MAX_CHILD_FILE_BYTES)
 				throw new Error("Expected a permitted regular text file up to 4 MiB");
 			if (
-				selection?.identity !== undefined &&
-				selection.identity !==
-					`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+				selection &&
+				selection.identity !== null &&
+				fileIdentity(stat) !== selection.identity
 			)
-				throw new Error("Opened file does not match approved target");
+				throw new Error(
+					"Opened file does not match approved target (identity_mismatch)",
+				);
 			const before = expected === "missing" ? "" : await readContent(handle);
 			if (expected !== "missing" && hashUtf8Content(before) !== expected)
 				throw new Error(

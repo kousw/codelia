@@ -62,8 +62,11 @@ export const createReadLineTool = (
 				if (stat.isDirectory()) {
 					return `Path is a directory: ${input.file_path}`;
 				}
-			} catch {
-				return `File not found: ${input.file_path}`;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+					return `File not found: ${input.file_path}`;
+				}
+				return `Error reading file: ${String(error)}`;
 			}
 
 			try {

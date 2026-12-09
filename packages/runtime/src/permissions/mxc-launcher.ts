@@ -207,6 +207,10 @@ export const resolveMxcLauncher = (
 				protection.root,
 				...protection.writeRoots,
 				...(protection.gitWriteRoots ?? []),
+				...(process.platform === "darwin" &&
+				protection.profile === "development"
+					? ["/private/tmp"]
+					: []),
 			].map((root) => directoryId(statSync(root, { bigint: true }))),
 		);
 		if (resolveInstallLayout() === "standalone") {

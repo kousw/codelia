@@ -30,7 +30,9 @@ function parseAllow(entry: unknown): PermissionRule | undefined {
 function fileRevision(file: string): string {
 	const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
 	return stat
-		? [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join(":")
+		? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.uid, stat.mode].join(
+				":",
+			)
 		: "missing";
 }
 
@@ -108,7 +110,8 @@ function privateLocationRevision(file: string): string {
 		return JSON.stringify([
 			String(entry.dev),
 			String(entry.ino),
-			String(entry.ctimeNs),
+			String(entry.uid),
+			String(entry.mode),
 			...stamps,
 		]);
 	} catch {

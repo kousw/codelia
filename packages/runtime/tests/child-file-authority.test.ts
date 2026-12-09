@@ -5,7 +5,6 @@ import path from "node:path";
 import { TaskRegistryStore } from "@codelia/storage";
 import { createAgentFactory } from "../src/agent-factory";
 import { runtimeEnvironmentPresets } from "../src/environment";
-import { runtimeFileMutations } from "../src/permissions/runtime-approval";
 import { createRuntimeToolApproval } from "../src/permissions/tool-approval";
 import { createToolContext } from "../src/rpc/tool";
 import { RuntimeState } from "../src/runtime-state";
@@ -263,7 +262,6 @@ test("replacing an approved destination ancestor blocks create and move before l
 		const sandboxKey = createSandboxKey(
 			await SandboxContext.create(root, {
 				protectResources: true,
-				mutations: await runtimeFileMutations(state, root),
 			}),
 		);
 		const approval = createRuntimeToolApproval({
@@ -303,7 +301,7 @@ test("replacing an approved destination ancestor blocks create and move before l
 		expect(
 			await fs.readFile(path.join(parent, "nested/moved.txt"), "utf8"),
 		).toBe("after\n");
-		expect([confirmations, launches]).toEqual([3, 1]);
+		expect([confirmations, launches]).toEqual([3, 0]);
 		await patch.executeRaw(
 			JSON.stringify({
 				patch:

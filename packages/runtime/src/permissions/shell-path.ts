@@ -1,15 +1,12 @@
 import {
 	accessSync,
-	type BigIntStats,
 	constants,
 	lstatSync,
-	readdirSync,
 	readlinkSync,
 	realpathSync,
 	statSync,
 } from "node:fs";
 import path from "node:path";
-import { executableMountSnapshot } from "./linux-mountinfo";
 
 export const shellBinPaths = (override?: string): readonly string[] =>
 	Object.freeze((override ?? process.env.PATH ?? "").split(path.delimiter));
@@ -93,7 +90,6 @@ export const bindBashCommand = (
 	name: string,
 	paths: readonly string[],
 	policy: CommandPathPolicy,
-	acceptShared: (file: string, info: BigIntStats) => boolean = () => false,
 ): { executable: string; lookupPath: string } | undefined => {
 	const absolute = path.isAbsolute(name);
 	try {
@@ -113,12 +109,8 @@ export const bindBashCommand = (
 			const executable = realpathSync(inspected.file);
 			const restriction = policy(executable);
 			if (restriction === "unbound") return undefined;
-			const info = statSync(executable, { bigint: true });
+			const info = statSync(executable);
 			if (!info.isFile()) continue;
-			// An outside filename can still name a file writable through a
-			// hard link in the workspace.
-			if (info.nlink !== 1n && !acceptShared(executable, info))
-				return undefined;
 			try {
 				accessSync(executable, constants.X_OK);
 			} catch (error) {
@@ -157,113 +149,10 @@ export function bindKnownSystemExecutable(
 		}),
 	);
 	if (!known.size) return undefined;
-	const executable = bindBashCommand(
-		program,
-		paths,
-		policy,
-		(file, info) =>
-			known.has(file) && isRootControlledSharedExecutable(file, info),
-	)?.executable;
+	const executable = bindBashCommand(program, paths, policy)?.executable;
 	return executable &&
 		known.has(executable) &&
 		(!directArgv || executable === program)
 		? executable
 		: undefined;
 }
-
-export const isRootControlledSharedExecutable = (
-	file: string,
-	info: BigIntStats,
-): boolean => {
-	const uid = process.getuid?.();
-	return (
-		uid !== undefined &&
-		uid !== 0 &&
-		uid === process.geteuid?.() &&
-		info.uid === 0n &&
-		(info.mode & 0o022n) === 0n &&
-		notWritable(file)
-	);
-};
-
-const sameLinkMetadata = (left: BigIntStats, right: BigIntStats): boolean =>
-	left.dev === right.dev &&
-	left.ino === right.ino &&
-	left.nlink === right.nlink &&
-	left.mode === right.mode &&
-	left.uid === right.uid &&
-	left.gid === right.gid &&
-	left.size === right.size &&
-	left.mtimeNs === right.mtimeNs &&
-	left.ctimeNs === right.ctimeNs;
-
-export function areAllExecutableLinksOutsideRestrictedPaths(
-	file: string,
-	info: BigIntStats,
-	policy: CommandPathPolicy,
-): boolean {
-	try {
-		const parent = path.dirname(file);
-		if (policy(parent) || realpathSync(parent) !== parent) return false;
-		const directory = lstatSync(parent, { bigint: true });
-		const executable = lstatSync(file, { bigint: true });
-		if (
-			!directory.isDirectory() ||
-			!executable.isFile() ||
-			!sameLinkMetadata(executable, info) ||
-			executable.nlink < 2n
-		)
-			return false;
-
-		// A file mount can add a name without consuming a hard link.
-		const mounts =
-			process.platform === "linux"
-				? executableMountSnapshot(file, executable.dev)
-				: undefined;
-		// Each literal directory entry accounts for at most one link. A symlink
-		// or a lossy filename decode must never stand in for another entry.
-		let links = 0n;
-		let foundExecutable = false;
-		const entries = readdirSync(parent, { encoding: "buffer" });
-		if (entries.length > 4096) return false;
-		for (const entry of entries) {
-			const name = entry.toString();
-			if (!Buffer.from(name).equals(entry)) return false;
-			const peer = path.join(parent, name);
-			const peerInfo = lstatSync(peer, { bigint: true });
-			if (peerInfo.dev !== executable.dev || peerInfo.ino !== executable.ino)
-				continue;
-			if (
-				!peerInfo.isFile() ||
-				policy(peer) ||
-				!sameLinkMetadata(executable, peerInfo)
-			)
-				return false;
-			foundExecutable ||= peer === file;
-			links++;
-		}
-
-		return (
-			foundExecutable &&
-			links === executable.nlink &&
-			realpathSync(parent) === parent &&
-			sameLinkMetadata(directory, lstatSync(parent, { bigint: true })) &&
-			sameLinkMetadata(executable, lstatSync(file, { bigint: true })) &&
-			(mounts === undefined ||
-				executableMountSnapshot(file, executable.dev) === mounts)
-		);
-	} catch {
-		return false;
-	}
-}
-
-const notWritable = (file: string): boolean => {
-	try {
-		accessSync(file, constants.W_OK);
-		return false;
-	} catch (error) {
-		return ["EACCES", "EPERM", "EROFS"].includes(
-			(error as NodeJS.ErrnoException).code ?? "",
-		);
-	}
-};

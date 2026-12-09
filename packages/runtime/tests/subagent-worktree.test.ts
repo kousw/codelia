@@ -13,10 +13,7 @@ import {
 import path from "node:path";
 import { ProjectsPolicyStore } from "@codelia/storage";
 import { createChildFileReadAdmission } from "../src/permissions/child-file-read";
-import {
-	authorizeRuntimeShell,
-	runtimeFileMutations,
-} from "../src/permissions/runtime-approval";
+import { authorizeRuntimeShell } from "../src/permissions/runtime-approval";
 import type { ShellProtection } from "../src/permissions/shell-backend";
 import { createRuntimeToolApproval } from "../src/permissions/tool-approval";
 import { createToolContext } from "../src/rpc/tool";
@@ -164,8 +161,6 @@ test.skipIf(process.platform === "win32")(
 			});
 			const read = createChildFileReadAdmission(state, () => true, verify);
 			tree.setFileAdmission({
-				mutations: (root) =>
-					runtimeFileMutations(state, root, "workspace-write"),
 				read,
 				dispatch: (
 					{ owner, workspace, operation, rawArgs, sandbox, selected, signal },

@@ -11,7 +11,7 @@ const digestCache = new Map<string, boolean>();
 const MAX_DIGEST_CACHE_ENTRIES = 32;
 
 export const binaryFileIdentity = (info: BigIntStats): string =>
-	`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+	`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.uid}:${info.mode}`;
 
 export const normalizeBinarySha256 = (value: unknown): string | undefined =>
 	typeof value === "string" &&

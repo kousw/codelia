@@ -127,3 +127,63 @@ export function resolveReservedTarget(target: string, remaining = 64): string {
 		);
 	}
 }
+
+/**
+ * Trace a path through every symlink hop (including intermediate directory
+ * symlinks and dangling leaves), returning all non-root symlink hops and the
+ * final resolved/reserved destination. Throws on symlink cycles, excessive hop
+ * depth, or `..` after a missing path segment.
+ */
+export function traceReservedSymlinkHops(
+	target: string,
+	maxHops = 64,
+	collected: Set<string> = new Set<string>(),
+): readonly string[] {
+	const rawAbsolute = path.isAbsolute(target) ? target : path.resolve(target);
+	let root = path.parse(rawAbsolute).root;
+	collected.add(target);
+	collected.add(path.resolve(rawAbsolute));
+	let resolvedParts: string[] = [];
+	const sepPattern = process.platform === "win32" ? /[\\/]/u : "/";
+	let queue = rawAbsolute.slice(root.length).split(sepPattern).filter(Boolean);
+	let hops = 0;
+	while (queue.length > 0) {
+		const part = queue.shift() as string;
+		if (part === ".") continue;
+		if (part === "..") {
+			resolvedParts.pop();
+			continue;
+		}
+		const candidate = path.join(root, ...resolvedParts, part);
+		const stat = lstatSync(candidate, { throwIfNoEntry: false });
+		if (!stat) {
+			if (queue.some((entry) => entry === ".."))
+				throw new Error("reserved_path_unresolved");
+			resolvedParts.push(part, ...queue.filter((entry) => entry !== "."));
+			queue = [];
+			break;
+		}
+		if (stat.isSymbolicLink()) {
+			// Skip OS root-level symlinks (e.g. macOS /var -> /private/var, /tmp)
+			// so they are never emitted as broad read-only rules, while still
+			// following them to canonical targets.
+			if (path.dirname(candidate) !== root) collected.add(candidate);
+			if (++hops > maxHops) throw new Error("reserved_path_unresolved");
+			const referent = readlinkSync(candidate);
+			if (path.isAbsolute(referent)) {
+				root = path.parse(referent).root;
+				resolvedParts = [];
+				queue = [
+					...referent.slice(root.length).split(sepPattern).filter(Boolean),
+					...queue,
+				];
+			} else {
+				queue = [...referent.split(sepPattern).filter(Boolean), ...queue];
+			}
+			continue;
+		}
+		resolvedParts.push(part);
+	}
+	collected.add(path.join(root, ...resolvedParts));
+	return [...collected];
+}

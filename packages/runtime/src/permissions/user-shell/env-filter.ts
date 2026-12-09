@@ -40,6 +40,7 @@ export const MANAGED_SANDBOX_ENV_KEYS: ReadonlySet<string> = new Set([
 	"PATH",
 	"HOME",
 	"TMPDIR",
+	"TMPPREFIX",
 	"XDG_CACHE_HOME",
 	"GIT_OPTIONAL_LOCKS",
 ]);
@@ -70,6 +71,7 @@ export const VOLATILE_SHELL_ENV_KEYS: ReadonlySet<string> = new Set([
 /** Keys set by the probe harness itself that must never overwrite `launchEnv`. */
 export const PROBE_SYNTHETIC_ENV_KEYS: ReadonlySet<string> = new Set([
 	"TMPDIR",
+	"TMPPREFIX",
 	"XDG_CACHE_HOME",
 	"HOME",
 	"GIT_OPTIONAL_LOCKS",
@@ -88,6 +90,7 @@ const VOLATILE_AUTHORITY_ENV_KEYS: ReadonlySet<string> = new Set([
 	"TERM_SESSION_ID",
 	"WINDOWID",
 	"TMPDIR",
+	"TMPPREFIX",
 	"XDG_CACHE_HOME",
 ]);
 

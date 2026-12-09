@@ -299,7 +299,7 @@ Move file-backed credentials, atomic-write temporary files, the interprocess SQL
 **Sandbox enforcement:**
 
 - Credential access creates and protects `<configDir>/credentials/`. The Linux sandbox also creates the directory before mounting its mask. General storage initialization can run without credential ACL tools.
-- Add `<configDir>/credentials` to default `protectedPaths` (and `protectedAliasPaths`) in `workspacePathProtection` and built-in file tools (`SandboxContext` / `runtimeResourcePolicy`).
+- Add `<configDir>/credentials` to default `protectedPaths` in `workspacePathProtection` and built-in file tools (`SandboxContext` / `runtimeResourcePolicy`).
   - The macOS Seatbelt path rule also covers later creation. Linux mounts the directory mask so atomic replacements remain covered.
 - While legacy root-level `~/.codelia/auth.json` or `~/.codelia/mcp-auth.json` still exists (prior to migration), also include those legacy paths in `protectedPaths` (unconditionally on macOS; when present on Linux) until migration removes them.
 - Under confined sandbox modes (`readonly` / `workspace-write`), OS isolation denies both reads and writes to `credentials/` and legacy auth files, and per-command approval cannot open them. Built-in file tools (`read`, `edit`, `write`, `apply_patch`) deny access across all sandbox modes, including `full-access`. Under `full-access`, shell commands run as the login OS user (unchanged).

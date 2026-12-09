@@ -92,7 +92,7 @@ const safeFileIdentity = (target: string): string | undefined => {
 	try {
 		const info = statSync(target, { bigint: true, throwIfNoEntry: false });
 		if (!info?.isFile()) return undefined;
-		return `${info.dev}:${info.ino}:${info.size}:${info.ctimeNs}`;
+		return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.uid}:${info.mode}`;
 	} catch {
 		return undefined;
 	}

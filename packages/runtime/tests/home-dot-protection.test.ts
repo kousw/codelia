@@ -36,7 +36,6 @@ import {
 } from "../src/permissions/shell-backend";
 import { RuntimeState } from "../src/runtime-state";
 import { SandboxContext } from "../src/sandbox/context";
-import { createDirectoryMutationBroker } from "../src/sandbox/file-mutations";
 import { createWorkspaceFiles } from "../src/subagents/workspace-files";
 import { fixtureShellBackend } from "./fixtures/approval";
 
@@ -90,7 +89,6 @@ test("only write grants containing the real home trigger a top-level exclusion",
 			[],
 			[],
 			"workspace-write",
-			false,
 			[],
 			{ writeRoots: [homeDir] },
 		).homeDotDirectory,
@@ -154,21 +152,9 @@ test("built-in and delegated writes reserve current and future home entries and 
 		sandboxMode: "workspace-write",
 	});
 	expect(scoped.selectFile("settings", "write").identity).toBeNull();
-	const selected = scoped.selectFile("settings", "write");
-	if (selected.identity !== null)
-		throw new Error("expected a missing destination");
-	const broker = createDirectoryMutationBroker({
-		backend: {
-			supports: () => true,
-			launch: () => {
-				throw new Error("unexpected launch");
-			},
-		},
-		resolveProtection: () => protectionFor(homeDir),
-	});
 	await expect(
-		broker.run({ kind: "create", destination: selected, content: "test" }),
-	).rejects.toThrow("directory_mutation_readonly_path");
+		context.writeSelectedFile(".settings/settings", "test"),
+	).rejects.toThrow("Path is read-only under the resource policy");
 });
 
 test.skipIf(process.platform === "win32")(

@@ -8,7 +8,6 @@ import {
 } from "../permissions/shell-approval";
 import { matchToolRule } from "../permissions/utils";
 import { type FileSelection, SandboxContext } from "../sandbox/context";
-import type { DirectoryMutationBroker } from "../sandbox/file-mutations";
 import type { TaskManager } from "../tasks";
 import { startShellTask } from "../tasks/shell-executor";
 import { VolatileToolOutputCacheStore } from "../volatile-stores";
@@ -33,9 +32,6 @@ const shellInput = z
 	.strict();
 
 export type SubagentFileAdmission = {
-	mutations?: (
-		targetRoot: string,
-	) => Promise<DirectoryMutationBroker | undefined>;
 	readOnlyPaths?: readonly string[];
 	read?: SubagentFileReadAdmission;
 	dispatch: <T>(
@@ -246,7 +242,6 @@ export const createParentChannel = ({
 						requireExistingRoot: isolated,
 						extraProtectedPaths: launch.protected_paths,
 						extraReadOnlyPaths: fileAdmission.readOnlyPaths,
-						mutations: fileAdmission.mutations,
 					});
 					const selected = sandbox.selectFile(filePath, "write");
 					const bound = sandbox.bindFiles([selected]);

@@ -19,11 +19,9 @@ import { createShellAuthorizer } from "../src/permissions/shell-approval";
 import {
 	createMacMxcShellBackend,
 	MacSeatbeltBackend,
-	type ShellProtection,
 } from "../src/permissions/shell-backend";
 import { RuntimeState } from "../src/runtime-state";
 import { SandboxContext } from "../src/sandbox/context";
-import { createDirectoryMutationBroker } from "../src/sandbox/file-mutations";
 import {
 	approveFixture,
 	fixtureShellAuthority,
@@ -162,87 +160,51 @@ test.skipIf(process.platform === "win32")(
 	},
 );
 
-test.each(backends)(
-	"fixed file mutations use the Rust helper ($name)",
-	async ({ backend }) => {
-		const root = workspace();
-		try {
-			const parent = path.join(root, "MixedCase");
-			mkdirSync(parent);
-			const alternateCase = existsSync(path.join(root, "mixedcase"));
-			const destination = path.join(
-				alternateCase ? "mixedcase" : "MixedCase",
-				"new",
-				"created.txt",
-			);
-			const protection = {
-				root,
-				cwd: root,
-				profile: "development",
-				writeRoots: [root],
-				protectedPaths: [],
-				stdin: "pipe",
-			} satisfies ShellProtection;
-			const mutations = createDirectoryMutationBroker({
-				backend,
-				useFixedSeatbelt: true,
-				resolveProtection: () => protection,
-			});
-			const context = await SandboxContext.create(root, {
-				protectResources: true,
-				sandboxMode: "workspace-write",
-				mutations,
-			});
-			const selected = context.selectFile(destination, "write");
-			if (selected.identity !== null)
-				throw new Error("Expected a missing file");
-			expect(selected.parent).toBe(parent);
-			if (backend.virtualizesHostFileIdentity) {
-				expect(context.supportsDirectoryMutation()).toBe(false);
-				await expect(
-					context
-						.bindFiles([selected])
-						.writeSelectedFile(destination, "created"),
-				).rejects.toThrow("sandbox_directory_mutation_unavailable");
-				return;
-			}
-			expect(context.supportsDirectoryMutation()).toBe(true);
-			await context
-				.bindFiles([selected])
-				.writeSelectedFile(destination, "created");
-			expect(
-				readFileSync(path.join(parent, "new", "created.txt"), "utf8"),
-			).toBe("created");
-			await context.moveSelectedFile(destination, "moved.txt", "moved");
-			expect(existsSync(path.join(root, destination))).toBe(false);
-			expect(readFileSync(path.join(root, "moved.txt"), "utf8")).toBe("moved");
-			await context.deleteSelectedFile("moved.txt");
-			expect(existsSync(path.join(root, "moved.txt"))).toBe(false);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
-	},
-);
-
-test("a helper masked by the sandbox is unavailable for directory mutation", async () => {
+test("workspace-write SandboxContext creates, moves, and deletes files directly", async () => {
 	const root = workspace();
 	try {
-		const checkout = path.resolve(import.meta.dir, "../../..");
-		const broker = createDirectoryMutationBroker({
-			backend: fixtureShellBackend,
-			resolveProtection: () => ({
-				root,
-				cwd: root,
-				profile: "development",
-				writeRoots: [root],
-				protectedPaths: [checkout],
-				stdin: "pipe",
-			}),
+		const parent = path.join(root, "MixedCase");
+		mkdirSync(parent);
+		const alternateCase = existsSync(path.join(root, "mixedcase"));
+		const destination = path.join(
+			alternateCase ? "mixedcase" : "MixedCase",
+			"new",
+			"created.txt",
+		);
+		const context = await SandboxContext.create(root, {
+			protectResources: true,
+			sandboxMode: "workspace-write",
 		});
-		const context = await SandboxContext.create(root, { mutations: broker });
+		const selected = context.selectFile(destination, "write");
+		if (selected.identity !== null) throw new Error("Expected a missing file");
+		expect(selected.parent).toBe(parent);
+		expect(context.supportsDirectoryMutation()).toBe(true);
+		await context
+			.bindFiles([selected])
+			.writeSelectedFile(destination, "created");
+		expect(readFileSync(path.join(parent, "new", "created.txt"), "utf8")).toBe(
+			"created",
+		);
+		await context.moveSelectedFile(destination, "moved.txt", "moved");
+		expect(existsSync(path.join(root, destination))).toBe(false);
+		expect(readFileSync(path.join(root, "moved.txt"), "utf8")).toBe("moved");
+		await context.deleteSelectedFile("moved.txt");
+		expect(existsSync(path.join(root, "moved.txt"))).toBe(false);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("readonly SandboxContext rejects directory mutations", async () => {
+	const root = workspace();
+	try {
+		const context = await SandboxContext.create(root, {
+			protectResources: true,
+			sandboxMode: "readonly",
+		});
 		expect(context.supportsDirectoryMutation()).toBe(false);
 		await expect(context.writeSelectedFile("new.txt", "data")).rejects.toThrow(
-			"sandbox_directory_mutation_unavailable",
+			"Sandbox mode is readonly",
 		);
 		expect(existsSync(path.join(root, "new.txt"))).toBe(false);
 	} finally {

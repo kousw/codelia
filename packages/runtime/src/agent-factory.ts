@@ -82,7 +82,6 @@ import type { VerifyWorktreeLease } from "./permissions/child-workspace";
 import { getOperatorContext } from "./permissions/operator-context";
 import {
 	authorizeRuntimeShell,
-	runtimeFileMutations,
 	supportsRuntimeShellEscalation,
 } from "./permissions/runtime-approval";
 import {
@@ -282,8 +281,6 @@ export const createAgentFactory = (
 						sandboxMode,
 						sessionId,
 						protectResources: true,
-						mutations: (directory) =>
-							runtimeFileMutations(state, directory, sandboxMode),
 						extraProtectedPaths: resources.protectedPaths,
 						extraReadOnlyPaths: resources.readOnlyPaths,
 					});
@@ -844,14 +841,6 @@ export const createAgentFactory = (
 						await coordinator.mailbox.receive(sessionId, "parent", 0, signal),
 					);
 				coordinator.setFileAdmission({
-					mutations: (targetRoot) =>
-						runtimeFileMutations(
-							state,
-							targetRoot,
-							state.sandboxMode.value === "full-access"
-								? "workspace-write"
-								: state.sandboxMode.value,
-						),
 					readOnlyPaths: resources.readOnlyPaths,
 					read: createChildFileReadAdmission(
 						state,

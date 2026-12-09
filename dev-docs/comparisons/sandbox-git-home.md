@@ -55,8 +55,9 @@ Source locations (pinned revisions above):
 - Claude Code's model for local Git writes on backends declaring
   `supportsAbsentPathDenial` (currently macOS Seatbelt and MXC), with Codelia's
   broader protected list (pointer files, `rebase-merge`/`rebase-apply`/`sequencer`,
-  config `include`/`includeIf` and `core.hooksPath` targets, and legacy remotes
-  in addition to hooks and config).
+  `objects/info/(http-)alternates`, and legacy remotes/branches/modules in
+  addition to hooks and config; recursive INI `include`/`includeIf` and
+  `core.hooksPath` crawling was subsequently dropped as out of scope).
 - No Git-specific destructive classification, as in both peers.
 - Codex's PTY rule on macOS.
 - Linux: backends without absent-path denial (current Linux gVisor) keep the
