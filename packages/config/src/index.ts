@@ -12,6 +12,10 @@ import {
 
 export * from "./image-generation";
 
+import { type HooksConfig, parseHooksConfig } from "./hooks";
+
+export * from "./hooks";
+
 export type ModelConfig = {
 	provider?: string;
 	name?: string;
@@ -249,6 +253,7 @@ export type CodeliaConfig = {
 	update?: UpdateConfig;
 	worktree?: WorktreeConfig;
 	shell?: ShellConfig;
+	hooks?: HooksConfig;
 };
 
 export type ConfigWriteScope = "global" | "project";
@@ -275,6 +280,7 @@ export const CONFIG_GROUP_DEFAULT_WRITE_SCOPE: Record<
 	update: "global",
 	worktree: "global",
 	shell: "global",
+	hooks: "global",
 };
 
 export const CONFIG_VERSION = 1;
@@ -1145,9 +1151,15 @@ function parseShellConfig(value: unknown, source: string): ShellConfig {
 	return config;
 }
 
+export type ParseConfigOptions = {
+	/** Skip strict hooks validation when reading untrusted project layers where hooks are ignored. */
+	ignoreHooks?: boolean;
+};
+
 export const parseConfig = (
 	value: unknown,
 	sourceLabel: string,
+	options?: ParseConfigOptions,
 ): CodeliaConfig => {
 	if (!isRecord(value)) {
 		throw new Error(`${sourceLabel}: config must be an object`);
@@ -1218,6 +1230,8 @@ export const parseConfig = (
 		result.worktree = parseWorktreeConfig(value.worktree, sourceLabel);
 	if (value.shell !== undefined)
 		result.shell = parseShellConfig(value.shell, sourceLabel);
+	if (value.hooks !== undefined && !options?.ignoreHooks)
+		result.hooks = parseHooksConfig(value.hooks, sourceLabel);
 	return result;
 };
 
@@ -1238,6 +1252,7 @@ type ConfigLayer = {
 	update?: UpdateConfig;
 	worktree?: WorktreeConfig;
 	shell?: ShellConfig;
+	hooks?: HooksConfig;
 };
 
 export class ConfigRegistry {

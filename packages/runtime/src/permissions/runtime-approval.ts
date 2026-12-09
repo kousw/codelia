@@ -264,6 +264,26 @@ export const runtimeApprovalDispatcher = (
 						),
 						`Expires: ${new Date(request.expiresAt).toISOString()}`,
 					].join("\n");
+			const promptTitle =
+				request.shellStage === "rule"
+					? "Save this command allowance?"
+					: unsandboxed
+						? request.protectedPathsEnforced === false
+							? "Run shell without sandbox? (protected paths not enforced)"
+							: "Run shell without sandbox?"
+						: `Approve ${request.subject}?`;
+			if (request.origin !== "child_agent") {
+				void state.hookRunner?.emitNotification({
+					notificationType: "permission_prompt",
+					title: promptTitle,
+					message: preview,
+					toolName: request.subject,
+					sandboxMode:
+						state.appliedSandboxMode?.value ?? state.sandboxMode.value,
+					sessionId: state.sessionId,
+					runId: request.origin === "mcp_service" ? null : state.activeRunId,
+				});
+			}
 			const reply = await requestUiPick(
 				state,
 				{
@@ -271,14 +291,7 @@ export const runtimeApprovalDispatcher = (
 						request.origin === "mcp_service"
 							? undefined
 							: (state.activeRunId ?? undefined),
-					title:
-						request.shellStage === "rule"
-							? "Save this command allowance?"
-							: unsandboxed
-								? request.protectedPathsEnforced === false
-									? "Run shell without sandbox? (protected paths not enforced)"
-									: "Run shell without sandbox?"
-								: `Approve ${request.subject}?`,
+					title: promptTitle,
 					message: preview,
 					approval: true,
 					...(request.shellStage !== "rule"

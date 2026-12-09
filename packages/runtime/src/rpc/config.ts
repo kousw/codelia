@@ -10,6 +10,7 @@ import {
 	resolveConfigPath,
 	resolveDistinctProjectConfigPath,
 	SHARED_PROJECT_CONFIG_ERROR,
+	shouldIgnoreHooksForConfigPath,
 } from "../config";
 import {
 	buildConfigEntry,
@@ -55,7 +56,13 @@ const loadLayers = async (state: RuntimeState): Promise<Layers> => {
 	const load = async (scope: ConfigScope, path: string | null) => {
 		if (!path) return null;
 		try {
-			return await loadConfig(path);
+			const ignoreHooks =
+				scope === "project" ||
+				shouldIgnoreHooksForConfigPath(path, workspaceDir ?? undefined);
+			return await loadConfig(
+				path,
+				ignoreHooks ? { ignoreHooks: true } : undefined,
+			);
 		} catch {
 			errors.push({ scope, message: `${scope} config could not be parsed` });
 			return null;
@@ -177,10 +184,14 @@ export const createConfigHandlers = ({
 			// Recheck idleness under the admission lock so no run starts mid-write.
 			changed = await state.withAdmissionLock(async () => {
 				if (state.activeRunId) return "busy" as const;
+				const ignoreHooks =
+					scope === "project" ||
+					shouldIgnoreHooksForConfigPath(path, workspaceDir ?? undefined);
 				const written = await updateConfigValue(
 					path,
 					configKeyPath(spec),
 					unset ? undefined : params?.value,
+					ignoreHooks ? { ignoreHooks: true } : undefined,
 				);
 				// The cached agent snapshots config at build time; rebuild on the next run.
 				if (written) state.invalidateAgentCache();

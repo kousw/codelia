@@ -8,7 +8,8 @@ export type DebugTopic =
 	| "diagnostics"
 	| "provider-log"
 	| "session-dump"
-	| "ansi-syntax";
+	| "ansi-syntax"
+	| "hooks";
 
 export type DebugConfig = Readonly<{
 	debug: boolean;
@@ -21,6 +22,7 @@ export type DebugConfig = Readonly<{
 	providerLog: boolean;
 	sessionDump: boolean;
 	ansiSyntax: boolean;
+	hooks: boolean;
 	dir?: string;
 }>;
 
@@ -35,6 +37,7 @@ const EMPTY_DEBUG_CONFIG: DebugConfig = Object.freeze({
 	providerLog: false,
 	sessionDump: false,
 	ansiSyntax: false,
+	hooks: false,
 });
 
 const OFF_VALUES = new Set(["0", "false", "off", "no"]);
@@ -69,6 +72,7 @@ export const parseDebugConfig = (
 	let providerLog = false;
 	let sessionDump = false;
 	let ansiSyntax = false;
+	let hooks = false;
 
 	for (const part of lower.split(",")) {
 		const token = part.trim();
@@ -88,6 +92,7 @@ export const parseDebugConfig = (
 			keys = true;
 			diff = true;
 			diagnostics = true;
+			hooks = true;
 			continue;
 		}
 		switch (token) {
@@ -126,6 +131,10 @@ export const parseDebugConfig = (
 			case "ansi_syntax":
 				ansiSyntax = true;
 				break;
+			case "hooks":
+			case "hook":
+				hooks = true;
+				break;
 			default:
 				break;
 		}
@@ -142,6 +151,7 @@ export const parseDebugConfig = (
 		providerLog,
 		sessionDump,
 		ansiSyntax,
+		hooks,
 		...(dir ? { dir } : {}),
 	});
 };
@@ -199,6 +209,8 @@ export const hasDebugTopic = (
 			return config.sessionDump;
 		case "ansi-syntax":
 			return config.ansiSyntax;
+		case "hooks":
+			return config.hooks;
 	}
 };
 

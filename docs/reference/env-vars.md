@@ -42,7 +42,7 @@ one-shot overrides, and unified debugging.
 
 | Variable | Purpose |
 |---|---|
-| `CODELIA_DEBUG` | Unified debug topic selector. `1` / `true` enables `debug,rpc,ws`. Comma-separated topics: `debug`, `rpc`, `ws`, `perf`, `keys`, `diff`, `diagnostics`, `provider-log`, `session-dump`, `ansi-syntax`, `all` (excludes disk dumps `provider-log` and `session-dump`). |
+| `CODELIA_DEBUG` | Unified debug topic selector. `1` / `true` enables `debug,rpc,ws`. Comma-separated topics: `debug`, `rpc`, `ws`, `perf`, `keys`, `diff`, `diagnostics`, `hooks`, `provider-log`, `session-dump`, `ansi-syntax`, `all` (excludes disk dumps `provider-log` and `session-dump`). |
 | `CODELIA_DEBUG_DIR` | Output directory for file-backed debug topics (`provider-log`, `keys`) |
 
 Live telemetry (TPS, TTFT, cache hits, tokens, cost, tool timing, TUI perf) is

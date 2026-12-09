@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import type {
 	CodeliaConfig,
@@ -46,6 +46,7 @@ import {
 	ProjectsPolicyStore,
 	StoragePathServiceImpl,
 } from "@codelia/storage";
+import { isWithin } from "./utils/paths";
 
 const DEFAULT_SYSTEM_PROMPT = "You are a coding assistant.";
 const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 30_000;
@@ -103,6 +104,34 @@ export const resolveDistinctProjectConfigPath = (
 		: projectPath;
 };
 
+const canonicalOrResolved = (target: string): string => {
+	try {
+		return realpathSync(target);
+	} catch {
+		return path.resolve(target);
+	}
+};
+
+/**
+ * Returns true when `configPath` lives inside `workingDir` (including when
+ * `CODELIA_CONFIG_PATH` points at the workspace's `.codelia/config.json`).
+ * Untrusted workspace configs have `hooks` ignored during normal config reads/writes.
+ */
+export const shouldIgnoreHooksForConfigPath = (
+	configPath: string,
+	workingDir?: string,
+): boolean => {
+	if (!workingDir) return false;
+	const projectPath = resolveProjectConfigPath(workingDir);
+	if (isSameConfigFilePath(configPath, projectPath)) return true;
+	const canonicalWork = canonicalOrResolved(workingDir);
+	const canonicalConfig = canonicalOrResolved(configPath);
+	return (
+		isWithin(canonicalWork, canonicalConfig) ||
+		isWithin(path.resolve(workingDir), path.resolve(configPath))
+	);
+};
+
 const loadConfigLayers = async (
 	workingDir?: string,
 ): Promise<{
@@ -112,7 +141,12 @@ const loadConfigLayers = async (
 	const configPath = resolveConfigPath();
 	let globalConfig: CodeliaConfig | null = null;
 	try {
-		globalConfig = await loadConfig(configPath);
+		globalConfig = await loadConfig(
+			configPath,
+			shouldIgnoreHooksForConfigPath(configPath, workingDir)
+				? { ignoreHooks: true }
+				: undefined,
+		);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Failed to load config.json: ${message}`);
@@ -122,7 +156,7 @@ const loadConfigLayers = async (
 	const projectPath = resolveDistinctProjectConfigPath(workingDir);
 	if (projectPath) {
 		try {
-			projectConfig = await loadConfig(projectPath);
+			projectConfig = await loadConfig(projectPath, { ignoreHooks: true });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			throw new Error(`Failed to load project config.json: ${message}`);
@@ -308,11 +342,18 @@ export const updateImageGeneration = async (
 	workingDir: string | undefined,
 	image: import("@codelia/config").ImageGenerationConfig,
 ): Promise<WriteTarget> => {
+	const effectiveWorkingDir = workingDir ?? process.cwd();
 	const target = await resolveWriteTarget(
-		workingDir ?? process.cwd(),
+		effectiveWorkingDir,
 		"image_generation",
 	);
-	await updateImageGenerationConfig(target.path, image);
+	await updateImageGenerationConfig(
+		target.path,
+		image,
+		shouldIgnoreHooksForConfigPath(target.path, effectiveWorkingDir)
+			? { ignoreHooks: true }
+			: undefined,
+	);
 	return target;
 };
 
@@ -803,8 +844,15 @@ const resolveWriteTarget = async (
 	const globalPath = resolveConfigPath();
 	const projectPath = resolveDistinctProjectConfigPath(workingDir);
 	const [globalConfig, projectConfig] = await Promise.all([
-		loadConfig(globalPath),
-		projectPath ? loadConfig(projectPath) : Promise.resolve(null),
+		loadConfig(
+			globalPath,
+			shouldIgnoreHooksForConfigPath(globalPath, workingDir)
+				? { ignoreHooks: true }
+				: undefined,
+		),
+		projectPath
+			? loadConfig(projectPath, { ignoreHooks: true })
+			: Promise.resolve(null),
 	]);
 
 	if (projectPath && hasDefinedGroup(group, projectConfig)) {
@@ -830,7 +878,13 @@ export const updateModel = async (
 	},
 ): Promise<WriteTarget> => {
 	const target = await resolveWriteTarget(workingDir, "model");
-	await updateModelConfig(target.path, model);
+	await updateModelConfig(
+		target.path,
+		model,
+		shouldIgnoreHooksForConfigPath(target.path, workingDir)
+			? { ignoreHooks: true }
+			: undefined,
+	);
 	return target;
 };
 
@@ -839,7 +893,13 @@ export const updateTuiTheme = async (
 	theme: string,
 ): Promise<WriteTarget> => {
 	const target = await resolveWriteTarget(workingDir, "tui");
-	await updateTuiConfig(target.path, { theme });
+	await updateTuiConfig(
+		target.path,
+		{ theme },
+		shouldIgnoreHooksForConfigPath(target.path, workingDir)
+			? { ignoreHooks: true }
+			: undefined,
+	);
 	return target;
 };
 

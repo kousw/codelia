@@ -122,6 +122,7 @@ export class AgentTreeCoordinator {
 			run_id?: string;
 			tool_call_id?: string;
 			signal?: AbortSignal;
+			onAdmitted?: () => void;
 		},
 	): Promise<TaskRecord> {
 		const input = subagentSpawnSchema.parse(raw);
@@ -185,6 +186,7 @@ export class AgentTreeCoordinator {
 			this.active.set(task_id, { owner: session, name, spawnIndex });
 			return spawnIndex;
 		});
+		owner.onAdmitted?.();
 		const release = () => {
 			this.leases.delete(task_id);
 			this.active.delete(task_id);

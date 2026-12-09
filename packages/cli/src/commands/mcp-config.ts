@@ -121,14 +121,18 @@ export const loadEntriesByScope = async (
 ): Promise<ServerEntry[]> => {
 	const globalPath = resolveGlobalConfigPath();
 	const projectPath = resolveDistinctProjectConfigPath();
-	const globalServers = await loadMcpServers(globalPath);
-	const projectServers = projectPath ? await loadMcpServers(projectPath) : {};
-	const globalSource: ServerSource = isTrustedGlobalConfigLocationSync(
+	const trustedGlobal = isTrustedGlobalConfigLocationSync(
 		process.cwd(),
 		globalPath,
-	)
-		? "global"
-		: "project";
+	);
+	const globalSource: ServerSource = trustedGlobal ? "global" : "project";
+	const globalServers = await loadMcpServers(
+		globalPath,
+		trustedGlobal ? undefined : { ignoreHooks: true },
+	);
+	const projectServers = projectPath
+		? await loadMcpServers(projectPath, { ignoreHooks: true })
+		: {};
 	if (scope === "global") {
 		return normalizeEntries(globalServers, "global");
 	}
@@ -277,7 +281,12 @@ export const runMcpConfigCommand = async (
 			console.error(SHARED_CONFIG_SCOPE_ERROR);
 			return 1;
 		}
-		const servers = await loadMcpServers(configPath);
+		const parseOptions =
+			scope === "project" ||
+			!isTrustedGlobalConfigLocationSync(process.cwd(), configPath)
+				? { ignoreHooks: true }
+				: undefined;
+		const servers = await loadMcpServers(configPath, parseOptions);
 		const replace = hasBooleanFlag(parsed, "replace");
 		if (servers[serverId] !== undefined && !replace) {
 			console.error(`server already exists in ${scope} scope: ${serverId}`);
@@ -285,7 +294,12 @@ export const runMcpConfigCommand = async (
 			return 1;
 		}
 		const serverConfig = buildServerConfigFromAdd(parsed);
-		await upsertMcpServerConfig(configPath, serverId, serverConfig);
+		await upsertMcpServerConfig(
+			configPath,
+			serverId,
+			serverConfig,
+			parseOptions,
+		);
 		console.log(`added MCP server '${serverId}' (${scope})`);
 		return 0;
 	}
@@ -311,8 +325,17 @@ export const runMcpConfigCommand = async (
 			console.error(SHARED_CONFIG_SCOPE_ERROR);
 			return 1;
 		}
+		const parseOptions =
+			scope === "project" ||
+			!isTrustedGlobalConfigLocationSync(process.cwd(), configPath)
+				? { ignoreHooks: true }
+				: undefined;
 		if (subcommand === "remove") {
-			const removed = await removeMcpServerConfig(configPath, serverId);
+			const removed = await removeMcpServerConfig(
+				configPath,
+				serverId,
+				parseOptions,
+			);
 			if (!removed) {
 				console.error(`server not found in ${scope} scope: ${serverId}`);
 				return 1;
@@ -322,6 +345,7 @@ export const runMcpConfigCommand = async (
 				configPath,
 				serverId,
 				subcommand === "enable",
+				parseOptions,
 			);
 			if (!updated) {
 				console.error(`server not found in ${scope} scope: ${serverId}`);

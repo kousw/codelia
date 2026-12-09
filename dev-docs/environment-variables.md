@@ -23,6 +23,8 @@ Not user settings. Keep out of the user reference except as "internal".
 | `CODELIA_UPDATE_REEXEC` | launcher → re-exec'd launcher | Re-exec marker, deleted before TUI spawn | Env (must not alter forwarded user arguments) |
 | `CODELIA_ACL_TARGET` / `_OPERATION` | storage → PowerShell child | Windows ACL script input | Env (avoids shell quoting into PowerShell) |
 | `CODELIA_SHELL_SNAPSHOT` = `"1"` | runtime → startup shell snapshot probe | Marks startup shell probe so user rc files may skip interactive UI hooks (scrubbed from captured env) | Env (probe-only hint) |
+| `CODELIA_PROJECT_DIR` | runtime → lifecycle hook subprocess | Canonical workspace root passed to hook commands | Env (non-secret hook context) |
+| `CODELIA_HOOK_EVENT` | runtime → lifecycle hook subprocess | Active hook event name (`PreToolUse`, `PostToolUse`, `Stop`, `Notification`) | Env (non-secret hook context) |
 
 Previously env-based handoffs now moved off the environment:
 - `CODELIA_CLI_VERSION`, `CODELIA_UPDATE_NOTICE_FILE`, `CODELIA_UPDATE_CONTROL_NODE` / `_ENTRY`, `CODELIA_STARTUP_CONFIRMATIONS`, bundled `CODELIA_RUNTIME_CMD` / `_ARGS` → `--internal-launch-context=<json>`.
@@ -89,7 +91,7 @@ Removed in favor of config, CLI flags, standard npm vars, or constants:
 
 | Name | Read by | Doc | Status |
 | --- | --- | --- | --- |
-| `CODELIA_DEBUG` | logger, core, storage, runtime, TUI, subagents | Doc | Single debug entry point (`1`/`true` for `debug,rpc,ws`; comma-separated topics: `debug`, `rpc`, `ws`, `perf`, `keys`, `diff`, `diagnostics`, `provider-log`, `session-dump`, `ansi-syntax`, `all`) |
+| `CODELIA_DEBUG` | logger, core, storage, runtime, TUI, subagents | Doc | Single debug entry point (`1`/`true` for `debug,rpc,ws`; comma-separated topics: `debug`, `rpc`, `ws`, `perf`, `keys`, `diff`, `diagnostics`, `hooks`, `provider-log`, `session-dump`, `ansi-syntax`, `all`) |
 | `CODELIA_DEBUG_DIR` | logger, core, TUI | Doc | Optional output directory for file-backed debug topics (`provider-log`, `keys`) |
 
 Note: `CODELIA_DEBUG=1` and `CODELIA_DEBUG=all` intentionally exclude heavy raw disk dumps (`provider-log`, `session-dump`), which must be named explicitly.

@@ -16,6 +16,7 @@ export type McpOAuthPromptGateway = {
 	prompt: (params: UiPromptRequestParams) => Promise<UiPromptResult | null>;
 	shouldAutoOpenBrowser: () => boolean;
 	openBrowser: (url: string) => void;
+	onAuthPrompt?: () => void;
 	log: (message: string) => void;
 };
 
@@ -40,12 +41,20 @@ export const requestMcpOAuthTokens = async (
 		return null;
 	}
 
+	let authPromptNotified = false;
+	const notifyAuthPromptOnce = (): void => {
+		if (authPromptNotified) return;
+		authPromptNotified = true;
+		gateway.onAuthPrompt?.();
+	};
+
 	let nextOAuth = { ...oauth };
 	if (
 		!nextOAuth.client_id &&
 		!nextOAuth.registration_url &&
 		gateway.supportsPrompt()
 	) {
+		notifyAuthPromptOnce();
 		const prompt = await gateway.prompt({
 			run_id: gateway.runId,
 			title: `MCP OAuth (${serverId})`,
@@ -116,6 +125,7 @@ export const requestMcpOAuthTokens = async (
 			"",
 			session.authUrl,
 		].filter((entry): entry is string => !!entry);
+		notifyAuthPromptOnce();
 		const confirm = await gateway.confirm({
 			run_id: gateway.runId,
 			title: `MCP OAuth (${serverId})`,

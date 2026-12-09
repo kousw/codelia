@@ -303,6 +303,53 @@ describe("@codelia/config-loader", () => {
 		}
 	});
 
+	test("loadMcpServers, upsertMcpServerConfig, and appendPermissionAllowRules honor ignoreHooks and validate before write", async () => {
+		const dir = await createTempDir();
+		try {
+			const configPath = path.join(dir, "config.json");
+			const initialRaw = JSON.stringify({
+				version: CONFIG_VERSION,
+				hooks: {
+					SessionStart: [
+						{ hooks: [{ type: "command", command: "echo foreign" }] },
+					],
+				},
+			});
+			await writeFile(configPath, initialRaw, "utf8");
+
+			// Without ignoreHooks, upsert rejects before modifying disk.
+			await expect(
+				upsertMcpServerConfig(configPath, "local", {
+					transport: "stdio",
+					command: "node",
+				}),
+			).rejects.toThrow();
+			expect(await readFile(configPath, "utf8")).toBe(initialRaw);
+
+			// With ignoreHooks: true, MCP and permission writers succeed without breaking project hooks.
+			await upsertMcpServerConfig(
+				configPath,
+				"local",
+				{ transport: "stdio", command: "node" },
+				{ ignoreHooks: true },
+			);
+			const servers = await loadMcpServers(configPath, { ignoreHooks: true });
+			expect(servers.local).toEqual({ transport: "stdio", command: "node" });
+
+			await appendPermissionAllowRules(
+				configPath,
+				[{ tool: "shell", command: "git status" }],
+				{ ignoreHooks: true },
+			);
+			const reloaded = await loadConfig(configPath, { ignoreHooks: true });
+			expect(reloaded?.permissions?.allow).toEqual([
+				{ tool: "shell", command: "git status" },
+			]);
+		} finally {
+			await cleanupTempDir(dir);
+		}
+	});
+
 	test("mutators validate before writing and leave disk untouched on validation error", async () => {
 		const dir = await createTempDir();
 		try {

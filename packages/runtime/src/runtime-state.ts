@@ -31,6 +31,7 @@ import {
 	type RuntimeOptions,
 	resolveRuntimeEnvironment,
 } from "./environment";
+import type { HookService } from "./hooks";
 import type { ApprovalAudit } from "./permissions/dispatch";
 import type { ApprovalReceiptScope } from "./permissions/request-receipts";
 import type {
@@ -229,6 +230,11 @@ export class RuntimeState {
 	private readonly steerClosedRuns = new Set<string>();
 	activeRunId: string | null = null;
 	activeRunSignal?: AbortSignal;
+	finalizingRunId: string | null = null;
+	stopTurnRunId: string | null = null;
+	hookRunner?: HookService;
+	hooksResolvedKey: string | null = null;
+	private readonly retiringHookRunners = new Set<HookService>();
 	cancelRequested = false;
 	lastUiContext: UiContextUpdateParams | null = null;
 	lastContextLeftPercent: number | null = null;
@@ -370,6 +376,8 @@ export class RuntimeState {
 				}
 			: undefined;
 		this.activeRunId = runId;
+		this.finalizingRunId = null;
+		this.stopTurnRunId = null;
 		this.activeSandboxMode =
 			(agent === this.agent && this.cachedAgentSandboxMode) ||
 			this.sandboxMode.value;
@@ -388,6 +396,8 @@ export class RuntimeState {
 			this.signalApprovalChange();
 			this.approvalIntent = undefined;
 			this.activeRunId = null;
+			this.finalizingRunId = null;
+			this.stopTurnRunId = null;
 			this.activeSandboxMode = undefined;
 			this.activeReviewChatRoute = undefined;
 			this.activeRunSignal = undefined;
@@ -476,10 +486,38 @@ export class RuntimeState {
 		return next;
 	}
 
+	beginFinalizeRun(runId: string): void {
+		if (this.activeRunId === runId) {
+			this.finalizingRunId = runId;
+		}
+	}
+
+	setHookRunner(runner: HookService | undefined): void {
+		const previous = this.hookRunner;
+		if (previous && previous !== runner) {
+			this.retiringHookRunners.add(previous);
+			void previous.drain(5_000).finally(() => {
+				this.retiringHookRunners.delete(previous);
+			});
+		}
+		this.hookRunner = runner;
+	}
+
+	async drainHooks(timeoutMs = 5_000): Promise<void> {
+		const runners = new Set<HookService>(this.retiringHookRunners);
+		if (this.hookRunner) runners.add(this.hookRunner);
+		if (runners.size === 0) return;
+		await Promise.allSettled(
+			[...runners].map((runner) => runner.drain(timeoutMs)),
+		);
+	}
+
 	/** Drops the cached agent/tools; the next run rebuilds them and restores the session. */
 	invalidateAgentCache(scope: ApprovalScope = "workspace"): void {
 		this.reviseApprovalAuthority(scope);
 		this.agent = null;
+		this.hooksResolvedKey = null;
+		this.setHookRunner(undefined);
 		this.subagentSpawn = undefined;
 		this.canReadAttachment = undefined;
 		this.tools = null;
@@ -501,7 +539,11 @@ export class RuntimeState {
 	}
 
 	cancelRun(runId: string): boolean {
-		if (this.activeRunId && this.activeRunId === runId) {
+		if (
+			this.activeRunId &&
+			this.activeRunId === runId &&
+			this.finalizingRunId !== runId
+		) {
 			this.signalApprovalChange();
 			this.cancelRequested = true;
 			return true;
