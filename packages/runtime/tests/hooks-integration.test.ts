@@ -1402,6 +1402,7 @@ describe("runtime lifecycle hooks integration", () => {
 
 		const state = new RuntimeState();
 		state.setRuntimeEnvironment({
+			workingDir: workspaceDir,
 			adapters: { approvalService: approveFixture },
 		});
 		state.runtimeWorkingDir = workspaceDir;
@@ -1492,6 +1493,13 @@ describe("runtime lifecycle hooks integration", () => {
 				(m): m is RpcResponse => isRpcResponse(m) && m.id === "perm-rm-1",
 			)?.error,
 		).toBeUndefined();
+
+		const edited = JSON.parse(
+			await fs.readFile(path.join(projectDir, "config.json"), "utf8"),
+		);
+		expect(edited.agents?.enabled).toBe(false);
+		expect(edited.permissions?.deny).toBeUndefined();
+		expect(edited.hooks.SessionStart).toHaveLength(1);
 
 		// Restore deny rule and activeRunId for the localRead pre-hook check below.
 		state.activeRunId = "run-deny";

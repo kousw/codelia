@@ -3,7 +3,7 @@ use crate::app::handlers::theme::apply_theme_from_name;
 use crate::app::runtime::{send_shell_wait, RpcResponse, RuntimeTx};
 use crate::app::state::LogKind;
 use crate::app::{
-    AppState, PendingRpc, PendingRpcSlot, PendingShellResult, PROMPT_DISPATCH_MAX_ATTEMPTS,
+    AppState, PendingRpc, PendingShellResult, PROMPT_DISPATCH_MAX_ATTEMPTS,
     PROMPT_DISPATCH_RETRY_BACKOFF,
 };
 use crate::protocol::{
@@ -551,12 +551,9 @@ mod tests {
             .iter()
             .any(|line| line.plain_text().contains("Logged out of home")));
     }
-    use super::{
-        handle_logout_response, handle_shell_start_response, handle_shell_wait_response,
-        PendingRpcSlot,
-    };
+    use super::{handle_logout_response, handle_shell_start_response, handle_shell_wait_response};
     use crate::app::runtime::{MockRuntimeTx, RpcResponse};
-    use crate::app::AppState;
+    use crate::app::{AppState, PendingRpcSlot};
     use serde_json::json;
 
     #[test]

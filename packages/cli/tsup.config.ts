@@ -94,6 +94,7 @@ const cliBuild = resolveDevBuildId();
 export default defineConfig({
 	entry: ["src/index.ts"],
 	format: ["esm", "cjs"],
+	shims: true,
 	dts: true,
 	clean: true,
 	platform: "node",

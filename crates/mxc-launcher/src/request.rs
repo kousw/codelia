@@ -32,6 +32,7 @@ const DISALLOWED_ENV_KEYS: &[&str] = &[
     "RUBYOPT",
 ];
 
+#[cfg(any(target_os = "linux", test))]
 const PROXY_ENV_KEYS: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
