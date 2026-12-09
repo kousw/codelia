@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/logger",
-	"version": "0.1.101",
+	"version": "0.1.102",
 	"license": "MIT",
 	"type": "module",
 	"files": [
