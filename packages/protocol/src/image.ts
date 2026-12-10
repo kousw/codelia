@@ -55,7 +55,17 @@ export type ImageModelConfigureResult = z.infer<
 >;
 
 export const ImageArtifactGetParamsSchema = z
-	.strictObject({ artifact_id: z.string() })
+	.strictObject({
+		artifact_id: z.string(),
+		/**
+		 * Read the artifact from this session's recorded workspace image store
+		 * instead of the runtime's current one (gated by
+		 * `supports_image_artifact_session_scope`). The artifact must belong to
+		 * that session; otherwise the request fails with
+		 * `ImageArtifactGetErrorData`.
+		 */
+		session_id: z.string().optional(),
+	})
 	.meta({ id: "ImageArtifactGetParams" });
 export type ImageArtifactGetParams = z.infer<
 	typeof ImageArtifactGetParamsSchema
@@ -70,4 +80,21 @@ export const ImageArtifactGetResultSchema = z
 	.meta({ id: "ImageArtifactGetResult" });
 export type ImageArtifactGetResult = z.infer<
 	typeof ImageArtifactGetResultSchema
+>;
+
+export const ImageArtifactGetErrorDataSchema = z
+	.object({
+		reason: z.enum([
+			"session_not_found",
+			"session_workspace_unknown",
+			"artifact_unavailable",
+		]),
+	})
+	.meta({
+		id: "ImageArtifactGetErrorData",
+		description:
+			"Why a session-scoped `image.artifact.get` (with `session_id`) was refused. Sent only for requests that carry `session_id`; clients branch on `reason`, not on the JSON-RPC error code. `artifact_unavailable` covers a missing or corrupt artifact, one owned by another session, and one the session's history does not reference.",
+	});
+export type ImageArtifactGetErrorData = z.infer<
+	typeof ImageArtifactGetErrorDataSchema
 >;

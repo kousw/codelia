@@ -55,6 +55,7 @@ import {
 	GoalTargetSchema,
 } from "./goal";
 import {
+	ImageArtifactGetErrorDataSchema,
 	ImageArtifactGetParamsSchema,
 	ImageArtifactGetResultSchema,
 	ImageModelConfigureParamsSchema,
@@ -473,6 +474,7 @@ export const protocolMethods = defineMethods({
 		from: "ui",
 		params: ImageArtifactGetParamsSchema,
 		result: ImageArtifactGetResultSchema,
+		errorData: ImageArtifactGetErrorDataSchema,
 		capability: "supports_image_generation",
 	}),
 	"tool.call": request({

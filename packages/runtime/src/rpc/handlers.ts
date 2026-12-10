@@ -33,6 +33,7 @@ import {
 	updateEnvironmentModel,
 	updateEnvironmentTuiTheme,
 } from "../environment-services";
+import { createLocalImageStore } from "../image-generation/local-store";
 import {
 	type McpManager,
 	McpServerBusyError,
@@ -65,7 +66,9 @@ import { createConfigHandlers, supportsConfigReadWrite } from "./config";
 import { createContextHandlers } from "./context";
 import { createContextUsageHandlers } from "./context-usage";
 import { createHistoryHandlers, historyEventNotification } from "./history";
+import { createSessionRunCollector } from "./history-runs";
 import { createImageHandlers } from "./image";
+import { createSessionImageArtifactReader } from "./image-artifact-session";
 import {
 	buildProviderModelList as buildProviderModelListDefault,
 	createModelHandlers,
@@ -185,7 +188,6 @@ export const createRuntimeHandlers = ({
 	subagents,
 }: RuntimeHandlerDeps) => {
 	const environment = state.effectiveEnvironment;
-	const imageHandlers = createImageHandlers(state);
 	const sessionStateStore: SessionStateStore =
 		injectedSessionStateStore ??
 		environment.adapters.stores?.sessionStateStore ??
@@ -210,6 +212,22 @@ export const createRuntimeHandlers = ({
 					onRunIndexError: (error) =>
 						log(`session run index error: ${String(error)}`),
 				}));
+	const imageHandlers = createImageHandlers(
+		state,
+		isTuiLocalEnvironment(environment) &&
+			environment.persistence.mode === "runtime"
+			? createSessionImageArtifactReader({
+					loadSession: (sessionId) => sessionStateStore.load(sessionId),
+					collectRuns: createSessionRunCollector({
+						...(sessionStateStore instanceof SessionStateStoreImpl
+							? { runIndex: sessionStateStore }
+							: {}),
+						log,
+					}),
+					openStore: (workspaceRoot) => createLocalImageStore(workspaceRoot),
+				})
+			: undefined,
+	);
 	const mcpManager = injectedMcpManager ?? {
 		start: async () => undefined,
 		list: () => ({ servers: [] }),
@@ -616,6 +634,8 @@ export const createRuntimeHandlers = ({
 				supports_tool_call: true,
 				supports_theme_set: themeSetEnabled,
 				supports_image_generation: isTuiLocalEnvironment(environment),
+				supports_image_artifact_session_scope:
+					imageHandlers.supportsSessionScope,
 				...(state.attachments
 					? {
 							supports_attachment_upload: true,

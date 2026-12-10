@@ -474,6 +474,9 @@
 			"result": {
 				"$ref": "#/$defs/ImageArtifactGetResult"
 			},
+			"errorData": {
+				"$ref": "#/$defs/ImageArtifactGetErrorData"
+			},
 			"capability": "supports_image_generation"
 		},
 		"tool.call": {
@@ -3264,10 +3267,30 @@
 				"content"
 			]
 		},
+		"ImageArtifactGetErrorData": {
+			"type": "object",
+			"properties": {
+				"reason": {
+					"type": "string",
+					"enum": [
+						"session_not_found",
+						"session_workspace_unknown",
+						"artifact_unavailable"
+					]
+				}
+			},
+			"required": [
+				"reason"
+			],
+			"description": "Why a session-scoped `image.artifact.get` (with `session_id`) was refused. Sent only for requests that carry `session_id`; clients branch on `reason`, not on the JSON-RPC error code. `artifact_unavailable` covers a missing or corrupt artifact, one owned by another session, and one the session's history does not reference."
+		},
 		"ImageArtifactGetParams": {
 			"type": "object",
 			"properties": {
 				"artifact_id": {
+					"type": "string"
+				},
+				"session_id": {
 					"type": "string"
 				}
 			},
@@ -5988,6 +6011,9 @@
 					"type": "boolean"
 				},
 				"supports_image_generation": {
+					"type": "boolean"
+				},
+				"supports_image_artifact_session_scope": {
 					"type": "boolean"
 				},
 				"supports_run_cancel": {
