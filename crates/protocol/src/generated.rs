@@ -2789,10 +2789,58 @@ pub struct HiddenUserMessageEvent {
 }
 impl_object_serde!(HiddenUserMessageEvent);
 
+/// Why a session-scoped `image.artifact.get` (with `session_id`) was refused. Sent only for requests that carry `session_id`; clients branch on `reason`, not on the JSON-RPC error code. `artifact_unavailable` covers a missing or corrupt artifact, one owned by another session, and one the session's history does not reference.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ImageArtifactGetErrorData {
+    pub reason: ImageArtifactGetErrorDataReason,
+}
+impl_object_serde!(ImageArtifactGetErrorData);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ImageArtifactGetErrorDataReason {
+    SessionNotFound,
+    SessionWorkspaceUnknown,
+    ArtifactUnavailable,
+    Unknown(String),
+}
+impl ImageArtifactGetErrorDataReason {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::SessionNotFound => "session_not_found",
+            Self::SessionWorkspaceUnknown => "session_workspace_unknown",
+            Self::ArtifactUnavailable => "artifact_unavailable",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ImageArtifactGetErrorDataReason {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "session_not_found" => Self::SessionNotFound,
+            "session_workspace_unknown" => Self::SessionWorkspaceUnknown,
+            "artifact_unavailable" => Self::ArtifactUnavailable,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ImageArtifactGetErrorDataReason> for String {
+    fn from(value: ImageArtifactGetErrorDataReason) -> Self {
+        match value {
+            ImageArtifactGetErrorDataReason::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct ImageArtifactGetParams {
     pub artifact_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub session_id: Option<String>,
 }
 impl_object_serde!(ImageArtifactGetParams);
 
@@ -6105,6 +6153,8 @@ pub struct ServerCapabilities {
     pub supports_worktree_management: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_image_generation: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_image_artifact_session_scope: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_run_cancel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]

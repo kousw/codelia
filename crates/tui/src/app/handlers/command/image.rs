@@ -90,6 +90,7 @@ pub(super) fn handle(app: &mut AppState, tx: &mut dyn RuntimeTx, args: &str, art
                     id,
                     &ImageArtifactGetParams {
                         artifact_id: args.to_string(),
+                        session_id: None,
                     },
                 ),
                 "image.model.get" => {

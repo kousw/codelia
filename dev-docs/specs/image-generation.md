@@ -114,6 +114,22 @@ is not Codelia implementation status; see the dated
   preview controller, including over SSH. Runtime-host paths are never treated
   as client-local paths. Automatic preview/popover and artifact browser are not
   implemented. `/image [path]` still means a TUI-local path.
+- `image.artifact.get { artifact_id }` reads the runtime's current workspace
+  scope. With `session_id` (`supports_image_artifact_session_scope`, advertised
+  only by `tui-local` runtimes with `runtime` persistence) it reads the scope of
+  that session's recorded `meta.codelia_workspace_root` instead (the recorded
+  path, then its canonical path), so a client can fetch images of a session that
+  ran in another folder (e.g. a git worktree) without a runtime bound there.
+  The artifact is returned only when the session's persisted run logs reference
+  it as a structured `image_ref` (user input, steer, or tool result) and any
+  recorded `owner_session_id` equals that session; subagent child sessions own
+  their images under their own session id and record their own workspace root,
+  so clients pass the child's `session_id`. Refusals are typed
+  (`ImageArtifactGetErrorData.reason`): `session_not_found` (unknown or
+  malformed id), `session_workspace_unknown` (no recorded root), and
+  `artifact_unavailable` (missing, corrupt, foreign-owned, or unreferenced; one
+  message so existence is not revealed). Artifact id validation is unchanged,
+  and image bytes and host paths are never logged or put in errors.
 - Built-in image services are TUI-local runtime capabilities; side-effect-free
   custom embedding environments do not silently gain local auth/files/network.
   A custom-host image adapter contract remains planned.

@@ -7,6 +7,7 @@ import {
 	parseImageGenerationConfig,
 } from "@codelia/config";
 import {
+	type ImageArtifactGetErrorData,
 	type ImageArtifactGetResult,
 	type ImageModelStatus,
 	RPC_ERROR_CODE,
@@ -24,11 +25,16 @@ import {
 	resolveImageRoute,
 } from "../image-generation/route";
 import type { RuntimeState } from "../runtime-state";
+import type { SessionImageArtifactReader } from "./image-artifact-session";
 import { parseRequestParams, sendRequestResult } from "./protocol";
 import { sendError } from "./transport";
 import { requestUiConfirm, requestUiPick } from "./ui-requests";
 
-export function createImageHandlers(state: RuntimeState) {
+export function createImageHandlers(
+	state: RuntimeState,
+	/** Session-scoped `image.artifact.get`; absent when run logs are not persisted. */
+	readSessionArtifact?: SessionImageArtifactReader,
+) {
 	const catalog = new ImageCatalog();
 	let configuring = false;
 	const workspace = () => {
@@ -250,13 +256,36 @@ export function createImageHandlers(state: RuntimeState) {
 			if (operation === "artifact") {
 				const parsed = parseRequestParams("image.artifact.get", params);
 				if (!parsed.ok) return sendError(id, parsed.error);
-				const { artifact_id: artifactId } = parsed.params;
+				const { artifact_id: artifactId, session_id: sessionId } =
+					parsed.params;
 				if (!/^codelia-image-[0-9a-f-]{36}$/.test(artifactId))
 					throw new ImageGenerationError("Invalid image artifact request.");
-				const { metadata, bytes } = await createLocalImageStore(
-					root,
-					() => state.sessionId,
-				).read(artifactId);
+				let artifact: Awaited<ReturnType<SessionImageArtifactReader>>;
+				if (sessionId === undefined) {
+					artifact = {
+						ok: true,
+						...(await createLocalImageStore(root, () => state.sessionId).read(
+							artifactId,
+						)),
+					};
+				} else {
+					if (!readSessionArtifact)
+						throw new ImageGenerationError(
+							"Session-scoped image artifacts are unavailable in this runtime.",
+						);
+					artifact = await readSessionArtifact(sessionId, artifactId);
+				}
+				if (!artifact.ok) {
+					sendError(id, {
+						code: RPC_ERROR_CODE.INVALID_PARAMS,
+						message: `Image artifact is unavailable for this session (${artifact.reason}).`,
+						data: {
+							reason: artifact.reason,
+						} satisfies ImageArtifactGetErrorData,
+					});
+					return;
+				}
+				const { metadata, bytes } = artifact;
 				sendRequestResult("image.artifact.get", id, {
 					metadata,
 					data_url: `data:${metadata.media_type};base64,${bytes.toString("base64")}`,
@@ -412,5 +441,5 @@ export function createImageHandlers(state: RuntimeState) {
 			if (ownsConfiguration) configuring = false;
 		}
 	};
-	return { handle };
+	return { handle, supportsSessionScope: Boolean(readSessionArtifact) };
 }

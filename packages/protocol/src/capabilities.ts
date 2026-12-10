@@ -44,6 +44,8 @@ export const ServerCapabilitiesSchema = z
 		supports_session_history_user_images: flag(),
 		supports_worktree_management: flag(),
 		supports_image_generation: flag(),
+		/** `image.artifact.get` accepts `session_id` to read that session's workspace images. */
+		supports_image_artifact_session_scope: flag(),
 		supports_run_cancel: flag(),
 		supports_run_steer: flag(),
 		supports_attachment_upload: flag(),
