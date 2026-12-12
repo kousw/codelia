@@ -94,7 +94,9 @@ Common commands:
 - `/queue edit` — after a missing-session error, review the oldest unsent message in the composer. Reattach files and rerun any shell commands as needed. Only text is kept, in memory, with no automatic retry. Use `/queue discard` to drop one message.
 - `/goal [objective]` — set a session goal or inspect its state
 - `/worktree` — list, open, inspect, create, remove, or prune Git worktrees
-- `/model [provider/]name` — switch model or open the picker
+- `/model [provider/]name` — switch models or open the picker. For example,
+  `/model openai/gpt-6.3-astra` selects GPT-6.3 Astra, which supports
+  `/fast on` but not `/fast ultrafast` in Codelia.
 - `/auto-approve [workspace|global|status|ask|auto|off]` — set Ask / Auto for this workspace, configure global default mode and review model, or check status (applies to confined `readonly` / `workspace-write` sandboxes; has no effect in `full-access`)
 - `/sandbox [status|readonly|workspace-write|full-access]` — inspect or switch the workspace sandbox mode (`full-access` disables OS isolation and runs non-denied operations without confirmation)
 - `/fast [on|off|toggle|ultrafast]` — select model speed. Ultrafast uses the

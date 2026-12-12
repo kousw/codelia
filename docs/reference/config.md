@@ -5,7 +5,7 @@ For most users, the important idea is simple:
 
 - there is a global config file
 - there can also be a project config file
-- project config wins when both define the same setting
+- project config usually wins, except for global-only settings such as `hooks`
 
 ## Config files
 
@@ -32,7 +32,7 @@ Codelia resolves effective config as:
 - global config
 - project config
 
-When the same field appears in both global and project config, the project value wins (except global-only settings such as `auth.storage` and `update.*`, which read only the global config).
+When the same field appears in both global and project config, the project value wins (except global-only settings such as `auth.storage`, `hooks`, and `update.*`, which read only the global config).
 
 For list-like permission rules, allow/deny entries are combined rather than replaced.
 For MCP servers, project servers override global servers with the same server id.
@@ -220,6 +220,40 @@ Rule fields:
 - `skill_name`
 - `mcp_server` (exact MCP server id when `tool` is `"mcp"`)
 - `mcp_tool` (exact tool name or glob such as `"list_*"` when `tool` is `"mcp"`)
+
+### `hooks`
+
+Run a command when Codelia needs your attention or finishes a task. For example,
+to get a macOS notification when a run ends, add the `hooks` section below to
+your [global config](#config-files) and restart Codelia:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/osascript -e 'display notification \"Run ended\" with title \"Codelia\"'"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`Stop` fires on completion, cancellation, or error. For approval or sign-in
+prompts, use `Notification` instead, with `"matcher": "permission_prompt|auth_prompt"`
+alongside the inner `hooks` list. `PreToolUse` can block a tool but cannot grant
+approval. `PostToolUse` runs after a tool executes.
+
+Hook commands receive event details as JSON on standard input. They run on your
+machine **outside the tool sandbox**, with the workspace as the working directory.
+Use absolute paths to trusted programs outside the repository. Codelia ignores
+hooks in the project's `.codelia/config.json`.
 
 ### `mcp`
 

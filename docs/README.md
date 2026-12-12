@@ -17,6 +17,7 @@ Start here:
 Customization and integrations:
 - AGENTS.md: [`agents-md.md`](./agents-md.md)
 - Skills: [`skills.md`](./skills.md)
+- Run commands and send notifications with [hooks](./reference/config.md#hooks)
 - MCP: [`mcp.md`](./mcp.md)
 - Custom Responses API endpoints: [`responses-providers.md`](./responses-providers.md)
 
