@@ -33,6 +33,29 @@ Status: `Implemented`
 - Capability-gate `xhigh` and `max` by model and fallback to the nearest lower supported level.
 - GPT-6 Astra, Sol, and Luna and the GPT-5.6 family send `max` directly; older Responses models fall back from `max` to `xhigh` or `high` according to their capability profile.
 
+#### GPT-6.3 Astra
+
+Select `gpt-6.3-astra` explicitly under OpenAI. Both API-key and Codex OAuth
+use the existing streaming Responses adapter for text, images and function
+calls. All five fixed efforts pass through directly. Codelia defaults to
+`medium` when unset. Fast sends `service_tier: "priority"` on the selected
+route. Explicit Ultrafast fails during model selection.
+
+The API model supports structured outputs and has a 1,050,000-token context
+window, 922,000 maximum input and 128,000 maximum output. API long-context
+pricing applies to the entire request above 272,000 input tokens. Codelia
+uses its existing GPT-6 input budget of 270,000 for context management on
+both routes. Compaction uses this budget. API pricing uses actual input tokens. [OpenAI model specification](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+
+The Codex 0.177.3 catalog lists a 272,000 default context window, an 872,000
+maximum window and the priority tier. It also advertises Responses Lite.
+Codelia registers the base ID on its existing Codex Responses endpoint.
+Account entitlement and live endpoint compatibility require a live request.
+Both routes use the
+reported input, cached input, output and reasoning usage. Reasoning tokens
+are included in the output total used for generation speed.
+[Tagged Codex catalog](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/models-manager/models.json).
+
 ### 3.3 Google model-specific mapping
 
 - Preserve explicit `low|medium|high` as `thinking_level` for all registered Google models.

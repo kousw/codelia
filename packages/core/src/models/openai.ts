@@ -26,6 +26,18 @@ const buildGpt56Model = (id: string): ModelSpec => ({
 
 export const OPENAI_MODELS: ModelSpec[] = [
 	{
+		id: "gpt-6.3-astra",
+		provider: "openai",
+		contextWindow: 1_050_000,
+		maxInputTokens: 270_000,
+		maxOutputTokens: 128_000,
+		supportsTools: true,
+		supportsVision: true,
+		supportsReasoning: true,
+		supportsFast: true,
+		supportsJsonSchema: true,
+	},
+	{
 		id: "gpt-6.2-astra",
 		provider: "openai",
 		supportsVision: true,

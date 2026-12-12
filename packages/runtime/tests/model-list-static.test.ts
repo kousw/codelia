@@ -36,6 +36,28 @@ describe("model.list static providers", () => {
 				max_output_tokens: 384_000,
 			});
 	});
+	test("lists GPT-6.3 Astra with Codelia's input budget when metadata advertises the full API limit", async () => {
+		const model = "gpt-6.3-astra";
+		const result = await buildProviderModelList({
+			provider: "openai",
+			includeDetails: true,
+			log: () => {},
+			providerEntriesOverride: {
+				[model]: {
+					provider: "openai",
+					modelId: model,
+					limits: { inputTokens: 922_000 },
+				},
+			},
+		});
+		expect(result.models).toContain(model);
+		expect(result.details?.[model]).toMatchObject({
+			context_window: 1_050_000,
+			max_input_tokens: 270_000,
+			max_output_tokens: 128_000,
+		});
+	});
+
 	test("lists Claude Fable 5 from static metadata", async () => {
 		const result = await buildProviderModelList({
 			provider: "anthropic",

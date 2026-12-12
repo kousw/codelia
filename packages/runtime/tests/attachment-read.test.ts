@@ -234,6 +234,7 @@ test("admission rejects inaccessible file readers, unsupported vision and anothe
 });
 
 test.each([
+	["openai", "gpt-6.3-astra", true],
 	["openai", "gpt-6.2-astra", true],
 	["openai", "gpt-6.2-sol", true],
 	["openai", "gpt-5.6", true],

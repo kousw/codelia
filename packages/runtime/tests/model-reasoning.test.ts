@@ -65,7 +65,11 @@ describe("model reasoning mapping", () => {
 	test.each(["low", "medium", "high", "xhigh", "max"] as const)(
 		"preserves Astra %s reasoning",
 		(requested) => {
-			for (const model of ["gpt-6-astra", "openai/gpt-6-astra"]) {
+			for (const model of [
+				"gpt-6-astra",
+				"openai/gpt-6-astra",
+				"gpt-6.3-astra",
+			]) {
 				expect(resolveResponsesReasoning({ model, requested })).toMatchObject({
 					applied: requested,
 					effort: requested,

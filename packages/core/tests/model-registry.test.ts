@@ -123,13 +123,14 @@ describe("resolveProviderModelId", () => {
 	});
 
 	test.each([
+		"gpt-6.3-astra",
 		"gpt-6.2-astra",
 		"gpt-6.2-sol",
 		"gpt-6.1-terra",
 		"gpt-6.1-sol",
 		"gpt-6-sol",
 		"gpt-6-luna",
-	])("registers %s with published limits and fast mode", (id) => {
+	])("registers %s with the capped input budget and Fast support", (id) => {
 		const registry = createModelRegistry(OPENAI_MODELS);
 		expect(resolveModel(registry, id, "openai")).toMatchObject({
 			id,
