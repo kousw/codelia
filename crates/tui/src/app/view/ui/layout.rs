@@ -9,7 +9,7 @@ use super::input::{dialog_editor, layout_editor};
 use super::panels::{build_panel_view, render_composer_panel};
 
 pub(super) fn layout_heights(app: &AppState) -> (u16, u16, u16) {
-    if dialog_editor(app).is_some() || app.queue_picker_focused() {
+    if dialog_editor(app).is_some() || super::panels::panel_owns_input(app) {
         return (0, 0, 0);
     }
     let run_height = 2_u16;
@@ -36,7 +36,7 @@ pub(super) fn composer_panel_layout(
     footer_height: u16,
     run_height: u16,
 ) -> Option<ComposerPanelLayout> {
-    if let Some(rows) = super::panels::focused_queue_lines(app, width, remaining_height) {
+    if let Some(rows) = super::panels::focused_panel_lines(app, width, remaining_height) {
         return Some(ComposerPanelLayout {
             input: None,
             height: rows.len() as u16,
@@ -121,4 +121,21 @@ pub(crate) fn desired_height(app: &mut AppState, width: u16, height: u16) -> u16
         .saturating_add(input_total_height)
         .saturating_add(footer_height);
     total.min(height).max(1)
+}
+
+#[test]
+fn help_owns_a_short_viewport_even_with_a_long_draft() {
+    let mut app = AppState::default();
+    app.input.set_from(&"long draft\n".repeat(50));
+    app.overlays.local_panel = Some(crate::app::LocalPanel::Help(Default::default()));
+    assert_eq!(layout_heights(&app), (0, 0, 0));
+    for height in [1, 3, 8] {
+        let panel = composer_panel_layout(&app, 32, height, 0, 0).unwrap();
+        assert!(panel.input.is_none());
+        assert!(panel.height <= height);
+        assert!(panel
+            .lines
+            .iter()
+            .any(|line| line.to_string().contains("/session")));
+    }
 }

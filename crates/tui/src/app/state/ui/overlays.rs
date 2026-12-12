@@ -11,6 +11,7 @@ pub struct QueueSteerPicker {
 }
 
 pub enum LocalPanel {
+    Help(super::palette::HelpPanel),
     SessionList(SessionListPanelState),
     WorktreeList(WorktreeListPanelState),
     WorktreeNamePrompt(WorktreeNamePromptState),

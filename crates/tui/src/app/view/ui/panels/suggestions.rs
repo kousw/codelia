@@ -1,4 +1,4 @@
-use crate::app::state::{active_skill_mention_token, command_suggestions, skill_suggestion_rows};
+use crate::app::state::{active_skill_mention_token, skill_suggestion_rows};
 use crate::app::AppState;
 
 use super::types::PanelView;
@@ -50,6 +50,23 @@ pub(super) fn build_queue_panel_view(app: &AppState) -> Option<PanelView> {
         });
     }
     if app.pending_prompt_queue.is_empty() && app.in_flight_steers.is_empty() {
+        if let Some(text) = app
+            .recovered_drafts
+            .front()
+            .filter(|_| app.input.buffer.is_empty())
+        {
+            return Some(PanelView {
+                title: Some(format!(
+                    "Saved ({}) · /queue edit · /queue discard",
+                    app.recovered_drafts.len()
+                )),
+                lines: vec![text.lines().next().unwrap_or_default().to_string()],
+                header_index: None,
+                selected: None,
+                wrap_lines: false,
+                tail_pinned_from: None,
+            });
+        }
         return None;
     }
 
@@ -105,44 +122,81 @@ pub(super) fn build_queue_panel_view(app: &AppState) -> Option<PanelView> {
 }
 
 pub(super) fn build_command_panel_view(app: &AppState) -> Option<PanelView> {
-    let text = app.input.current();
-    let token = text.trim_start();
-    if !token.starts_with('/') || token.chars().any(char::is_whitespace) {
+    if app.queue_picker_focused() {
         return None;
     }
-
-    let matches = command_suggestions(token, COMMAND_PANEL_LIMIT);
-    let mut lines = matches
+    let menu = app.command_menu()?;
+    let selected = app.menu_focus.selected.filter(|i| *i < menu.choices.len());
+    let offset = selected.map_or(0, |i| (i + 1).saturating_sub(COMMAND_PANEL_LIMIT));
+    let mut lines = menu
+        .choices
         .iter()
-        .map(|spec| format!("{:<16} {}", spec.command, spec.label))
+        .skip(offset)
+        .take(COMMAND_PANEL_LIMIT)
+        .map(|item| format!("{:<16} {}", item.token, item.label))
         .collect::<Vec<_>>();
-    let detail = match matches.as_slice() {
-        [] => {
-            lines.push("No matching command".into());
-            None
-        }
-        [only] => Some(*only),
-        _ => matches.iter().copied().find(|spec| spec.command == token),
+    let title = if lines.is_empty() && menu.usage.is_some() {
+        "Usage · Esc hide"
+    } else if lines.is_empty() {
+        lines.push("No matching command".into());
+        "See /help for all commands"
+    } else if menu.argument {
+        "↑↓ choose · Tab fill · Esc hide"
+    } else if selected.is_some() {
+        "↑↓ choose · Tab fill · Enter run"
+    } else if menu.choices.len() == 1 {
+        "Tab complete · /help details"
+    } else {
+        "↑↓ choose · Tab fill · /help search"
     };
-    if let Some(spec) = detail.filter(|spec| spec.usage != spec.command) {
-        lines.push(spec.usage.to_string());
+    if let Some(usage) = menu.usage {
+        lines.push(usage.into())
     }
-
     Some(PanelView {
-        title: Some(
-            match matches.len() {
-                0 => "See /help for all commands",
-                1 => "Tab to complete · /help for details",
-                _ => "Type to filter · /help for all commands",
-            }
-            .into(),
-        ),
+        title: Some(title.into()),
         lines,
         header_index: None,
-        selected: None,
-        wrap_lines: detail.is_some(),
+        selected: selected.map(|i| i - offset),
+        wrap_lines: menu.usage.is_some(),
         tail_pinned_from: None,
     })
+}
+
+pub(super) fn help_view(panel: &crate::app::state::ui::palette::HelpPanel) -> PanelView {
+    let entries = panel.entries();
+    let kind = if panel.shortcuts { "Keys" } else { "Commands" };
+    let other = if panel.shortcuts { "commands" } else { "keys" };
+    let mut lines = Vec::new();
+    let title;
+    let mut selected = None;
+    if panel.detail {
+        title = "↑↓ browse · Esc back".to_string();
+        if let Some(entry) = entries.get(panel.selected) {
+            lines.extend(entry.detail.lines().map(str::to_owned));
+        }
+    } else {
+        let search = if panel.query.is_empty() {
+            "Type to search"
+        } else {
+            &panel.query
+        };
+        title = format!("{kind} · {search} · Tab {other} · Esc close");
+        lines.push("↑↓ browse · Enter details".to_string());
+        lines.extend(entries.iter().map(|e| format!("{:<16} {}", e.key, e.label)));
+        if entries.is_empty() {
+            lines.push("No matches".into())
+        } else {
+            selected = Some(panel.selected + 1)
+        }
+    }
+    PanelView {
+        title: Some(title),
+        lines,
+        header_index: (!panel.detail).then_some(0),
+        selected,
+        wrap_lines: panel.detail,
+        tail_pinned_from: None,
+    }
 }
 
 pub(super) fn build_skill_suggestion_panel_view(app: &AppState) -> Option<PanelView> {
@@ -239,8 +293,15 @@ mod tests {
         app.input.set_from("/model");
         let model = build_command_panel_view(&app).unwrap();
         assert!(model.lines.iter().any(|line| line.contains("[--session]")));
-        app.input.set_from("/session ");
+        app.input.set_from("/steer ");
+        let freeform = build_command_panel_view(&app).unwrap();
+        assert_eq!(freeform.lines, ["/steer <text>"]);
+        app.input.set_from("/steer new prompt");
         assert!(build_command_panel_view(&app).is_none());
+        app.input.set_from("/session ");
+        let args = build_command_panel_view(&app).unwrap();
+        assert!(args.lines[0].starts_with("list"));
+        assert!(args.lines.iter().any(|row| row.starts_with("archive")));
     }
 
     fn queued(id: &str, preview: &str) -> PendingPromptRun {

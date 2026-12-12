@@ -21,7 +21,7 @@ until a replacement measurement arrives or logout clears the session. No diagnos
 no valid measurement has been recorded yet, TPS is hidden (an unavailable response
 does not clear an earlier measurement). Hidden reasoning and stream
 buffering can affect comparisons between models. For live telemetry and TUI
-rendering metrics, press `Alt+H` to cycle the 1-line bar (`Info` → `Telemetry` → `Help`),
+rendering metrics, press `Alt+T` to switch between `Info` and `Telemetry`, or
 `Alt+P` (or `/perf`) to toggle the one-line live footer bar. It shows speed, cache
 read ratio and cost when available and space permits. Run `/stats` (`/diag`)
 for a scrollable breakdown, including rendering and memory metrics.
@@ -32,6 +32,8 @@ Basic input behavior:
 - `Enter` sends the current composer input (or queues/steers when a run is active)
 - `Shift+Enter` inserts a newline when supported
 - `Ctrl+J` inserts a newline reliably across terminals
+- During a run, `Esc` requests a stop and keeps your draft. When idle, `Esc` hides suggestions first, then clears the draft. Press `Ctrl+Z` in the empty composer to restore the last cleared draft, including files that finished loading.
+- `Alt+H` opens keyboard shortcuts. Type to filter, press `Tab` for commands, or `Esc` to return to your draft.
 - During an active run, press `Alt+Q` (or enter `/queue pick`), use `↑`/`↓` to highlight a queued message, then press `Enter` to steer. `Esc` returns to your draft.
 - `Alt+M` toggles whether `Enter` during an active run queues or steers
 - `Alt+V` inserts a clipboard image or files copied in your file manager at the cursor.
@@ -52,12 +54,18 @@ Open the failing test, explain the bug, and propose the smallest fix.
 
 Slash commands are part of the normal TUI workflow.
 Type `/` for a short list of commands. Keep typing to narrow the matches.
-For example, `/se` shows the arguments for `/session`. Press `Tab` to complete it.
+Use `↑` and `↓` to select a command, then `Tab` to fill it in or `Enter` to run it.
+Try `/se` then `Tab` to see session actions. Select `list` with `↓` and `Tab`,
+then choose `--all`. When several choices share a prefix, `Tab` fills just
+the shared part. Press `Esc` to hide suggestions and browse input history
+with the arrow keys. Pressing `Enter` on a highlighted argument fills it in.
+Press `Enter` again to run the command.
 
 Common commands:
-- `/help` — print all commands with their arguments and descriptions in the log
+- `/help` — search commands and press `Enter` for usage and details
 - `/steer <text>` — inject a mid-run steer message at the next safe step (falls back to queue if the run ends first)
 - `/queue [mode [queue|steer|toggle]|steer [id|index]|...]` — inspect queued prompts, switch active-run `Enter` mode, or promote a queued item to a steer
+- `/queue edit` — after a missing-session error, review the oldest unsent message in the composer. Reattach files and rerun any shell commands as needed. Only text is kept, in memory, with no automatic retry. Use `/queue discard` to drop one message.
 - `/goal [objective]` — set a session goal or inspect its state
 - `/worktree` — list, open, inspect, create, remove, or prune Git worktrees
 - `/model [provider/]name` — switch model or open the picker
@@ -94,8 +102,8 @@ Use `/goal` to see the full objective, stop reason and measured token usage.
 
 - The local TUI yields to queued prompts before continuing. Each activation
   allows up to three automatic starts, including the initial start.
-- `/goal pause` lets the current run finish. `Esc` with the composer empty
-  pauses the goal and interrupts its current or starting run.
+- `/goal pause` lets the current run finish. During a goal run, `Esc`
+  pauses the goal and interrupts the run while preserving the draft.
 - `/goal resume` starts another activation. Reopening a session displays the
   saved goal and waits for this command.
 - `/goal budget 50000` sets a threshold for subsequent runs. It counts

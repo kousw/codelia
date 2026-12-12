@@ -12,6 +12,11 @@ pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
         None if run_status == "awaiting_ui" => "● awaiting input".to_string(),
         None => format!("● {run_status}"),
     };
+    if app.is_running() && app.runtime_info.active_run_id.is_some() {
+        label.push_str(" · Esc stop");
+    } else if app.cleared_draft.is_some() && app.input.buffer.is_empty() {
+        label.push_str(" · Ctrl+Z restore draft");
+    }
     if app.streamed_completion && !app.is_running() {
         if let Some(duration) = app.run_duration() {
             label.push_str(&format!(" · {:.1}s", duration.as_secs_f64()));
@@ -155,6 +160,7 @@ pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
                 .map(|value| format!("{value:.1}"))
                 .unwrap_or_else(|| "-".to_string());
             segments.push(format!("tps: {tps}"));
+            segments.push("Alt+T info".to_string());
             if let Some(ttft) = app.telemetry.last_ttft_ms() {
                 segments.push(format!("ttft: {}", format_compact_ms(ttft)));
             } else if let Some(lat) = app.telemetry.last_latency_ms() {
@@ -183,30 +189,6 @@ pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
             segments.push("Alt+P perf".to_string());
             segments.push("/stats".to_string());
             segments.push("Alt+H help".to_string());
-        }
-        StatusLineMode::Help => {
-            segments.push("! at empty input: bang mode".to_string());
-            segments.push("Esc/Backspace at empty: exit !mode".to_string());
-            segments.push("Ctrl+J/Shift+Enter newline".to_string());
-            segments.push("Alt+V paste image/files".to_string());
-            segments.push("Alt+I preview image".to_string());
-            segments.push("Alt+P perf bar".to_string());
-            segments.push("/stats telemetry".to_string());
-            segments.push("Alt+M toggle queue/steer".to_string());
-            if app.steerable_run_id().is_some() && app.steerable_prompts().next().is_some() {
-                segments.push("Alt+Q select queued prompt".to_string());
-            }
-            segments.push("Drag log select/copy (alternate)".to_string());
-            segments.push(format!(
-                "F2 mouse: {}",
-                if app.mouse_capture_enabled {
-                    "on"
-                } else {
-                    "off"
-                }
-            ));
-            segments.push("Ctrl+C cancel/quit".to_string());
-            segments.push("Alt+H info".to_string());
         }
     }
     let status_text = segments.join("  •  ");
@@ -394,6 +376,32 @@ mod tests {
     }
 
     #[test]
+    fn perf_footer_keeps_metric_order_and_fills_gaps_with_shorter_values() {
+        use crate::app::state::telemetry::tests::{sample_metrics, sample_summary};
+        let mut app = AppState {
+            debug_perf_enabled: true,
+            ..Default::default()
+        };
+        app.telemetry.record_metrics(sample_metrics(
+            1,
+            600,
+            Some(0.01),
+            Some(sample_summary(1, 1200, Some(0.01))),
+        ));
+        app.perf
+            .record_frame(Duration::from_millis(3), Duration::from_millis(1));
+        let prefix = "50.0 tok/s  cache 60%  cost $0.010  ";
+        let full = format!("{prefix}frame p95 3.0ms  TTFT 250ms  in 1.0k out 200  /stats");
+        let narrow = format!("{prefix}TTFT 250ms  /stats");
+        for expected in [full, narrow, format!("{prefix}/stats")] {
+            assert_eq!(
+                build_debug_perf_line(&app, expected.len()).to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn status_line_telemetry_mode_displays_compact_metrics() {
         let mut app = AppState {
             status_line_mode: StatusLineMode::Telemetry,
@@ -403,6 +411,7 @@ mod tests {
         app.context_left_percent = Some(64);
         let text = build_status_line(&app).to_string();
         assert!(text.contains("tps: 51.4"));
+        assert!(text.contains("Alt+T info"));
         assert!(text.contains("ctx: 64%"));
         assert!(text.contains("Alt+P perf"));
         assert!(text.contains("/stats"));
@@ -480,9 +489,9 @@ mod tests {
     }
 
     #[test]
-    fn selection_notice_is_visible_in_help_mode() {
+    fn selection_notice_is_visible_in_telemetry_mode() {
         let app = AppState {
-            status_line_mode: StatusLineMode::Help,
+            status_line_mode: StatusLineMode::Telemetry,
             selection_notice: Some("Copy failed: unavailable".to_string()),
             ..AppState::default()
         };

@@ -61,6 +61,8 @@ The queue command surface is:
 
 - `/queue`
   - show queue summary and first N entries (`id`, preview, age)
+- `/queue edit` and `/queue discard`
+  - review or drop the oldest recovered message after a missing-session rejection
 - `/queue retry`
   - resume dispatch of the first paused item (a file Steer can pause behind an ordinary queued prompt), retaining its original payload
 - `/queue cancel`
@@ -74,7 +76,7 @@ If queue is empty, commands return a status line (`queue is empty`).
 
 ### 4.4 Interaction with run cancellation
 
-- Existing `Esc` / `Ctrl+C` active-run cancel behavior remains unchanged.
+- `Esc` and `Ctrl+C` request cancellation of the active run while preserving unsent input.
 - Cancelling the active run does not clear queued prompts.
 - Queue is controlled explicitly via `/queue retry|cancel|clear`.
 
@@ -136,12 +138,16 @@ When dispatching queued item:
    - mark status `starting/running`.
 4. On a `runtime busy` RPC response, restore the item to the queue front and
    retry with backoff. After five failed attempts, keep it paused at the front.
-5. On a send failure, another RPC error, or a response without a run ID, retain
+5. On `SESSION_NOT_FOUND`, recover unsent text as described below.
+6. On a send failure, another RPC error, or a response without a run ID, retain
    the item and pause immediately. The run outcome can be uncertain; inspect
    whether it started before explicitly retrying.
 
 ### 6.3 Recovery behavior
 
+- While `session.open` is pending, keep manual submissions in the composer and suspend queue dispatch. If the selected session is missing, clear the requested ID immediately and hold queued text for review. A failed resume with an unconfirmed binding also moves the initial launch prompt to recovery so it cannot automatically run in a different session.
+- A `run.start` rejection with `SESSION_NOT_FOUND` moves the rejected prompt and remaining queue to a separate in-memory list in FIFO order. Keep display text only and drop old uploads and shell results. Never automatically replay these messages. `/queue edit` restores the oldest text for review and `/queue discard` drops one. A session-clearing logout clears this list.
+- When the missing session was bound, the next explicit submission can start fresh. If the requested ID has no confirmed binding, require a successful `/session` selection or restart to avoid falling back to another conversation.
 - Paused items retain their input and attachments; `/queue` labels the head as
   paused. `/queue retry` resets its attempt count, and `/queue cancel` removes
   it so the next item can proceed.

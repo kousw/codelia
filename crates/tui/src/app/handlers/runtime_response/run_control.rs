@@ -268,8 +268,12 @@ pub(crate) fn handle_run_start_response(app: &mut AppState, response: RpcRespons
             .get("message")
             .and_then(|value| value.as_str())
             .unwrap_or("run.start rpc error");
-        let retry_safe =
-            error.get("code").and_then(Value::as_i64) == Some(rpc_error_code::RUNTIME_BUSY);
+        let code = error.get("code").and_then(Value::as_i64);
+        if code == Some(rpc_error_code::SESSION_NOT_FOUND) {
+            crate::app::handlers::command::recovery::session_missing(app);
+            return false;
+        }
+        let retry_safe = code == Some(rpc_error_code::RUNTIME_BUSY);
         requeue_dispatching_prompt(app, reason, retry_safe);
         push_rpc_error(app, "run.start", &error);
         return false;
@@ -442,6 +446,7 @@ pub(super) fn handle_logout_response(app: &mut AppState, response: RpcResponse) 
         return;
     }
     if session_cleared {
+        app.recovered_drafts.clear();
         app.discard_composer_attachments();
         app.runtime_info.attachment_session_epoch += 1;
         app.runtime_info.session_id = None;

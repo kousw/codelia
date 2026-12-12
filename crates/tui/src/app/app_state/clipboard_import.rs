@@ -164,6 +164,11 @@ impl AppState {
         self.prune_stale_attachment_tokens();
     }
 
+    pub(super) fn cancel_pending_imports(&mut self) {
+        self.clipboard_import.cancel_missing(|_| false);
+        self.prune_stale_attachment_tokens();
+    }
+
     fn prune_stale_attachment_tokens(&mut self) {
         for (id, range) in token_spans(&self.input, &self.composer_nonce)
             .into_iter()
@@ -179,10 +184,11 @@ impl AppState {
     }
 
     pub fn discard_composer_attachments(&mut self) {
-        self.clipboard_import.cancel_missing(|_| false);
+        self.cleared_draft = None;
+        self.menu_focus = Default::default();
         self.pending_image_attachments.clear();
         self.pending_staged_attachments.clear();
-        self.prune_stale_attachment_tokens();
+        self.cancel_pending_imports();
         self.input.history_saved = None;
         self.input.history_index = None;
         self.composer_nonce = new_composer_nonce();
@@ -199,6 +205,23 @@ mod tests {
         let file =
             StagedAttachment::from_bytes(name.into(), b"first line".to_vec(), "file").unwrap();
         app.complete_clipboard_import(marker, Ok(ImportedBatch::Files(vec![file])));
+    }
+
+    #[test]
+    fn undo_restores_ready_files_and_expires_on_session_change() {
+        let mut app = AppState::default();
+        let marker = make_attachment_token(&app.composer_nonce, "paste-1");
+        app.input.set_from(&format!("read {marker}"));
+        complete(&mut app, "paste-1", "file.txt");
+        let text = app.input.current();
+        app.clear_idle_draft();
+        assert!(app.pending_staged_attachments.is_empty());
+        assert!(app.restore_idle_draft());
+        assert_eq!(app.input.current(), text);
+        assert_eq!(app.referenced_attachment_count(), 1);
+        app.clear_idle_draft();
+        app.reset_for_session_change();
+        assert!(!app.restore_idle_draft());
     }
 
     #[test]

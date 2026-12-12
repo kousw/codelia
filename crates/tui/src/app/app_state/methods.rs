@@ -189,8 +189,7 @@ impl AppState {
     pub fn toggle_status_line_mode(&mut self) {
         self.status_line_mode = match self.status_line_mode {
             StatusLineMode::Info => StatusLineMode::Telemetry,
-            StatusLineMode::Telemetry => StatusLineMode::Help,
-            StatusLineMode::Help => StatusLineMode::Info,
+            StatusLineMode::Telemetry => StatusLineMode::Info,
         };
     }
 

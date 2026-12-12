@@ -1,3 +1,4 @@
+mod palette;
 use crate::app::effect::Effect;
 use crate::app::handlers::confirm::handle_confirm_key;
 use crate::app::handlers::{self, panels, worktree};
@@ -23,6 +24,18 @@ use std::time::{Duration, Instant};
 
 const SHIFT_ENTER_BACKSLASH_WINDOW: Duration = Duration::from_millis(80);
 
+fn request_cancel(app: &mut AppState, tx: &mut dyn RuntimeTx, run_id: &str, notice: &str) {
+    if let Err(error) =
+        handlers::send_tracked_rpc(&mut app.rpc_pending, tx, PendingRpc::RunCancel, |tx, id| {
+            send_run_cancel(tx, id, run_id, Some("user interrupted"))
+        })
+    {
+        app.push_error_report("send error", error.to_string());
+    } else {
+        app.push_line(LogKind::Status, notice);
+    }
+}
+
 pub(crate) fn handle_ctrl_c(app: &mut AppState, tx: &mut dyn RuntimeTx) -> bool {
     if app.rpc_pending.has_slot(PendingRpcSlot::RunCancel) {
         app.push_line(
@@ -37,17 +50,12 @@ pub(crate) fn handle_ctrl_c(app: &mut AppState, tx: &mut dyn RuntimeTx) -> bool 
     }
 
     if let Some(run_id) = app.runtime_info.active_run_id.clone() {
-        let id = tx.next_id();
-        app.rpc_pending.insert(id.clone(), PendingRpc::RunCancel);
-        if let Err(error) = send_run_cancel(tx, &id, &run_id, Some("user interrupted")) {
-            app.rpc_pending.remove_slot(PendingRpcSlot::RunCancel);
-            app.push_error_report("send error", error.to_string());
-        } else {
-            app.push_line(
-                LogKind::Status,
-                "Cancel requested (Ctrl+C again quickly to force quit)",
-            );
-        }
+        request_cancel(
+            app,
+            tx,
+            &run_id,
+            "Cancel requested (Ctrl+C again quickly to force quit)",
+        );
         return true;
     }
 
@@ -186,7 +194,13 @@ pub(crate) fn handle_main_key(
     if !is_plain_backslash && !is_plain_enter {
         app.pending_shift_enter_backslash = None;
     }
-    match (key, modifiers) {
+    if palette::command_key(app, key, modifiers) {
+        return true;
+    }
+    // Moving the caret, browsing history and toggling UI settings are not edits.
+    // Character edits insert or remove codepoints. Tab can replace a token.
+    let before_len = app.input.buffer.len();
+    let handled = match (key, modifiers) {
         (KeyCode::Char('q'), KeyModifiers::ALT) => {
             handlers::open_queue_steer_picker(app);
             true
@@ -203,7 +217,17 @@ pub(crate) fn handle_main_key(
             }
             true
         }
-        (KeyCode::Char('h'), mods) if mods.contains(KeyModifiers::ALT) => {
+        (KeyCode::Char('h'), KeyModifiers::ALT) => {
+            app.overlays.local_panel = Some(LocalPanel::Help(
+                crate::app::state::ui::palette::HelpPanel {
+                    shortcuts: true,
+                    ..Default::default()
+                },
+            ));
+            true
+        }
+        (KeyCode::Char('z'), KeyModifiers::CONTROL) => app.restore_idle_draft(),
+        (KeyCode::Char('t'), KeyModifiers::ALT) => {
             app.toggle_status_line_mode();
             true
         }
@@ -240,39 +264,42 @@ pub(crate) fn handle_main_key(
             true
         }
         (KeyCode::Esc, _) => {
+            let running = app.is_running()
+                || app.rpc_pending.has_slot(PendingRpcSlot::RunStart)
+                || app.runtime_info.active_run_id.is_some();
             if app.clear_text_selection() {
                 true
             } else if app.scroll_from_bottom > 0 {
                 app.scroll_from_bottom = 0;
                 true
-            } else if app.bang_input_mode
-                && app.input.buffer.is_empty()
-                && app.pending_image_attachments.is_empty()
+            } else if app.rpc_pending.has_slot(PendingRpcSlot::RunCancel)
+                || ((running || (app.input.buffer.is_empty() && !app.bang_input_mode))
+                    && crate::app::goal::pause(app, tx, true))
             {
+                true
+            } else if running {
+                if let Some(run_id) = app.runtime_info.active_run_id.clone() {
+                    request_cancel(app, tx, &run_id, "Cancel requested (Esc)");
+                } else {
+                    app.push_line(
+                        LogKind::Status,
+                        "Starting run. Press Esc once it is running.",
+                    );
+                }
+                true
+            } else if app.command_menu().is_some() {
+                app.menu_focus.selected = None;
+                app.menu_focus.dismissed = true;
+                true
+            } else if !app.input.buffer.is_empty()
+                || !app.pending_image_attachments.is_empty()
+                || !app.pending_staged_attachments.is_empty()
+            {
+                app.clear_idle_draft();
+                true
+            } else if app.bang_input_mode {
                 app.bang_input_mode = false;
                 true
-            } else if !app.input.current().is_empty() || !app.pending_image_attachments.is_empty() {
-                app.clear_composer();
-                true
-            } else if crate::app::goal::pause(app, tx, true) {
-                true
-            } else if app.is_running() {
-                if app.rpc_pending.has_slot(PendingRpcSlot::RunCancel) {
-                    true
-                } else if let Some(run_id) = app.runtime_info.active_run_id.clone() {
-                    let id = tx.next_id();
-                    app.rpc_pending.insert(id.clone(), PendingRpc::RunCancel);
-                    if let Err(error) = send_run_cancel(tx, &id, &run_id, Some("user interrupted"))
-                    {
-                        app.rpc_pending.remove_slot(PendingRpcSlot::RunCancel);
-                        app.push_error_report("send error", error.to_string());
-                    } else {
-                        app.push_line(LogKind::Status, "Cancel requested (Esc)");
-                    }
-                    true
-                } else {
-                    false
-                }
             } else {
                 false
             }
@@ -336,7 +363,15 @@ pub(crate) fn handle_main_key(
             true
         }
         _ => handle_composer_edit(app, key, modifiers),
+    };
+    if !matches!(key, KeyCode::Up | KeyCode::Down)
+        && (app.input.buffer.len() != before_len || (key == KeyCode::Tab && handled))
+    {
+        app.menu_focus = Default::default();
+    } else if app.input.cursor != app.input.buffer.len() {
+        app.menu_focus.selected = None;
     }
+    handled
 }
 
 fn handle_composer_edit(app: &mut AppState, key: KeyCode, modifiers: KeyModifiers) -> bool {
@@ -394,7 +429,10 @@ pub(crate) fn handle_paste(app: &mut AppState, text: &str, startup_pending: bool
             }
             &mut prompt.input
         }
-        PasteTarget::Composer => &mut app.input,
+        PasteTarget::Composer => {
+            app.menu_focus = Default::default();
+            &mut app.input
+        }
     };
     input.insert_str(&cleaned);
     true
@@ -706,6 +744,7 @@ pub(crate) fn handle_non_main_key(
     }
 
     match &app.overlays.local_panel {
+        Some(LocalPanel::Help(_)) => palette::help_key(app, key, modifiers),
         Some(LocalPanel::SessionList(_)) => panels::handle_session_list_panel_key(app, key, tx),
         Some(LocalPanel::WorktreeList(_)) => Some(worktree::handle_list_key(app, key, tx)),
         Some(LocalPanel::WorktreeNamePrompt(_)) => {

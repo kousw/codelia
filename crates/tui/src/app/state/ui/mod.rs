@@ -2,14 +2,15 @@ mod composer;
 mod dialogs;
 mod model;
 mod overlays;
+pub(crate) mod palette;
 mod panels;
 mod skills;
 mod status;
 mod theme;
 
 pub(crate) use composer::{
-    active_skill_mention_token, command_help_rows, command_suggestions, complete_skill_mention,
-    complete_slash_command, is_known_command, skill_suggestion_rows, unknown_command_message,
+    active_skill_mention_token, complete_skill_mention, complete_slash_command, is_known_command,
+    skill_suggestion_rows, unknown_command_message,
 };
 pub use dialogs::{
     ConfirmDialogState, ConfirmMode, ConfirmSlot, PickDialogItem, PromptDialogState, PromptSlot,

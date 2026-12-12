@@ -488,20 +488,16 @@ mod tests {
     }
 
     #[test]
-    fn alt_h_cycles_info_telemetry_help() {
+    fn alt_t_toggles_compact_telemetry() {
         let mut tx = MockRuntimeTx::default();
         let mut app = AppState::default();
         let mut effects = Vec::new();
         assert_eq!(app.status_line_mode, StatusLineMode::Info);
 
-        for expected in [
-            StatusLineMode::Telemetry,
-            StatusLineMode::Help,
-            StatusLineMode::Info,
-        ] {
+        for expected in [StatusLineMode::Telemetry, StatusLineMode::Info] {
             assert!(handle_main_key(
                 &mut app,
-                KeyCode::Char('h'),
+                KeyCode::Char('t'),
                 KeyModifiers::ALT,
                 &mut tx,
                 &mut effects,

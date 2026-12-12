@@ -94,7 +94,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`auth.md`](./auth.md) | Mixed | Implemented auth flows and planned work |
 | [`session-store.md`](./session-store.md) | Implemented | Original messages, active context, event compression, opt-in dumps and independent usage |
 | [`conversation-archive.md`](./conversation-archive.md) | Implemented | Original-message journal, active checkpoints and autonomous retrieval |
-| [`llm-call-diagnostics.md`](./llm-call-diagnostics.md) | Implemented | Always-on `run.metrics`/`run.summary`, `telemetry.get`, `Alt+H`/`Alt+P`/`/stats` telemetry UI, and `--diagnostics` transcript expansion |
+| [`llm-call-diagnostics.md`](./llm-call-diagnostics.md) | Implemented | Always-on `run.metrics`/`run.summary`, `telemetry.get`, `Alt+T`/`Alt+P`/`/stats` telemetry UI, and `--diagnostics` transcript expansion |
 | [`langfuse-observability.md`](./langfuse-observability.md) | Proposed | Optional Langfuse tracing |
 | [`startup-execution-environment-meta.md`](./startup-execution-environment-meta.md) | Implemented | Startup environment metadata |
 | [`shell-background-execution.md`](./shell-background-execution.md) | Implemented | Background shell task behavior |
