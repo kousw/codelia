@@ -1,3 +1,4 @@
+mod coda;
 mod constants;
 mod image_preview;
 mod input;
@@ -327,7 +328,9 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
     };
     if run_area.height > 0 {
         let line = build_run_line(app, usize::from(run_area.width));
+        let occupied = line.width();
         f.render_widget(Paragraph::new(Text::from(vec![line])), run_area);
+        coda::draw(f, app, run_area, occupied);
     }
 
     let status_area = Rect {

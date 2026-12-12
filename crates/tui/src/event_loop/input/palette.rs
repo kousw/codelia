@@ -128,6 +128,20 @@ mod tests {
     }
 
     #[test]
+    fn f3_only_toggles_the_local_cat() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("draft");
+        for visible in [false, true] {
+            press(&mut app, &mut tx, KeyCode::F(3), KeyModifiers::NONE);
+            assert_eq!(app.show_coda, visible);
+            assert_eq!(app.input.current(), "draft");
+            assert!(app.log.is_empty());
+            assert!(tx.sent.is_empty());
+        }
+    }
+
+    #[test]
     fn esc_preserves_draft_while_starting_running_and_cancelling() {
         let mut app = AppState::default();
         let mut tx = MockRuntimeTx::default();

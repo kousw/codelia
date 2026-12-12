@@ -209,6 +209,10 @@ pub(crate) fn handle_main_key(
             crate::app::handlers::image_preview::preview_composer_image(app);
             true
         }
+        (KeyCode::F(3), KeyModifiers::NONE) => {
+            app.show_coda = !app.show_coda;
+            true
+        }
         (KeyCode::F(2), _) => {
             app.mouse_capture_enabled = !app.mouse_capture_enabled;
             effects.push(Effect::SetMouseCapture(app.mouse_capture_enabled));

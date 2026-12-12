@@ -88,19 +88,20 @@ impl Backend for RecordingBackend {
 #[test]
 fn inline_native_scrollback_ansi_capture() {
     let mut captures = Vec::new();
-    for (height, batch_size, preview) in [
-        (12, 80, false),
-        (24, 80, false),
-        (12, 30, false),
-        (24, 30, false),
-        (12, 1, false),
-        (24, 1, false),
-        (12, 80, true),
-        (24, 80, true),
-        (12, 30, true),
-        (24, 30, true),
-        (12, 1, true),
-        (24, 1, true),
+    for (cols, height, batch_size, preview) in [
+        (40, 12, 80, false),
+        (40, 24, 80, false),
+        (40, 12, 30, false),
+        (40, 24, 30, false),
+        (40, 12, 1, false),
+        (40, 24, 1, false),
+        (40, 12, 80, true),
+        (40, 24, 80, true),
+        (40, 12, 30, true),
+        (40, 24, 30, true),
+        (40, 12, 1, true),
+        (40, 24, 1, true),
+        (64, 24, 1, false),
     ] {
         let mut writer = CaptureWriter::default();
         writer
@@ -108,7 +109,7 @@ fn inline_native_scrollback_ansi_capture() {
             .unwrap();
         let backend = RecordingBackend {
             inner: CrosstermBackend::new(writer.clone()),
-            size: Size::new(40, height),
+            size: Size::new(cols, height),
             cursor: Position::new(0, 2),
         };
         let mut terminal = Terminal::with_options(
@@ -199,12 +200,22 @@ fn inline_native_scrollback_ansi_capture() {
             }),
             "CSI S is not a native-scrollback insertion primitive"
         );
+        // At 64 columns Coda is visible above the draft. Check that the
+        // native history contains only the transcript after repeated inserts.
+        let (run, face) = if cols == 64 {
+            (
+                format!("{:<54}/\\_/\\", "● idle"),
+                format!("{:>60}", "(=o.o=)"),
+            )
+        } else {
+            ("● idle".into(), String::new())
+        };
         captures.push(
-            serde_json::json!({ "cols": 40, "rows": height, "data": data,
+            serde_json::json!({ "cols": cols, "rows": height, "data": data,
             "prefix": ["SHELL-PREFIX-A", "SHELL-PREFIX-B"], "expected": expected,
               "composer": composer, "batch_size": batch_size, "image_preview": preview,
             // Declarative fixture expectations, not captured from the rendered buffer.
-            "footer": ["\u{25cf} idle", "", "", format!("  > {composer}"), "", "model: -/- [-]  \u{2022}  Alt+H help"],
+            "footer": [run, face, "", format!("  > {composer}"), "", "model: -/- [-]  \u{2022}  Alt+H help"],
             "composer_column": 4,
             "styled_rows": (0..80).filter(|i| i % 4 == 1).map(|i| i + 2).collect::<Vec<_>>() }),
         );
