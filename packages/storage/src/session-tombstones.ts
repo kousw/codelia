@@ -53,7 +53,7 @@ export class SessionDeletedError extends Error {
 
 /**
  * The regular log writer starts asynchronously after admission. Protect the
- * interval from resume through the last checkpoint, including any setup waits.
+ * interval from admission through the last checkpoint, including any setup waits.
  * Publish under the same SQLite write lock as deletion's live-writer check.
  */
 export async function acquireSessionRunGuard(
@@ -80,10 +80,26 @@ export async function acquireSessionRunGuard(
 		});
 		published = true;
 		db.exec("COMMIT");
-		return () => unlinkSync(marker);
+		return () => {
+			if (!published) return;
+			unlinkSync(marker);
+			published = false;
+		};
 	} catch (error) {
-		db.exec("ROLLBACK");
-		if (published) unlinkSync(marker);
+		try {
+			db.exec("ROLLBACK");
+		} catch {
+			// COMMIT can already have closed the transaction. Preserve the
+			// admission failure and still clean up our own marker.
+		}
+		if (published) {
+			try {
+				unlinkSync(marker);
+			} catch {
+				// A leftover live marker conservatively blocks deletion until exit.
+				// Preserve the original storage error for the caller.
+			}
+		}
 		throw error;
 	}
 }

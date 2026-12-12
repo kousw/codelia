@@ -509,10 +509,11 @@ export class SessionStateStoreImpl
 					await fs.readFile(this.resolveMessagePath(sessionId), "utf8"),
 				);
 		} catch (error) {
-			if (
-				(error as NodeJS.ErrnoException).code === "ENOENT" &&
-				row.archive_version !== 1
-			) {
+			// Deletion can commit and remove the checkpoint between the row
+			// lookup and readFile. A missing live checkpoint is still an error.
+			const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+			if (missing && isDeletedSession(db, sessionId)) return null;
+			if (missing && row.archive_version !== 1) {
 				messages = [];
 			} else {
 				this.onError?.(error, { action: "messages.load", detail: sessionId });

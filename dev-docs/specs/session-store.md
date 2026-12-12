@@ -417,9 +417,12 @@ as a model-callable tool. Archive/pin retention never deletes these records.
   shared task registry (`session_in_use`); or a live run-log writer marker for one
   of the sessions in any process sharing the store (`session_in_use`, checked
   inside the same `BEGIN IMMEDIATE` transaction that removes the rows).
-  Resuming a session publishes a live marker under that same write lock
-  before Agent setup and holds it through the final checkpoint. An idle
-  runtime with a cached Agent does not prevent deletion.
+  Both first and resumed local runs publish a live marker under that same
+  write lock before Agent setup. The marker stays through the final checkpoint
+  and goal accounting and is released before the runtime becomes idle.
+  A terminal status notification can precede these writes. An idle runtime
+  with a cached Agent does not prevent deletion. A checkpoint removed by a
+  committed delete is treated as missing. Other read errors still surface.
 - **Retired IDs**: the deletion transaction records each root and delegated
   ID in `state.db.deleted_sessions` permanently. This table contains only
   opaque identifiers. A stale save or append fails before touching files.

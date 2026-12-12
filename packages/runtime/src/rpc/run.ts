@@ -425,6 +425,13 @@ export const createRunHandlers = ({
 		});
 	};
 
+	const rejectSessionCheck = (id: string): void => {
+		sendError(id, {
+			code: RPC_ERROR_CODE.SESSION_LOAD_FAILED,
+			message: "Unable to verify session availability. Try again later.",
+		});
+	};
+
 	const handleRunStart = (
 		id: string,
 		params: RunStartParams,
@@ -439,6 +446,14 @@ export const createRunHandlers = ({
 				// marker conservatively blocks deletion until process exit.
 				log(`Session run guard cleanup failed: ${String(error)}`);
 			}
+		};
+		const finishGuardedRun = (
+			runId: string,
+			release: (() => void) | undefined,
+		) => {
+			// An observer of the idle transition must never see our guard.
+			releaseGuard(release);
+			state.finishRun(runId);
 		};
 		let admittedRunId: string | null = null;
 		let responseSent = false;
@@ -539,11 +554,16 @@ export const createRunHandlers = ({
 					return;
 				}
 			}
-			if (!freshSession && sessionStateStore instanceof SessionStateStoreImpl) {
+			if (sessionStateStore instanceof SessionStateStoreImpl) {
 				// An unsaved draft can also return null from load. Only a retired
 				// ID invalidates the bound Agent. Check again under the delete lock
 				// after loading, before any asynchronous Agent or attachment setup.
-				const release = await sessionStateStore.acquireRunGuard(sessionId);
+				let release: (() => void) | null;
+				try {
+					release = await sessionStateStore.acquireRunGuard(sessionId);
+				} catch {
+					return rejectSessionCheck(id);
+				}
 				if (!release) return rejectDeletedSession(id, sessionId);
 				releaseSession = release;
 			}
@@ -935,7 +955,8 @@ export const createRunHandlers = ({
 				if (goals && admittedGoal)
 					await goals.finish(admittedGoal, "cancelled", true);
 				activeRunAbort = null;
-				state.finishRun(runId);
+				finishGuardedRun(runId, releaseSession);
+				releaseSession = undefined;
 				return;
 			}
 			appendSession({
@@ -1514,16 +1535,14 @@ export const createRunHandlers = ({
 					if (activeRunAbort?.runId === runId) {
 						activeRunAbort = null;
 					}
-					state.finishRun(runId);
+					finishGuardedRun(runId, releaseOnCompletion);
 					if (goal) goals?.ready(goal, runId);
 				}
-			})()
-				.finally(() => releaseGuard(releaseOnCompletion))
-				.catch(() => {
-					log("run completion cleanup failed");
-					if (activeRunAbort?.runId === runId) activeRunAbort = null;
-					state.finishRun(runId);
-				});
+			})().catch(() => {
+				log("run completion cleanup failed");
+				if (activeRunAbort?.runId === runId) activeRunAbort = null;
+				finishGuardedRun(runId, releaseOnCompletion);
+			});
 		};
 		// Admission shares the state lock with idle-only management writes.
 		return serializeAdmission(async () => {
@@ -1542,7 +1561,8 @@ export const createRunHandlers = ({
 				if (admittedRunId) {
 					const runId = admittedRunId;
 					if (activeRunAbort?.runId === runId) activeRunAbort = null;
-					state.finishRun(runId);
+					finishGuardedRun(runId, releaseSession);
+					releaseSession = undefined;
 					if (responseSent) {
 						try {
 							sendRunStatus(state, runId, "error", "runtime start failed");
@@ -1784,11 +1804,15 @@ export const createRunHandlers = ({
 				return;
 			}
 			if (sessionId === state.sessionId) {
-				if (
-					sessionStateStore instanceof SessionStateStoreImpl &&
-					(await sessionStateStore.isDeleted(sessionId))
-				)
-					return rejectDeletedSession(id, sessionId);
+				if (sessionStateStore instanceof SessionStateStoreImpl) {
+					let deleted: boolean;
+					try {
+						deleted = await sessionStateStore.isDeleted(sessionId);
+					} catch {
+						return rejectSessionCheck(id);
+					}
+					if (deleted) return rejectDeletedSession(id, sessionId);
+				}
 				sendRequestResult("session.open", id, {
 					session_id: sessionId,
 				} satisfies SessionOpenResult);

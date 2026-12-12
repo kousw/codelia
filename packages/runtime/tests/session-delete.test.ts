@@ -300,18 +300,42 @@ test("an idle runtime drops its Agent after another store deletes the session", 
 			appendSession: () => {},
 			log: () => {},
 		});
+		let held = false;
+		const heldAtFinish: boolean[] = [];
+		const heldAtSave: boolean[] = [];
+		const acquire = peer.acquireRunGuard.bind(peer);
+		peer.acquireRunGuard = async (id) => {
+			const release = await acquire(id);
+			if (!release) return null;
+			held = true;
+			return () => {
+				release();
+				held = false;
+			};
+		};
+		const save = peer.save.bind(peer);
+		peer.save = async (snapshot) => {
+			heldAtSave.push(held);
+			await save(snapshot);
+		};
+		const finish = state.finishRun.bind(state);
 		const start = (text: string) =>
 			capture(async () => {
+				const finished = Promise.withResolvers<void>();
+				state.finishRun = (runId) => {
+					heldAtFinish.push(held);
+					finish(runId);
+					finished.resolve();
+				};
 				await run.handleRunStart("start", { input: { type: "text", text } });
-				const deadline = Date.now() + 3000;
-				while (state.activeRunId) {
-					if (Date.now() > deadline) throw new Error("run did not settle");
-					await Bun.sleep(5);
-				}
+				if (state.activeRunId) await finished.promise;
 			});
 		await start("original");
 		const id = state.sessionId as string;
 		await start("same session");
+		expect(heldAtFinish).toEqual([false, false]);
+		expect(heldAtSave.length).toBeGreaterThanOrEqual(2);
+		expect(heldAtSave.every(Boolean)).toBe(true);
 		expect((await sessions.load(id))?.messages).toHaveLength(4);
 		const [deleted] = await capture(() =>
 			handler("delete", { session_id: id, confirmed: true }),
@@ -375,6 +399,47 @@ test("resuming blocks deletion during setup and releases the guard on failed adm
 		expect(state.sessionId).toBeNull();
 	} finally {
 		await peer.close();
+		await sessions.close();
+	}
+});
+
+test("guard and deletion lookup failures each return a single bounded load error", async () => {
+	const { sessions } = await fixture();
+	try {
+		await saveSession(sessions, "saved");
+		const state = silentRuntime();
+		state.sessionId = "saved";
+		let attempted = false;
+		const run = createRunHandlers({
+			state,
+			sessionStateStore: sessions,
+			getAgent: async () => {
+				attempted = true;
+				throw new Error("unexpected agent lookup");
+			},
+			log: () => {},
+			appendSession: () => {},
+			runEventStoreFactory: { create: () => ({ append: async () => {} }) },
+		});
+		const fail = async (): Promise<never> => {
+			throw new Error("private store path");
+		};
+		sessions.acquireRunGuard = fail;
+		sessions.isDeleted = fail;
+		for (const action of [
+			() =>
+				run.handleRunStart("start", { input: { type: "text", text: "next" } }),
+			() => run.handleSessionOpen("open", { session_id: "saved" }),
+		]) {
+			const replies = await capture(action);
+			expect(replies).toHaveLength(1);
+			expect(replies[0].error.code).toBe(RPC_ERROR_CODE.SESSION_LOAD_FAILED);
+			expect(replies[0].error.message).not.toContain("private store path");
+			expect(state.sessionId).toBe("saved");
+			expect(state.activeRunId).toBeNull();
+		}
+		expect(attempted).toBe(false);
+	} finally {
 		await sessions.close();
 	}
 });

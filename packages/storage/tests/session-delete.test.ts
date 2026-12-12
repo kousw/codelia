@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -14,6 +14,10 @@ import {
 	SessionStateStoreImpl,
 	SessionStoreWriterImpl,
 } from "../src";
+
+import { activeRunDirectory } from "../src/run-log-paths";
+import { acquireSessionRunGuard } from "../src/session-tombstones";
+import { openSqlite } from "../src/sqlite";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -382,6 +386,64 @@ test("a later run-index backfill ignores retired IDs while indexing other sessio
 		expect(await sessions.listSessionRuns("other")).toHaveLength(1);
 		expect(await sessions.listSessionRuns("deleted")).toEqual([]);
 	} finally {
+		await sessions.close();
+	}
+});
+
+test("a checkpoint lost to concurrent deletion is missing, but unexplained loss is an error", async () => {
+	const { paths, sessions } = await fixture();
+	const peer = new SessionStateStoreImpl({ paths });
+	try {
+		await saveSession(sessions, "lost");
+		await saveSession(sessions, "deleted");
+		const [, checkpoint] = sessions.sessionFilePaths("lost");
+		await fs.unlink(checkpoint);
+		await expect(sessions.load("lost")).rejects.toMatchObject({
+			code: "ENOENT",
+		});
+		// Pause the checkpoint read after the row lookup and let another store delete it.
+		const read = spyOn(fs, "readFile").mockImplementationOnce(async () => {
+			await deleteStoredSessions({
+				paths,
+				sessions: peer,
+				sessionIds: ["deleted"],
+			});
+			throw Object.assign(new Error("checkpoint removed"), { code: "ENOENT" });
+		});
+		try {
+			expect(await sessions.load("deleted")).toBeNull();
+			expect(await sessions.isDeleted("deleted")).toBe(true);
+		} finally {
+			read.mockRestore();
+		}
+	} finally {
+		await peer.close();
+		await sessions.close();
+	}
+});
+
+test("guard cleanup survives rollback failure and repeated release", async () => {
+	const { paths, sessions } = await fixture();
+	const db = await openSqlite(":memory:");
+	try {
+		await saveSession(sessions, "held");
+		const release = await sessions.acquireRunGuard("held");
+		if (!release) throw new Error("guard not acquired");
+		release();
+		release();
+		db.exec("CREATE TABLE deleted_sessions (session_id TEXT PRIMARY KEY)");
+		const failure = new Error("commit failed");
+		const exec = db.exec;
+		db.exec = (sql) => {
+			exec(sql);
+			if (sql === "COMMIT") throw failure;
+		};
+		await expect(
+			acquireSessionRunGuard(db, paths.sessionsDir, "held"),
+		).rejects.toBe(failure);
+		expect(await fs.readdir(activeRunDirectory(paths, "held"))).toEqual([]);
+	} finally {
+		db.close();
 		await sessions.close();
 	}
 });
