@@ -38,7 +38,6 @@ const MODEL_PROVIDERS: &[&str] = &[
     "zai",
     "xai",
 ];
-const COMMAND_SUGGESTION_LIMIT: usize = 12;
 const QUEUE_PREVIEW_MAX_CHARS: usize = 72;
 const QUEUE_LIST_LIMIT: usize = 5;
 const QUEUE_EMPTY_MESSAGE: &str = "queue is empty";
@@ -226,6 +225,29 @@ mod tests {
     use crate::app::{PendingRpc, PendingRpcSlot};
     use serde_json::json;
     use std::time::Instant;
+
+    #[test]
+    fn help_includes_late_commands_and_full_usage() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("/help");
+        assert!(handle_enter(&mut app, &mut tx, &mut Vec::new()));
+        assert!(tx.sent.is_empty());
+        for usage in [
+            "/session [list",
+            "/worktree [list",
+            "/queue [pick",
+            "/stats ",
+            "/diag ",
+        ] {
+            assert!(
+                app.log
+                    .iter()
+                    .any(|line| line.plain_text().trim_start().starts_with(usage)),
+                "missing {usage}"
+            );
+        }
+    }
 
     fn queued_prompt(id: &str, attempts: u32, payload: serde_json::Value) -> PendingPromptRun {
         PendingPromptRun {

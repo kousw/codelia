@@ -1,6 +1,4 @@
-use crate::app::state::{
-    active_skill_mention_token, command_suggestion_rows, skill_suggestion_rows,
-};
+use crate::app::state::{active_skill_mention_token, command_suggestions, skill_suggestion_rows};
 use crate::app::AppState;
 
 use super::types::PanelView;
@@ -108,34 +106,41 @@ pub(super) fn build_queue_panel_view(app: &AppState) -> Option<PanelView> {
 
 pub(super) fn build_command_panel_view(app: &AppState) -> Option<PanelView> {
     let text = app.input.current();
-    let trimmed = text.trim_start();
-    if !trimmed.starts_with('/') {
-        return None;
-    }
-    if trimmed.chars().any(char::is_whitespace) {
+    let token = text.trim_start();
+    if !token.starts_with('/') || token.chars().any(char::is_whitespace) {
         return None;
     }
 
-    let token = trimmed.split_whitespace().next().unwrap_or_default();
-    if token.is_empty() {
-        return None;
-    }
-
-    let mut lines = Vec::new();
-    lines.push(format!("matching: {token}"));
-    let rows = command_suggestion_rows(token, COMMAND_PANEL_LIMIT);
-    if rows.is_empty() {
-        lines.push("No matching command. Type /help for all commands.".to_string());
-    } else {
-        lines.extend(rows);
+    let matches = command_suggestions(token, COMMAND_PANEL_LIMIT);
+    let mut lines = matches
+        .iter()
+        .map(|spec| format!("{:<16} {}", spec.command, spec.label))
+        .collect::<Vec<_>>();
+    let detail = match matches.as_slice() {
+        [] => {
+            lines.push("No matching command".into());
+            None
+        }
+        [only] => Some(*only),
+        _ => matches.iter().copied().find(|spec| spec.command == token),
+    };
+    if let Some(spec) = detail.filter(|spec| spec.usage != spec.command) {
+        lines.push(spec.usage.to_string());
     }
 
     Some(PanelView {
-        title: Some("Command suggestions".to_string()),
+        title: Some(
+            match matches.len() {
+                0 => "See /help for all commands",
+                1 => "Tab to complete · /help for details",
+                _ => "Type to filter · /help for all commands",
+            }
+            .into(),
+        ),
         lines,
-        header_index: Some(0),
+        header_index: None,
         selected: None,
-        wrap_lines: true,
+        wrap_lines: detail.is_some(),
         tail_pinned_from: None,
     })
 }
@@ -209,10 +214,34 @@ pub(super) fn build_attachment_panel_view(app: &AppState) -> Option<PanelView> {
 
 #[cfg(test)]
 mod tests {
-    use super::build_queue_panel_view;
+    use super::{build_command_panel_view, build_queue_panel_view};
     use crate::app::{AppState, PendingPromptRun};
     use serde_json::json;
     use std::time::Instant;
+
+    #[test]
+    fn command_menu_shows_brief_matches_then_usage() {
+        let mut app = AppState::default();
+        app.input.set_from("/");
+        let menu = build_command_panel_view(&app).unwrap();
+        assert_eq!(menu.lines.len(), super::COMMAND_PANEL_LIMIT);
+        assert!(!menu.wrap_lines);
+        assert!(menu
+            .lines
+            .iter()
+            .all(|row| row.starts_with('/') && row.len() <= 52));
+        assert!(menu.lines[0].contains("Manage sessions"));
+        app.input.set_from("/se");
+        let session = build_command_panel_view(&app).unwrap();
+        assert!(session.wrap_lines);
+        assert_eq!(session.lines.len(), 2);
+        assert!(session.lines[1].contains("--repo|--all"));
+        app.input.set_from("/model");
+        let model = build_command_panel_view(&app).unwrap();
+        assert!(model.lines.iter().any(|line| line.contains("[--session]")));
+        app.input.set_from("/session ");
+        assert!(build_command_panel_view(&app).is_none());
+    }
 
     fn queued(id: &str, preview: &str) -> PendingPromptRun {
         PendingPromptRun {

@@ -245,96 +245,57 @@ fn format_compact_cost(usd: f64) -> String {
     }
 }
 
-fn format_memory_mib(bytes: Option<u64>) -> String {
-    match bytes {
-        Some(value) => format!("{:.1}", value as f64 / (1024.0 * 1024.0)),
-        None => "-".to_string(),
+pub(super) fn build_debug_perf_line(app: &AppState, width: usize) -> Line<'static> {
+    if !app.debug_perf_enabled || width == 0 {
+        return Line::default();
     }
-}
-
-fn build_debug_perf_line_texts(app: &AppState) -> Vec<String> {
-    if !app.debug_perf_enabled {
-        return Vec::new();
-    }
-
+    let mut text = String::new();
+    // Reserve room for the full diagnostics shortcut. Keep each ASCII metric intact.
+    let hint = "/stats";
+    let mut add = |metric: String| {
+        if text.len() + metric.len() + 2 + hint.len() <= width {
+            text.push_str(&metric);
+            text.push_str("  ");
+        }
+    };
     let totals = app.telemetry.session_totals();
-    let tps = app
-        .telemetry
-        .last_tps()
-        .or(app.runtime_info.last_llm_tps)
-        .map(|value| format!("{value:.1}"))
-        .unwrap_or_else(|| "-".to_string());
-    let ttft = app
-        .telemetry
-        .last_ttft_ms()
-        .map(format_compact_ms)
-        .unwrap_or_else(|| "-".to_string());
-    let lat = app
-        .telemetry
-        .last_latency_ms()
-        .map(format_compact_ms)
-        .unwrap_or_else(|| "-".to_string());
-    let cache = totals
-        .cache_read_ratio()
-        .map(|pct| format!("{pct:.0}%({}/{})", totals.cache_hit_calls, totals.calls))
-        .unwrap_or_else(|| "-".to_string());
-    let mut llm_line = format!(
-        "llm tps:{tps} ttft:{ttft} lat:{lat} cache:{cache} tok:{}/{}",
-        format_compact_count(totals.input_tokens),
-        format_compact_count(totals.output_tokens),
-    );
+    if let Some(tps) = app.telemetry.last_tps().or(app.runtime_info.last_llm_tps) {
+        add(format!("{tps:.1} tok/s"));
+    }
+    if let Some(ratio) = totals.cache_read_ratio() {
+        add(format!("cache {ratio:.0}%"));
+    }
     if let Some(cost) = totals.cost_usd {
-        llm_line.push_str(&format!(" cost:{}", format_compact_cost(cost)));
+        add(format!("cost {}", format_compact_cost(cost)));
     }
-    if let Some(percent) = app.context_left_percent {
-        llm_line.push_str(&format!(" ctx:{percent}%"));
+    if app.perf.redraw_count > 0 {
+        add(format!("frame p95 {:.1}ms", app.perf.frame.p95_ms()));
     }
-
-    let perf = &app.perf;
-    let total_memory = perf
-        .tui_rss_bytes
-        .and_then(|tui| perf.runtime_rss_bytes.map(|rt| tui.saturating_add(rt)));
-    let tui_line = format!(
-        "tui frame:{:.1}/{:.1}ms draw:{:.1}/{:.1}ms flush:{:.1}ms wrap:{:.0}%(m:{:.1}ms) slow:{}/{} mem:{}+{}={}MiB",
-        perf.frame.last_ms(),
-        perf.frame.p95_ms(),
-        perf.draw.last_ms(),
-        perf.draw.p95_ms(),
-        perf.stream_flush.last_ms(),
-        perf.wrap_hit_rate(),
-        perf.wrap_miss.last_ms(),
-        perf.slow_ticks_16ms,
-        perf.slow_ticks_50ms,
-        format_memory_mib(perf.tui_rss_bytes),
-        format_memory_mib(perf.runtime_rss_bytes),
-        format_memory_mib(total_memory),
-    );
-
-    vec![llm_line, tui_line]
-}
-
-pub(super) fn build_debug_perf_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
-    if width == 0 {
-        return Vec::new();
+    if let Some(ttft) = app.telemetry.last_ttft_ms() {
+        add(format!("TTFT {}", format_compact_ms(ttft)));
     }
-
+    if totals.calls > 0 {
+        add(format!(
+            "in {} out {}",
+            format_compact_count(totals.input_tokens),
+            format_compact_count(totals.output_tokens)
+        ));
+    }
+    if width >= hint.len() {
+        text.push_str(hint);
+    }
     let theme = ui_colors();
-    build_debug_perf_line_texts(app)
-        .into_iter()
-        .map(|text| {
-            Line::from(Span::styled(
-                truncate_to_width(&text, width),
-                Style::default()
-                    .fg(theme.debug_perf_fg)
-                    .add_modifier(theme.low_emphasis_modifier),
-            ))
-        })
-        .collect()
+    Line::from(Span::styled(
+        text,
+        Style::default()
+            .fg(theme.debug_perf_fg)
+            .add_modifier(theme.low_emphasis_modifier),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{build_debug_perf_line_texts, build_run_line, build_status_line};
+    use super::{build_debug_perf_line, build_run_line, build_status_line};
     use crate::app::state::StatusLineMode;
     use crate::app::theme::ui_colors;
     use crate::app::AppState;
@@ -410,28 +371,26 @@ mod tests {
     }
 
     #[test]
-    fn debug_perf_lines_include_llm_and_tui_perf_summary() {
+    fn perf_footer_fits_whole_metrics_and_links_to_details() {
         let mut app = AppState {
             debug_perf_enabled: true,
             ..AppState::default()
         };
+        assert_eq!(build_debug_perf_line(&app, 60).to_string(), "/stats");
         app.runtime_info.last_llm_tps = Some(42.5);
-        app.context_left_percent = Some(78);
         app.perf
-            .record_frame(Duration::from_micros(1250), Duration::from_micros(500));
-        app.perf.record_wrap_hit(42, 20);
-        app.perf.record_wrap_hit(42, 20);
-        app.perf.record_wrap_hit(42, 20);
-        app.perf.record_wrap_miss(Duration::from_millis(2), 42, 20);
-        app.perf.tui_rss_bytes = Some(8 * 1024 * 1024);
-        app.perf.runtime_rss_bytes = Some(12 * 1024 * 1024);
-
-        let lines = build_debug_perf_line_texts(&app);
-        assert_eq!(lines.len(), 2);
-        assert!(lines[0].contains("llm tps:42.5"));
-        assert!(lines[0].contains("ctx:78%"));
-        assert!(lines[1].contains("wrap:75%"));
-        assert!(lines[1].contains("mem:8.0+12.0=20.0MiB"));
+            .record_frame(Duration::from_millis(3), Duration::from_millis(1));
+        let full = build_debug_perf_line(&app, 60).to_string();
+        assert_eq!(full, "42.5 tok/s  frame p95 3.0ms  /stats");
+        assert_eq!(
+            build_debug_perf_line(&app, 20).to_string(),
+            "42.5 tok/s  /stats"
+        );
+        for width in 0..=60 {
+            let line = build_debug_perf_line(&app, width);
+            assert!(line.width() <= width);
+            assert!(line.width() == 0 || line.to_string().ends_with("/stats"));
+        }
     }
 
     #[test]
@@ -450,9 +409,9 @@ mod tests {
     }
 
     #[test]
-    fn debug_perf_lines_hide_when_disabled() {
+    fn perf_footer_hides_when_disabled() {
         let app = AppState::default();
-        assert!(build_debug_perf_line_texts(&app).is_empty());
+        assert_eq!(build_debug_perf_line(&app, 60).width(), 0);
     }
 
     #[test]

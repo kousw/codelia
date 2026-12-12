@@ -4,156 +4,186 @@ use std::collections::BTreeSet;
 use super::skills::SkillsListItemState;
 
 #[derive(Clone, Copy)]
-struct SlashCommandSpec {
-    command: &'static str,
-    usage: &'static str,
+pub(crate) struct SlashCommandSpec {
+    pub(crate) label: &'static str,
+    pub(crate) command: &'static str,
+    pub(crate) usage: &'static str,
     summary: &'static str,
 }
 
 const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/session",
+        label: "Manage sessions",
         usage: "/session [list [--repo|--all]|pin|unpin|archive|unarchive [session_id]]",
         summary: "Manage sessions; archive removes diagnostics, compresses unpinned run history and preserves original messages",
     },
     SlashCommandSpec {
         command: "/auto-approve",
+        label: "Set approval mode",
         usage: "/auto-approve [workspace|global|status|ask|auto|off]",
         summary: "Set workspace Ask/Auto mode or global default mode and review model",
     },
     SlashCommandSpec {
         command: "/sandbox",
+        label: "Inspect or change sandbox",
         usage: "/sandbox [status|readonly|workspace-write|full-access]",
         summary: "Inspect or switch the workspace sandbox mode",
     },
     SlashCommandSpec {
         command: "/reconnect",
+        label: "Reconnect SSH runtime",
         usage: "/reconnect",
         summary: "Reconnect a disconnected SSH runtime (F5 keeps the composer draft)",
     },
     SlashCommandSpec {
         command: "/update",
+        label: "Check version and update mode",
         usage: "/update",
         summary: "Show the local CLI version and set the update mode",
     },
     SlashCommandSpec {
         command: "/permissions",
+        label: "Manage shell rules and trust",
         usage: "/permissions [list|remove|trust|untrust|run <command>]",
         summary: "Manage saved shell rules and workspace trust for project allow entries",
     },
     SlashCommandSpec {
         command: "/shell",
+        label: "Manage shell snapshot",
         usage: "/shell snapshot [status|reload|off|on]",
         summary: "Inspect, reload, or switch the user-shell environment snapshot",
     },
     SlashCommandSpec {
         command: "/image-model",
+        label: "Set image model (API billing)",
         usage:
             "/image-model [status|off|builtin [model]|openai <model>|openrouter <model> <endpoint>]",
         summary: "Select a separate image generation route (API billing; no chat model change)",
     },
     SlashCommandSpec {
         command: "/image-artifact",
+        label: "Preview generated image",
         usage: "/image-artifact <artifact-id>",
         summary: "Preview a saved generated image from the runtime (also over SSH)",
     },
     SlashCommandSpec {
         command: "/image",
+        label: "Preview local image",
         usage: "/image [local-path]",
         summary: "Preview a local image or reopen the last preview (no upload)",
     },
     SlashCommandSpec {
         command: "/help",
+        label: "List all commands",
         usage: "/help",
         summary: "Show this help",
     },
     SlashCommandSpec {
         command: "/compact",
+        label: "Compact conversation",
         usage: "/compact",
         summary: "Force compaction run",
     },
     SlashCommandSpec {
         command: "/model",
+        label: "Choose default or session model",
         usage: "/model [--session] [provider/]name",
         summary: "Save model or open model picker",
     },
     SlashCommandSpec {
         command: "/model-session",
+        label: "Set or reset session model",
         usage: "/model-session [provider/]name|reset",
         summary: "Set model for this session",
     },
     SlashCommandSpec {
         command: "/fast",
+        label: "Set speed (Ultrafast costs more)",
         usage: "/fast [on|off|toggle|ultrafast]",
         summary: "Select model speed (Ultrafast has higher API pricing)",
     },
     SlashCommandSpec {
         command: "/context",
+        label: "Inspect context usage",
         usage: "/context [brief]",
         summary: "Show context snapshot",
     },
     SlashCommandSpec {
         command: "/skills",
+        label: "Browse skills",
         usage: "/skills [query] [all|repo|user] [--reload] [--scope <all|repo|user>]",
         summary: "Open skills picker",
     },
     SlashCommandSpec {
         command: "/theme",
+        label: "Choose a theme",
         usage: "/theme [theme-name]",
         summary: "Choose and save TUI theme",
     },
     SlashCommandSpec {
         command: "/mcp",
+        label: "Inspect or reload MCP servers",
         usage: "/mcp [server-id | configured | reload [server-id]]",
         summary: "Show or reload MCP servers",
     },
     SlashCommandSpec {
         command: "/logout",
+        label: "Clear saved credentials",
         usage: "/logout [provider]",
         summary: "Clear saved auth for one provider or all",
     },
     SlashCommandSpec {
         command: "/worktree",
+        label: "Manage Git worktrees",
         usage: "/worktree [list|create|remove|prune]",
         summary: "List, create, remove or prune Git worktrees",
     },
     SlashCommandSpec {
         command: "/errors",
+        label: "Set error detail",
         usage: "/errors [summary|detail|show]",
         summary: "Control error detail rendering",
     },
     SlashCommandSpec {
         command: "/queue",
+        label: "Manage queued prompts",
         usage: "/queue [pick|mode [queue|steer|toggle]|steer [id|index]|retry|cancel [id|index]|clear]",
         summary: "Inspect/manage queued prompts and active-run submit mode",
     },
     SlashCommandSpec {
         command: "/goal",
+        label: "Manage session goal",
         usage: "/goal [<objective>|pause|resume|clear|budget <tokens|off>]",
         summary: "Set or manage a session goal",
     },
     SlashCommandSpec {
         command: "/steer",
+        label: "Guide an active run",
         usage: "/steer <text>",
         summary: "Send a mid-run steer (falls back to queue if unconsumed)",
     },
     SlashCommandSpec {
         command: "/tasks",
+        label: "Manage background tasks",
         usage: "/tasks [list|show <task_id>|cancel <task_id>]",
         summary: "List background tasks and inspect/cancel one",
     },
     SlashCommandSpec {
         command: "/perf",
+        label: "Toggle live metrics (Alt+P)",
         usage: "/perf [on|off|toggle]",
         summary: "Toggle live telemetry & TUI perf footer bar (Alt+P)",
     },
     SlashCommandSpec {
         command: "/stats",
+        label: "Inspect session and TUI metrics",
         usage: "/stats",
         summary: "Show session telemetry, tool timings, context & runtime stats",
     },
     SlashCommandSpec {
         command: "/diag",
+        label: "Open /stats",
         usage: "/diag",
         summary: "Alias for /stats",
     },
@@ -167,7 +197,7 @@ pub(crate) fn is_known_command(command: &str) -> bool {
     find_command(command).is_some()
 }
 
-fn command_suggestions(prefix: &str, limit: usize) -> Vec<&'static SlashCommandSpec> {
+pub(crate) fn command_suggestions(prefix: &str, limit: usize) -> Vec<&'static SlashCommandSpec> {
     if !prefix.starts_with('/') {
         return Vec::new();
     }
@@ -210,11 +240,10 @@ fn longest_common_prefix(values: &[&str]) -> String {
     prefix
 }
 
-pub(crate) fn command_suggestion_rows(prefix: &str, limit: usize) -> Vec<String> {
-    command_suggestions(prefix, limit)
-        .into_iter()
+pub(crate) fn command_help_rows() -> impl Iterator<Item = String> {
+    SLASH_COMMANDS
+        .iter()
         .map(|spec| format!("{:<22} {}", spec.usage, spec.summary))
-        .collect()
 }
 
 fn trailing_token_range(value: &str) -> Option<(usize, usize)> {
@@ -428,7 +457,7 @@ pub(crate) fn unknown_command_message(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_skill_mention_token, command_suggestion_rows, complete_command_text,
+        active_skill_mention_token, command_suggestions, complete_command_text,
         complete_skill_mention_text, longest_common_prefix, skill_suggestion_rows,
         unknown_command_message,
     };
@@ -441,7 +470,7 @@ mod tests {
             complete_command_text("/auto").as_deref(),
             Some("/auto-approve ")
         );
-        assert!(command_suggestion_rows("/auto-review", 10).is_empty());
+        assert!(command_suggestions("/auto-review", 10).is_empty());
     }
 
     fn skill_item(name: &str, description: &str, enabled: bool) -> SkillsListItemState {
@@ -456,20 +485,20 @@ mod tests {
 
     #[test]
     fn command_suggestions_include_model_for_models_typo() {
-        let rows = command_suggestion_rows("/models", 3);
-        assert!(rows.iter().any(|row| row.contains("/model")));
+        let rows = command_suggestions("/models", 3);
+        assert!(rows.iter().any(|row| row.command == "/model"));
     }
 
     #[test]
     fn command_suggestions_include_skills_prefix() {
-        let rows = command_suggestion_rows("/sk", 3);
-        assert!(rows.iter().any(|row| row.contains("/skills")));
+        let rows = command_suggestions("/sk", 3);
+        assert!(rows.iter().any(|row| row.command == "/skills"));
     }
 
     #[test]
     fn command_suggestions_include_errors_command() {
-        let rows = command_suggestion_rows("/err", 3);
-        assert!(rows.iter().any(|row| row.contains("/errors")));
+        let rows = command_suggestions("/err", 3);
+        assert!(rows.iter().any(|row| row.command == "/errors"));
     }
 
     #[test]

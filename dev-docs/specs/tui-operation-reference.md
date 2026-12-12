@@ -54,12 +54,12 @@ Slash commands available in composer (`crates/tui/src/app/state/ui/composer.rs`)
 - `/goal [<objective>|pause|resume|clear|budget <tokens|off>]`: manage the session goal. An empty argument shows the full goal, stop reason, measured tokens and budget. Pending user prompts take precedence over automatic continuation.
 - `/steer <text>`: send a mid-run steer via `run.steer` (falls back to `pending_prompt_queue` if unconsumed when the run ends; submits immediately via `run.start` when idle).
 - `/tasks [list|show <task_id>|cancel <task_id>]`: list background shell/subagent tasks and inspect or cancel a task
-- `/perf [on|off|toggle]`: toggle the 2-line live telemetry & TUI perf footer bar (same as `Alt+P`)
+- `/perf [on|off|toggle]`: toggle the one-line live telemetry & TUI perf footer bar (same as `Alt+P`)
 - `/stats` (alias `/diag`): open the read-only telemetry panel showing session/run metrics, recent LLM calls, tool timings, context breakdown, TUI perf ring buffers, and runtime perf snapshot (`telemetry.get`)
 
 Composer assistance behavior:
 
-- If input starts with `/`, command suggestion panel is shown.
+- A slash prefix shows up to six compact suggestions. An exact or unique match also shows its argument syntax. The panel closes when the user types a space or completes a unique match with `Tab`.
 - If trailing token is `$skill-prefix`, local skill suggestion panel is shown.
 - `Tab` tries slash completion first, then `$skill` completion.
 - Unknown slash command is not sent as user message; TUI prints `command not found` with `/help` hint.
@@ -146,7 +146,7 @@ Confirm/prompt behavior:
 
 - `CODELIA_DEBUG=1` or `--debug`: runtime/RPC/WS debug logs.
 - `CODELIA_DEBUG=<topic,...>` + `CODELIA_DEBUG_DIR`: unified debug topics (`debug`, `rpc`, `ws`, `perf`, `keys`, `diff`, `diagnostics`, `provider-log`, `session-dump`, `ansi-syntax`, `all`).
-- `--debug-perf` or `CODELIA_DEBUG=perf` (or live `Alt+P` / `/perf [on|off|toggle]`): 2-line live Telemetry + TUI Perf footer bar.
+- `--debug-perf` or `CODELIA_DEBUG=perf` (or live `Alt+P` / `/perf [on|off|toggle]`): one-line live Telemetry + TUI Perf footer bar.
 - `Alt+H` cycles `Info -> Telemetry -> Help` (1-line compact Telemetry mode with zero height change).
 - `/stats` (alias `/diag`): read-only panel showing session/run telemetry, recent LLM calls, tool timings, context breakdown, TUI perf ring buffers, and runtime perf snapshot (`telemetry.get`).
 - `--diagnostics` or `CODELIA_DEBUG=diagnostics`: expands always-on `run.metrics` / `run.summary` notifications into transcript status lines.

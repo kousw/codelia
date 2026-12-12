@@ -19,7 +19,7 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use self::layout::layout_heights;
 use self::panels::render_input_panel;
-use self::status::{build_debug_perf_lines, build_run_line, build_status_line};
+use self::status::{build_debug_perf_line, build_run_line, build_status_line};
 
 pub(crate) use crate::app::log_wrap::wrapped_log_range_to_lines;
 #[cfg(test)]
@@ -348,13 +348,8 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
         height: debug_height,
     };
     if debug_area.height > 0 {
-        let mut lines = build_debug_perf_lines(app, debug_area.width as usize);
-        if lines.len() > debug_area.height as usize {
-            lines.truncate(debug_area.height as usize);
-        }
-        if !lines.is_empty() {
-            f.render_widget(Paragraph::new(Text::from(lines)), debug_area);
-        }
+        let line = build_debug_perf_line(app, debug_area.width as usize);
+        f.render_widget(Paragraph::new(line), debug_area);
     }
 
     app.last_wrapped_total = wrapped_total;

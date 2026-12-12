@@ -67,16 +67,6 @@ fn load_startup_update_notices() -> Vec<String> {
     read_update_notices_from_path(Path::new(file))
 }
 
-const LOGO_LINES: [&str; 7] = [
-    "┌─────────────────────────────────────┐",
-    "│                                     │",
-    "│     █▀▀ █▀█ █▀▄ █▀▀ █░░ █ ▄▀█       │",
-    "│     █▄▄ █▄█ █▄▀ ██▄ █▄▄ █ █▀█       │",
-    "│                                     │",
-    "│       Your Coding Companion         │",
-    "└─────────────────────────────────────┘",
-];
-
 pub(crate) fn build_initial_app(
     debug_print: bool,
     debug_perf: bool,
@@ -101,14 +91,13 @@ pub(crate) fn build_initial_app(
     app.debug_perf_enabled = debug_perf;
     app.diagnostics_transcript_enabled = diagnostics;
 
-    for line in LOGO_LINES {
-        app.push_line(LogKind::System, line);
-    }
-    app.push_line(LogKind::Space, "");
-    app.push_line(LogKind::System, "Welcome to Codelia!");
     app.push_line(
         LogKind::System,
         format!("Version: {}", resolve_version_label()),
+    );
+    app.push_line(
+        LogKind::System,
+        "/ commands · Tab complete · Ctrl+J newline",
     );
     app.push_line(LogKind::Space, "");
 
@@ -216,6 +205,13 @@ mod tests {
     use super::{read_update_notices_from_path, sanitize_startup_notices};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn startup_leads_with_version_and_composer_shortcuts() {
+        let app = super::build_initial_app(false, false, false, None);
+        assert!(app.log[0].plain_text().starts_with("Version: codelia"));
+        assert!(app.log[1].plain_text().contains("Ctrl+J"));
+    }
 
     #[test]
     fn sanitizes_and_caps_startup_notices() {

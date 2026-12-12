@@ -8,7 +8,7 @@ mod status;
 mod theme;
 
 pub(crate) use composer::{
-    active_skill_mention_token, command_suggestion_rows, complete_skill_mention,
+    active_skill_mention_token, command_help_rows, command_suggestions, complete_skill_mention,
     complete_slash_command, is_known_command, skill_suggestion_rows, unknown_command_message,
 };
 pub use dialogs::{
