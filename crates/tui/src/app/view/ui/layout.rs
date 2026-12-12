@@ -22,16 +22,17 @@ pub(super) fn layout_heights(app: &AppState) -> (u16, u16, u16) {
     (run_height, status_height, debug_height)
 }
 
-// The separator belongs to the viewport. Never append it to scrollback or
-// displace the last available transcript row in a short terminal.
-pub(super) fn run_gap(app: &AppState, run_height: u16, available: u16) -> u16 {
-    u16::from(
-        run_height > 0
-            && available > 1
-            && app.log.last().is_some_and(|line| {
-                app.scroll_from_bottom > 0 || line.spans().iter().any(|span| !span.text.is_empty())
-            }),
-    )
+// Reuse the row below the indicator if a second gap would hide the last
+// transcript row or displace a panel. Neither gap is part of scrollback.
+pub(super) fn run_gaps(app: &AppState, run_height: u16, available: u16) -> (u16, u16) {
+    if run_height == 0 {
+        return (0, 0);
+    }
+    let above = u16::from(app.log.last().is_some_and(|line| {
+        app.scroll_from_bottom > 0 || line.spans().iter().any(|span| !span.text.is_empty())
+    }));
+    let below = u16::from(above == 0 || available > 1);
+    (above, below)
 }
 
 pub(super) struct ComposerPanelLayout {
@@ -122,17 +123,17 @@ pub(crate) fn desired_height(app: &mut AppState, width: u16, height: u16) -> u16
     }
 
     let available = remaining_height - reserved_height;
-    let gap = run_gap(app, run_height, available);
-    let max_log_height = available - gap;
-    let wrapped_total = cached_wrap_log_lines(app, width as usize).len();
-    let mut desired_log_height = wrapped_total.min(usize::from(max_log_height)) as u16;
-    if desired_log_height == 0 && max_log_height > 0 && wrapped_total > 0 {
-        desired_log_height = 1;
-    }
+    let (above, below) = run_gaps(app, run_height, available);
+    let run_rows = above + run_height.min(1) + below;
+    let max_log_height = remaining_height - input_total_height - footer_height - run_rows;
+    let committed = app.render_state.committed;
+    let wrapped = cached_wrap_log_lines(app, width as usize);
+    let inserted_until = wrapped.partition_point(|row| row.source_end <= committed);
+    let desired_log_height =
+        (wrapped.len() - inserted_until).min(usize::from(max_log_height)) as u16;
 
     let total = desired_log_height
-        .saturating_add(gap)
-        .saturating_add(run_height)
+        .saturating_add(run_rows)
         .saturating_add(input_total_height)
         .saturating_add(footer_height);
     total.min(height).max(1)

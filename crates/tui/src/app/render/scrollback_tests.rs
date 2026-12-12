@@ -252,6 +252,10 @@ fn layout_only_changes_commit_content_once() {
     );
     app.input.clear();
     settle(&mut terminal, &mut app);
+    let rows = buffer_rows(terminal.backend().buffer());
+    let last = rows.iter().position(|row| row.starts_with("19-")).unwrap();
+    assert!(rows[last + 1].is_empty());
+    assert!(rows[last + 2].contains("idle"));
     assert_eq!(buffer_rows(terminal.backend().scrollback()), history);
     assert_eq!(
         format!("{}{}", history.concat(), visible(&mut app).concat()),

@@ -198,16 +198,17 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
     // Place the input directly after the visible log lines. This avoids a large empty
     // gap between the last log line and the input when the conversation is short.
     let available = remaining_height - reserved_height;
-    let gap = layout::run_gap(app, run_height, available);
-    let max_log_height = available - gap;
+    let (above, below) = layout::run_gaps(app, run_height, available);
+    let run_rows = above + run_height.min(1) + below;
+    let max_log_height = remaining_height - input_total_height - footer_height - run_rows;
     let committed = app.render_state.committed;
     let wrapped = cached_wrap_log_lines(app, log_width);
     let wrapped_total = wrapped.len();
     let inserted_until = wrapped.partition_point(|row| row.source_end <= committed);
-    let mut desired_log_height = wrapped_total.min(usize::from(max_log_height)) as u16;
-    if desired_log_height == 0 && max_log_height > 0 && wrapped_total > 0 {
-        desired_log_height = 1;
-    }
+    // Closing a panel can free rows that have already moved into native
+    // scrollback. Only the pending suffix occupies space above the composer.
+    let desired_log_height =
+        (wrapped_total - inserted_until).min(usize::from(max_log_height)) as u16;
 
     // Keep scroll stable while the user is in scrollback mode.
     if app.log_changed && app.scroll_from_bottom > 0 && app.last_wrap_width == log_width {
@@ -300,7 +301,7 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
 
     let input_area = Rect {
         x: size.x,
-        y: size.y + desired_log_height + gap + run_height,
+        y: size.y + desired_log_height + run_rows,
         width: size.width,
         height: input_total_height,
     };
@@ -323,9 +324,9 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
 
     let run_area = Rect {
         x: size.x,
-        y: size.y + desired_log_height + gap,
+        y: size.y + desired_log_height + above,
         width: size.width,
-        height: run_height,
+        height: run_height.min(1),
     };
     if run_area.height > 0 {
         let line = build_run_line(app, usize::from(run_area.width));
@@ -406,6 +407,8 @@ mod tests {
         terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
         assert_eq!(app.transcript_hit_map.unwrap().log_area.height, 1);
         assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), "l");
+        assert_eq!(terminal.backend().buffer()[(1, 1)].symbol(), " ");
+        assert_eq!(terminal.backend().buffer()[(1, 2)].symbol(), "●");
         assert_eq!(terminal.backend().buffer()[(2, 4)].symbol(), ">");
     }
 
