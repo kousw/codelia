@@ -1,6 +1,36 @@
 use super::{AppState, KeyCode, KeyModifiers, LocalPanel};
 use crate::app::state::ui::palette::HelpPanel;
 
+pub(super) fn indicator_key(app: &mut AppState, key: KeyCode, mods: KeyModifiers) -> Option<bool> {
+    use crate::app::state::ui::indicator::Pattern;
+    let Some(LocalPanel::Indicator(style)) = &mut app.overlays.local_panel else {
+        return None;
+    };
+    if !mods.is_empty() && key != KeyCode::BackTab {
+        return Some(false);
+    }
+    match key {
+        KeyCode::Up => style.pattern = style.pattern.step(-1),
+        KeyCode::Down => style.pattern = style.pattern.step(1),
+        KeyCode::PageUp => style.pattern = style.pattern.step(-8),
+        KeyCode::PageDown => style.pattern = style.pattern.step(8),
+        KeyCode::Home => style.pattern = Pattern::ALL[0],
+        KeyCode::End => style.pattern = Pattern::ALL[Pattern::ALL.len() - 1],
+        KeyCode::Left => style.step_color(-1),
+        KeyCode::Right => style.step_color(1),
+        KeyCode::Tab => style.layout = style.layout.step(1),
+        KeyCode::BackTab => style.layout = style.layout.step(-1),
+        KeyCode::Char('r') => *style = Default::default(),
+        KeyCode::Esc | KeyCode::F(4) => app.overlays.local_panel = None,
+        KeyCode::Enter => {
+            app.indicator = *style;
+            app.overlays.local_panel = None;
+        }
+        _ => return Some(false),
+    }
+    Some(true)
+}
+
 pub(super) fn help_key(app: &mut AppState, key: KeyCode, mods: KeyModifiers) -> Option<bool> {
     let Some(LocalPanel::Help(panel)) = &mut app.overlays.local_panel else {
         return None;
@@ -124,6 +154,67 @@ mod tests {
                 &mut vec![],
                 std::time::Instant::now(),
             );
+        }
+    }
+
+    #[test]
+    fn gallery_is_local_and_only_applies_on_enter() {
+        use crate::app::state::ui::indicator::{Layout, Pattern};
+        use std::time::Duration;
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("日本語の下書き");
+        for close in [KeyCode::Esc, KeyCode::Enter] {
+            press(&mut app, &mut tx, KeyCode::F(4), KeyModifiers::NONE);
+            assert!(app.update_spinner(app.spinner_last_tick + Duration::from_secs(1)));
+            for key in [
+                KeyCode::PageDown,
+                KeyCode::Right,
+                KeyCode::Right,
+                KeyCode::Tab,
+                close,
+            ] {
+                press(&mut app, &mut tx, key, KeyModifiers::NONE);
+            }
+            assert_eq!(app.input.current(), "日本語の下書き");
+            assert!(!app.update_spinner(app.spinner_last_tick + Duration::from_secs(1)));
+            assert!(app.overlays.local_panel.is_none());
+            assert!(app.log.is_empty() && tx.sent.is_empty());
+            if close == KeyCode::Esc {
+                assert_eq!(app.indicator, Default::default());
+            }
+        }
+        assert_eq!(app.indicator.pattern, Pattern::Orbit);
+        assert_eq!(app.indicator.color_name(), "ocean");
+        assert_eq!(app.indicator.layout, Layout::Live);
+        app.input.set_from("/indicator comet rose timer");
+        press(&mut app, &mut tx, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.indicator.pattern, Pattern::Comet);
+        let saved = app.indicator;
+        app.input.set_from("/indicator orbit invalid live");
+        press(&mut app, &mut tx, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.indicator, saved);
+        assert_eq!(app.input.current(), "/indicator orbit invalid live");
+        app.input.set_from("/indicator");
+        press(&mut app, &mut tx, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            app.overlays.local_panel,
+            Some(LocalPanel::Indicator(_))
+        ));
+        assert!(tx.sent.is_empty());
+    }
+
+    #[test]
+    fn f3_only_toggles_local_run_motion() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("draft");
+        for enabled in [false, true] {
+            press(&mut app, &mut tx, KeyCode::F(3), KeyModifiers::NONE);
+            assert_eq!(app.run_motion_enabled, enabled);
+            assert_eq!(app.input.current(), "draft");
+            assert!(app.log.is_empty());
+            assert!(tx.sent.is_empty());
         }
     }
 

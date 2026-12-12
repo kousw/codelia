@@ -256,6 +256,13 @@ impl ErrorDetailMode {
 const ERROR_SUMMARY_MAX_CHARS: usize = 180;
 const ERROR_DETAIL_MAX_LINES: usize = 24;
 
+#[derive(Default)]
+pub(crate) struct StreamPulse {
+    pending_reasoning: Option<bool>,
+    pub(crate) reasoning: bool,
+    pub(crate) level: u8,
+}
+
 pub struct AppState {
     pub(crate) stream_preview: crate::app::state::stream_preview::StreamPreview,
     pub image_preview: crate::app::image_preview::ImagePreview,
@@ -282,6 +289,8 @@ pub struct AppState {
     pub(crate) remote: Option<RemoteConnection>,
     pub context_left_percent: Option<u8>,
     pub mouse_capture_enabled: bool,
+    pub(crate) indicator: crate::app::state::ui::indicator::Indicator,
+    pub run_motion_enabled: bool,
     pub text_selection: TextSelectionPhase,
     pub transcript_hit_map: Option<TranscriptHitMap>,
     pub transcript_frame_revision: u64,
@@ -292,6 +301,7 @@ pub struct AppState {
     pub(crate) stream_dirty: bool,
     pub run_started_at: Option<Instant>,
     pub run_elapsed: Option<Duration>,
+    pub(crate) stream_pulse: StreamPulse,
     pub spinner_index: usize,
     pub spinner_last_tick: Instant,
     pub overlays: OverlayState,
@@ -391,6 +401,8 @@ impl Default for AppState {
             remote: None,
             context_left_percent: None,
             mouse_capture_enabled: false,
+            indicator: Default::default(),
+            run_motion_enabled: true,
             text_selection: TextSelectionPhase::default(),
             transcript_hit_map: None,
             transcript_frame_revision: 0,
@@ -401,6 +413,7 @@ impl Default for AppState {
             stream_dirty: false,
             run_started_at: None,
             run_elapsed: None,
+            stream_pulse: Default::default(),
             spinner_index: 0,
             spinner_last_tick: Instant::now(),
             overlays: OverlayState::default(),

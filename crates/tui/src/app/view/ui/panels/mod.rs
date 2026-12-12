@@ -75,6 +75,7 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
             Some(worktree::action_view(panel, app.worktree_open_availability))
         }
         Some(LocalPanel::WorktreeNamePrompt(_)) => Some(worktree::name_prompt_view()),
+        Some(LocalPanel::Indicator(_)) => None,
         Some(LocalPanel::Help(panel)) => Some(suggestions::help_view(panel)),
         Some(LocalPanel::Context(panel)) => Some(build_context_panel_view(panel)),
         Some(LocalPanel::SkillsList(panel)) => Some(build_skills_list_panel_view(panel)),
@@ -126,7 +127,10 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
 pub(super) fn panel_owns_input(app: &AppState) -> bool {
     app.queue_picker_focused()
         || (app.overlays.runtime_dialogs.top().is_none()
-            && matches!(app.overlays.local_panel, Some(LocalPanel::Help(_))))
+            && matches!(
+                app.overlays.local_panel,
+                Some(LocalPanel::Help(_) | LocalPanel::Indicator(_))
+            ))
 }
 
 pub(super) fn focused_panel_lines(
@@ -136,6 +140,9 @@ pub(super) fn focused_panel_lines(
 ) -> Option<Vec<ratatui::text::Line<'static>>> {
     if !panel_owns_input(app) {
         return None;
+    }
+    if let Some(LocalPanel::Indicator(style)) = app.overlays.local_panel {
+        return Some(super::status::gallery(app, style, width, height));
     }
     let mut view = build_panel_view(app)?;
     if height == 1 {

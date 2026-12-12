@@ -1,5 +1,10 @@
+mod indicator;
+mod wave;
+use crate::app::state::ui::indicator::Layout;
+pub(super) use indicator::gallery;
+
 use crate::app::{AppState, LocalPanel, ModelFastMode, SessionListPanelState, StatusLineMode};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::super::theme::ui_colors;
@@ -7,37 +12,32 @@ use super::text::truncate_to_width;
 
 pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
     let run_status = app.run_status.as_deref().unwrap_or("idle");
-    let mut label = match app.spinner_frame() {
-        Some(frame) => format!("{frame} {run_status}"),
-        None if run_status == "awaiting_ui" => "● awaiting input".to_string(),
-        None => format!("● {run_status}"),
-    };
-    if app.is_running() && app.runtime_info.active_run_id.is_some() {
-        label.push_str(" · Esc stop");
-    } else if app.cleared_draft.is_some() && app.input.buffer.is_empty() {
-        label.push_str(" · Ctrl+Z restore draft");
-    }
-    if app.streamed_completion && !app.is_running() {
-        if let Some(duration) = app.run_duration() {
-            label.push_str(&format!(" · {:.1}s", duration.as_secs_f64()));
-        }
-    }
+    let show_stop = app.is_running() && app.runtime_info.active_run_id.is_some();
     let theme = ui_colors();
-    let style = match run_status {
-        "starting" | "running" | "awaiting_ui" => Style::default().fg(theme.run_ready_fg),
-        "completed" => Style::default().fg(theme.run_completed_fg),
-        "cancelled" => Style::default()
-            .fg(theme.run_cancelled_fg)
-            .add_modifier(theme.low_emphasis_modifier),
-        "error" => Style::default()
-            .fg(theme.run_error_fg)
-            .add_modifier(Modifier::BOLD),
-        _ => Style::default()
-            .fg(theme.log_muted_fg)
-            .add_modifier(theme.low_emphasis_modifier),
+    let motion = app.run_animation_active().then_some(wave::Motion {
+        tick: app.spinner_index,
+        level: app.stream_pulse.level,
+        reasoning: app.stream_pulse.reasoning,
+    });
+    let snapshot = app.goal.snapshot(app.runtime_info.session_id.as_deref());
+    let timer = app.indicator.layout == Layout::Timer;
+    let show_time = if app.is_running() {
+        timer && motion.is_some() && snapshot.is_none_or(|s| s.goal.is_none())
+    } else {
+        app.streamed_completion || timer
     };
-    let mut line = Line::from(Span::styled(label, style));
-    let Some(snapshot) = app.goal.snapshot(app.runtime_info.session_id.as_deref()) else {
+    let mut line = indicator::RunLine {
+        status: run_status,
+        motion,
+        show_stop,
+        restore: !show_stop && app.cleared_draft.is_some() && app.input.buffer.is_empty(),
+        seconds: app
+            .run_duration()
+            .filter(|_| show_time)
+            .map(|d| d.as_secs_f64()),
+    }
+    .draw(width, app.indicator, &theme);
+    let Some(snapshot) = snapshot else {
         return line;
     };
     let (Some(goal), Some(status)) = (&snapshot.goal, app.goal.status(snapshot)) else {
@@ -449,22 +449,23 @@ mod tests {
         assert!(!app.update_spinner(start));
         app.update_run_status("running".to_string());
         let first_frame = build_run_line(&app, 80);
-        assert_eq!(first_frame.to_string(), "⣶⣄⣀ running");
+        assert_eq!(build_run_line(&app, 32), first_frame);
+        assert_eq!(first_frame.width(), 3 + " running".len());
         assert!(!app.update_spinner(start + Duration::from_millis(119)));
 
-        let mut previous_frame = first_frame.to_string();
+        let mut previous_frame = first_frame.clone();
         for step in 1..=8 {
             assert!(app.update_spinner(start + Duration::from_millis(120 * step)));
             let frame = build_run_line(&app, 80);
-            assert_ne!(frame.to_string(), previous_frame);
+            assert_ne!(frame, previous_frame);
             assert_eq!(frame.width(), first_frame.width());
-            previous_frame = frame.to_string();
+            previous_frame = frame;
         }
 
         app.update_run_status("awaiting_ui".to_string());
         let resumed_at = start + Duration::from_secs(2);
         assert!(!app.update_spinner(resumed_at));
-        assert_eq!(build_run_line(&app, 80).to_string(), "● awaiting input");
+        assert_eq!(build_run_line(&app, 80).to_string(), " ●  awaiting input");
 
         app.update_run_status("running".to_string());
         assert_eq!(build_run_line(&app, 80), first_frame);
@@ -472,7 +473,76 @@ mod tests {
 
         app.update_run_status("cancelled".to_string());
         assert!(!app.update_spinner(start + Duration::from_secs(3)));
-        assert_eq!(build_run_line(&app, 80).to_string(), "● cancelled");
+        assert_eq!(build_run_line(&app, 80).to_string(), " ●  cancelled");
+    }
+
+    #[test]
+    fn status_and_details_stay_aligned_through_completion_and_motion_toggle() {
+        for (width, marker) in [(22, "●"), (31, "●"), (32, " ● "), (80, " ● ")] {
+            let mut app = AppState::default();
+            app.runtime_info.active_run_id = Some("r".into());
+            app.update_run_status("running".into());
+            let running = format!("{marker} running   · Esc stop");
+            for tick in 0..48 {
+                app.spinner_index = tick;
+                let frame = build_run_line(&app, width);
+                assert_eq!(frame.width(), running.chars().count());
+                assert!(frame.to_string().ends_with(" running   · Esc stop"));
+            }
+            app.run_motion_enabled = false;
+            assert!(!app.update_spinner(app.spinner_last_tick + Duration::from_secs(1)));
+            assert_eq!(build_run_line(&app, width).to_string(), running);
+
+            app.run_motion_enabled = true;
+            app.update_run_status("completed".into());
+            app.streamed_completion = true;
+            app.run_elapsed = Some(Duration::from_millis(1200));
+            let completed = build_run_line(&app, width).to_string();
+            assert_eq!(completed, format!("{marker} completed · 1.2s"));
+            assert_eq!(running.find('·'), completed.find('·'));
+        }
+    }
+
+    #[test]
+    fn reasoning_converges_while_text_moves_across_the_indicator() {
+        let mut app = AppState::default();
+        app.update_run_status("running".into());
+        let calm = build_run_line(&app, 48);
+        app.stream_pulse.level = 6;
+        let text = build_run_line(&app, 48);
+        app.stream_pulse.reasoning = true;
+        let reasoning = build_run_line(&app, 48);
+        assert_ne!(calm.to_string(), text.to_string());
+        assert_ne!(text.spans[0].style, text.spans[2].style);
+        assert_eq!(reasoning.spans[0].style, reasoning.spans[2].style);
+        assert_eq!(reasoning.width(), text.width());
+        app.run_motion_enabled = false;
+        assert!(!app.update_spinner(app.spinner_last_tick + Duration::from_secs(1)));
+        assert_eq!(app.stream_pulse.level, 0);
+    }
+
+    #[test]
+    fn goal_preserves_the_same_indicator_and_stop_hint() {
+        use crate::app::{goal, runtime::GoalNotification};
+        let mut app = AppState::default();
+        app.runtime_info.session_id = Some("s".into());
+        app.runtime_info.active_run_id = Some("r".into());
+        app.update_run_status("running".into());
+        let running = build_run_line(&app, 80).to_string();
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "session_id": "s", "can_continue": true,
+            "goal": {
+                "session_id":"s","goal_id":"g","revision":1,"objective":"Finish tests",
+                "status":"active","token_budget":null,"tokens_used":0,"usage_known":true,
+                "activation_id":"a","automatic_runs":0,"created_at":"now","updated_at":"now"
+            }
+        }))
+        .unwrap();
+        goal::notify(&mut app, GoalNotification::Updated(snapshot));
+        assert_eq!(
+            build_run_line(&app, 80).to_string(),
+            format!("{running} · goal active · Finish tests")
+        );
     }
 
     #[test]

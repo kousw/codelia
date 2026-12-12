@@ -204,7 +204,7 @@ fn inline_native_scrollback_ansi_capture() {
             "prefix": ["SHELL-PREFIX-A", "SHELL-PREFIX-B"], "expected": expected,
               "composer": composer, "batch_size": batch_size, "image_preview": preview,
             // Declarative fixture expectations, not captured from the rendered buffer.
-            "footer": ["\u{25cf} idle", "", "", format!("  > {composer}"), "", "model: -/- [-]  \u{2022}  Alt+H help"],
+            "footer": [" \u{25cf}  idle", "", "", format!("  > {composer}"), "", "model: -/- [-]  \u{2022}  Alt+H help"],
             "composer_column": 4,
             "styled_rows": (0..80).filter(|i| i % 4 == 1).map(|i| i + 2).collect::<Vec<_>>() }),
         );
@@ -287,7 +287,7 @@ fn inline_native_scrollback_ansi_capture() {
             captures.push(serde_json::json!({"cols":cols,"rows":height,"data":String::from_utf8(writer.0.borrow().clone()).unwrap(),
                 "prefix":["SHELL-PREFIX-A","SHELL-PREFIX-B"],"expected":expected,
                 "composer":composer,"batch_size":1,"streaming_phase":phase,"single_paragraph":paragraph,
-                "footer":["● idle","","",format!("  > {composer}"),"","model: -/- [-]  •  Alt+H help"],
+                "footer":[" ●  idle","","",format!("  > {composer}"),"","model: -/- [-]  •  Alt+H help"],
                 "composer_column":4,"styled_rows":[]}));
         }
     }

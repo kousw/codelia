@@ -13,6 +13,7 @@ impl AppState {
             ref run_id,
             ref stream_id,
             ref content,
+            reasoning,
             ..
         } = update;
         if !content.is_empty()
@@ -26,6 +27,7 @@ impl AppState {
             .stream_preview
             .apply(update, self.runtime_info.active_run_id.as_deref())
         {
+            self.stream_pulse.pending_reasoning = Some(reasoning);
             self.stream_dirty = true;
             self.log_changed = true;
         }

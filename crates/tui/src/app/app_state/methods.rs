@@ -161,6 +161,9 @@ impl AppState {
         let changed = self.run_status.as_deref() != Some(status.as_str());
         self.run_status = Some(status.clone());
         if changed {
+            if !matches!(status.as_str(), "starting" | "running") {
+                self.stream_pulse = Default::default();
+            }
             let was_active = matches!(
                 previous.as_deref(),
                 Some("starting") | Some("running") | Some("awaiting_ui")
@@ -382,14 +385,20 @@ impl AppState {
         true
     }
 
-    pub fn spinner_frame(&self) -> Option<&'static str> {
-        const FRAMES: [&str; 8] = ["⣶⣄⣀", "⣤⣤⣀", "⣄⣶⣄", "⣀⣤⣤", "⣀⣄⣶", "⣀⣤⣤", "⣄⣶⣄", "⣤⣤⣀"];
-        matches!(self.run_status.as_deref(), Some("starting" | "running"))
-            .then(|| FRAMES[self.spinner_index % FRAMES.len()])
+    pub(crate) fn run_animation_active(&self) -> bool {
+        self.run_motion_enabled
+            && matches!(self.run_status.as_deref(), Some("starting" | "running"))
     }
 
     pub fn update_spinner(&mut self, now: Instant) -> bool {
-        if self.spinner_frame().is_none() {
+        let preview = self.run_motion_enabled
+            && self.overlays.runtime_dialogs.top().is_none()
+            && matches!(
+                self.overlays.local_panel,
+                Some(crate::app::LocalPanel::Indicator(_))
+            );
+        if !self.run_animation_active() && !preview {
+            self.stream_pulse = Default::default();
             self.spinner_index = 0;
             self.spinner_last_tick = now;
             return false;
@@ -397,6 +406,14 @@ impl AppState {
         if now.duration_since(self.spinner_last_tick) >= Duration::from_millis(120) {
             self.spinner_last_tick = now;
             self.spinner_index = self.spinner_index.saturating_add(1);
+            // Sample once per frame so a burst of tokens behaves like one arrival.
+            let pulse = &mut self.stream_pulse;
+            if let Some(reasoning) = pulse.pending_reasoning.take() {
+                pulse.reasoning = reasoning;
+                pulse.level = (pulse.level + 2).min(6);
+            } else {
+                pulse.level = pulse.level.saturating_sub(1);
+            }
             return true;
         }
         false
