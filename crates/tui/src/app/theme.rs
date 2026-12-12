@@ -371,6 +371,12 @@ pub(crate) fn inline_palette() -> InlinePalette {
         .unwrap_or_else(|_| inline_palette_for_scheme(selected_theme_kind(), color_scheme()))
 }
 
+pub(crate) fn indicator_colors(color: Option<ThemeName>, theme: &UiColors) -> [Color; 8] {
+    color.map_or(theme.run_wave, |name| {
+        ui_colors_for_scheme(theme_kind_for_name(name), color_scheme()).run_wave
+    })
+}
+
 pub(crate) fn ui_colors() -> UiColors {
     theme_definition_mutex()
         .lock()

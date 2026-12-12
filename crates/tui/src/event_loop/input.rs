@@ -209,6 +209,10 @@ pub(crate) fn handle_main_key(
             crate::app::handlers::image_preview::preview_composer_image(app);
             true
         }
+        (KeyCode::F(4), KeyModifiers::NONE) => {
+            app.overlays.local_panel = Some(LocalPanel::Indicator(app.indicator));
+            true
+        }
         (KeyCode::F(3), KeyModifiers::NONE) => {
             app.run_motion_enabled = !app.run_motion_enabled;
             true
@@ -748,6 +752,7 @@ pub(crate) fn handle_non_main_key(
     }
 
     match &app.overlays.local_panel {
+        Some(LocalPanel::Indicator(_)) => palette::indicator_key(app, key, modifiers),
         Some(LocalPanel::Help(_)) => palette::help_key(app, key, modifiers),
         Some(LocalPanel::SessionList(_)) => panels::handle_session_list_panel_key(app, key, tx),
         Some(LocalPanel::WorktreeList(_)) => Some(worktree::handle_list_key(app, key, tx)),

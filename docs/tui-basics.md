@@ -13,10 +13,31 @@ A typical session looks like this:
 5. Send follow-up prompts in the same session
 6. Resume later with `codelia --resume`
 
-The indicator next to `running` moves slowly between updates. It draws
-inward as reasoning arrives and flows to the right as the answer streams.
-When the run finishes, a dot replaces the wave and the status stays in
-the same column. Press `F3` in the composer to toggle animation for this launch.
+The three-cell indicator next to `running` responds to streaming activity.
+When the run finishes, a dot replaces it and the status stays in the same
+column. Press `F3` in the composer to toggle motion.
+
+### Customize the run indicator
+
+Open the animated gallery with `F4` or `/indicator`. It previews sample activity
+without starting a run. Press `↑` or `↓` to browse, `PgUp` or `PgDn` to jump
+eight patterns, `←` or `→` to change the color, and `Tab` to change the layout.
+Press `r` to preview the defaults. Press `Enter` to apply or `Esc` to discard.
+The selection lasts until the TUI exits, including across worktree switches.
+
+| Layout | What you see |
+| --- | --- |
+| Classic | The standard run label and stop shortcut |
+| Live | `thinking` and `writing` as reasoning and text arrive |
+| Timer | Elapsed minutes and seconds beside the shortcut when motion is enabled and space permits |
+| Console | Bold uppercase labels and a slash separator |
+
+You can also type `/indicator orbit ocean live` or `/indicator comet rose timer`.
+Use `theme` for the current theme's accent or choose a theme name to override
+just the indicator. Omitted color and layout settings keep their current values.
+Use `/indicator wave theme classic` to restore the defaults.
+
+### Model speed
 
 The status line shows `TPS: 42.1` after a model response finishes. It uses the
 provider's output token count and the time from the earlier of observed reasoning

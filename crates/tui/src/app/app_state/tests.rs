@@ -245,6 +245,7 @@ fn every_local_panel_blocks_paste() {
             rows: vec![],
             selected: 0,
         }),
+        LocalPanel::Indicator(Default::default()),
         LocalPanel::SkillsList(sample_panel()),
         LocalPanel::ThemeList(ThemeListPanelState {
             title: "Themes".into(),

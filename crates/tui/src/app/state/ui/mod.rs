@@ -1,5 +1,6 @@
 mod composer;
 mod dialogs;
+pub(crate) mod indicator;
 mod model;
 mod overlays;
 pub(crate) mod palette;

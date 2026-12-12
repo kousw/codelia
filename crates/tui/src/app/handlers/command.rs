@@ -94,7 +94,7 @@ pub(crate) fn handle_enter(
         && (app.bang_input_mode
             || !matches!(
                 command,
-                "/image" | "/help" | "/errors" | "/update" | "/perf" | "/queue"
+                "/image" | "/indicator" | "/help" | "/errors" | "/update" | "/perf" | "/queue"
             ))
     {
         app.push_line(
@@ -151,6 +151,15 @@ pub(crate) fn handle_enter(
         handle_context_command(app, tx, &mut parts);
     } else if command == "/skills" {
         handle_skills_command(app, tx, &mut parts);
+    } else if command == "/indicator" {
+        if parts.clone().next().is_none() {
+            app.overlays.local_panel = Some(crate::app::LocalPanel::Indicator(app.indicator));
+        } else if let Some(style) = app.indicator.parse(parts) {
+            app.indicator = style;
+        } else {
+            app.push_line(LogKind::Error, "Use /indicator to browse or /indicator <pattern> [color [layout]]. Try /indicator orbit ocean live");
+            clear_input = false;
+        }
     } else if command == "/theme" {
         handle_theme_command(app, tx, &mut parts);
     } else if command == "/mcp" {

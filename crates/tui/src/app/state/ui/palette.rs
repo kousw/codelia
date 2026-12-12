@@ -218,6 +218,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Esc / Backspace", "Exit empty shell mode"),
     ("F2", "Toggle mouse capture"),
     ("F3", "Toggle run animation"),
+    ("F4", "Customize run indicator"),
     ("Drag", "Select log text in alternate mode"),
     ("Ctrl+C", "Cancel or quit"),
     ("Alt+H", "Open or close help"),

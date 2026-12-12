@@ -1,7 +1,10 @@
+mod indicator;
 mod wave;
+use crate::app::state::ui::indicator::Layout;
+pub(super) use indicator::gallery;
 
 use crate::app::{AppState, LocalPanel, ModelFastMode, SessionListPanelState, StatusLineMode};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::super::theme::ui_colors;
@@ -9,51 +12,32 @@ use super::text::truncate_to_width;
 
 pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
     let run_status = app.run_status.as_deref().unwrap_or("idle");
-    let compact = width < 32;
-    let status = if run_status == "awaiting_ui" {
-        "awaiting input"
-    } else {
-        run_status
-    };
     let show_stop = app.is_running() && app.runtime_info.active_run_id.is_some();
-    // Align the separator with "completed · 1.2s" when the full stop hint fits.
-    let mut label = if show_stop && width >= 22 {
-        format!(" {status:<9} · Esc stop")
-    } else if show_stop {
-        format!(" {status} · Esc stop")
-    } else {
-        format!(" {status}")
-    };
-    if !show_stop && app.cleared_draft.is_some() && app.input.buffer.is_empty() {
-        label.push_str(" · Ctrl+Z restore draft");
-    }
-    if app.streamed_completion && !app.is_running() {
-        if let Some(duration) = app.run_duration() {
-            label.push_str(&format!(" · {:.1}s", duration.as_secs_f64()));
-        }
-    }
     let theme = ui_colors();
-    let style = match run_status {
-        "starting" | "running" | "awaiting_ui" => Style::default().fg(theme.run_ready_fg),
-        "completed" => Style::default().fg(theme.run_completed_fg),
-        "cancelled" => Style::default()
-            .fg(theme.run_cancelled_fg)
-            .add_modifier(theme.low_emphasis_modifier),
-        "error" => Style::default()
-            .fg(theme.run_error_fg)
-            .add_modifier(Modifier::BOLD),
-        _ => Style::default()
-            .fg(theme.log_muted_fg)
-            .add_modifier(theme.low_emphasis_modifier),
-    };
-    let mut line = if app.run_animation_active() {
-        wave::run_wave(app, compact, &theme.run_wave)
+    let motion = app.run_animation_active().then_some(wave::Motion {
+        tick: app.spinner_index,
+        level: app.stream_pulse.level,
+        reasoning: app.stream_pulse.reasoning,
+    });
+    let snapshot = app.goal.snapshot(app.runtime_info.session_id.as_deref());
+    let timer = app.indicator.layout == Layout::Timer;
+    let show_time = if app.is_running() {
+        timer && motion.is_some() && snapshot.is_none_or(|s| s.goal.is_none())
     } else {
-        let marker = if compact { "●" } else { " ● " };
-        Line::from(Span::styled(marker, style))
+        app.streamed_completion || timer
     };
-    line.spans.push(Span::styled(label, style));
-    let Some(snapshot) = app.goal.snapshot(app.runtime_info.session_id.as_deref()) else {
+    let mut line = indicator::RunLine {
+        status: run_status,
+        motion,
+        show_stop,
+        restore: !show_stop && app.cleared_draft.is_some() && app.input.buffer.is_empty(),
+        seconds: app
+            .run_duration()
+            .filter(|_| show_time)
+            .map(|d| d.as_secs_f64()),
+    }
+    .draw(width, app.indicator, &theme);
+    let Some(snapshot) = snapshot else {
         return line;
     };
     let (Some(goal), Some(status)) = (&snapshot.goal, app.goal.status(snapshot)) else {

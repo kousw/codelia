@@ -391,7 +391,13 @@ impl AppState {
     }
 
     pub fn update_spinner(&mut self, now: Instant) -> bool {
-        if !self.run_animation_active() {
+        let preview = self.run_motion_enabled
+            && self.overlays.runtime_dialogs.top().is_none()
+            && matches!(
+                self.overlays.local_panel,
+                Some(crate::app::LocalPanel::Indicator(_))
+            );
+        if !self.run_animation_active() && !preview {
             self.stream_pulse = Default::default();
             self.spinner_index = 0;
             self.spinner_last_tick = now;

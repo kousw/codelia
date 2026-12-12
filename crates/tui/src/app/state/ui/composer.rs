@@ -116,6 +116,12 @@ pub(super) const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         summary: "Open skills picker",
     },
     SlashCommandSpec {
+        command: "/indicator",
+        label: "Customize run indicator",
+        usage: "/indicator [pattern [color [layout]]]",
+        summary: "Preview run animations, colors and layouts (F4). Try /indicator orbit ocean live",
+    },
+    SlashCommandSpec {
         command: "/theme",
         label: "Choose a theme",
         usage: "/theme [theme-name]",
