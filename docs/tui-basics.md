@@ -22,7 +22,9 @@ no valid measurement has been recorded yet, TPS is hidden (an unavailable respon
 does not clear an earlier measurement). Hidden reasoning and stream
 buffering can affect comparisons between models. For live telemetry and TUI
 rendering metrics, press `Alt+H` to cycle the 1-line bar (`Info` → `Telemetry` → `Help`),
-`Alt+P` (or `/perf`) to toggle the 2-line live footer bar, or run `/stats` (`/diag`).
+`Alt+P` (or `/perf`) to toggle the one-line live footer bar. It shows speed, cache
+read ratio and cost when available and space permits. Run `/stats` (`/diag`)
+for a scrollable breakdown, including rendering and memory metrics.
 
 ## Writing prompts in the composer
 
@@ -49,10 +51,11 @@ Open the failing test, explain the bug, and propose the smallest fix.
 ## Slash commands
 
 Slash commands are part of the normal TUI workflow.
-Type `/` in the composer to see suggestions.
+Type `/` for a short list of commands. Keep typing to narrow the matches.
+For example, `/se` shows the arguments for `/session`. Press `Tab` to complete it.
 
 Common commands:
-- `/help` — print the command list in the log
+- `/help` — print all commands with their arguments and descriptions in the log
 - `/steer <text>` — inject a mid-run steer message at the next safe step (falls back to queue if the run ends first)
 - `/queue [mode [queue|steer|toggle]|steer [id|index]|...]` — inspect queued prompts, switch active-run `Enter` mode, or promote a queued item to a steer
 - `/goal [objective]` — set a session goal or inspect its state

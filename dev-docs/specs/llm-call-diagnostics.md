@@ -217,8 +217,10 @@ always-on structured telemetry notifications plus a read-only pull RPC:
 - `Alt+H` cycles `Info -> Telemetry -> Help`, providing a 1-line compact
   `Telemetry` status bar (TPS, TTFT/latency, cache hit ratio, session tokens,
   optional cost, context %) with zero layout height change.
-- `Alt+P` / `/perf [on|off|toggle]` toggles the 2-line live Telemetry + TUI Perf
-  footer bar.
+- `Alt+P` / `/perf [on|off|toggle]` toggles the one-line live Telemetry + TUI Perf
+  footer bar. It shows whole metrics that fit, prioritizing output speed,
+  session cache read ratio and cost, then frame p95, TTFT and token counts.
+  The `/stats` shortcut stays visible when at least six columns are available.
 - `/stats` (alias `/diag`) opens a read-only scrollable telemetry panel backed
   by local stores and refreshed via `telemetry.get`.
 

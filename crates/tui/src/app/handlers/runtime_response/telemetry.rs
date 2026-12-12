@@ -39,31 +39,33 @@ fn format_cost(cost: Option<f64>) -> String {
 }
 
 fn push_summary_section(rows: &mut Vec<String>, label: &str, totals: &SessionTotalsView) {
-    rows.push(label.to_string());
+    rows.push(format!(
+        "{label}  calls={}  cost={}",
+        totals.calls,
+        format_cost(totals.cost_usd)
+    ));
+    rows.push(format!(
+        "  tokens: in={}  out={}  total={}",
+        format_commas(totals.input_tokens),
+        format_commas(totals.output_tokens),
+        format_commas(totals.total_tokens),
+    ));
     let cache_pct = totals
         .cache_read_ratio()
         .map(|pct| format!("{pct:.1}%"))
         .unwrap_or_else(|| "-".to_string());
     rows.push(format!(
-        "  calls={}  cache(hit/miss/unk)={}/{}/{}  read_ratio={}",
-        totals.calls,
-        totals.cache_hit_calls,
-        totals.cache_miss_calls,
-        totals.cache_unknown_calls,
-        cache_pct
-    ));
-    rows.push(format!(
-        "  tokens: in={}  out={} (reasoning={})  total={}",
-        format_commas(totals.input_tokens),
-        format_commas(totals.output_tokens),
+        "  reasoning={}  cache read ratio={cache_pct}",
         format_commas(totals.output_reasoning_tokens),
-        format_commas(totals.total_tokens),
     ));
     rows.push(format!(
-        "  cache_tokens: read={}  create={}  cost={}",
+        "  cache calls: hit={}  miss={}  unknown={}",
+        totals.cache_hit_calls, totals.cache_miss_calls, totals.cache_unknown_calls,
+    ));
+    rows.push(format!(
+        "  cache tokens: read={}  create={}",
         format_commas(totals.cached_input_tokens),
         format_commas(totals.cache_creation_tokens),
-        format_cost(totals.cost_usd),
     ));
     rows.push(format!(
         "  tools={} (errors={})  exec={:.0}ms  approval_wait={:.0}ms",
@@ -375,9 +377,9 @@ pub(crate) fn build_stats_panel(app: &AppState, loading_runtime: bool) -> Contex
     }
 
     let header = if loading_runtime {
-        "Up/Down/PgUp/PgDn scroll  Esc/Enter close  (syncing runtime...)".to_string()
+        "↑/↓ scroll · Esc close · syncing…".to_string()
     } else {
-        "Up/Down/PgUp/PgDn scroll  Esc/Enter close  (Alt+P footer bar)".to_string()
+        "↑/↓ scroll · Esc close · Alt+P perf".to_string()
     };
 
     ContextPanelState {
@@ -442,6 +444,16 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
     use serde_json::json;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn stats_leads_with_session_usage_on_small_screens() {
+        for loading in [true, false] {
+            let panel = super::build_stats_panel(&AppState::default(), loading);
+            assert!(panel.header.chars().count() <= 40);
+            assert!(panel.rows[0].contains("calls=0  cost=n/a"));
+            assert!(panel.rows[1].contains("tokens: in=0  out=0  total=0"));
+        }
+    }
 
     #[test]
     fn perf_command_and_alt_p_toggle_live_perf_bar() {

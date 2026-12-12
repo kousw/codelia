@@ -4,7 +4,7 @@ use crate::app::runtime::{
     send_telemetry_get, send_theme_set, RuntimeTx,
 };
 use crate::app::state::{
-    command_suggestion_rows, parse_theme_name, theme_options, LogKind, ThemeListPanelState,
+    command_help_rows, parse_theme_name, theme_options, LogKind, ThemeListPanelState,
 };
 use crate::app::ModelFastMode;
 use crate::app::{
@@ -13,7 +13,7 @@ use crate::app::{
 };
 use serde_json::json;
 
-use super::{COMMAND_SUGGESTION_LIMIT, MODEL_PROVIDERS, TASKS_USAGE_MESSAGE};
+use super::{MODEL_PROVIDERS, TASKS_USAGE_MESSAGE};
 
 fn parse_scope_filter(value: &str) -> Option<SkillsScopeFilter> {
     match value {
@@ -594,7 +594,7 @@ pub(super) fn handle_help_command<'a>(
         return;
     }
     app.push_line(LogKind::Status, "Commands:");
-    for row in command_suggestion_rows("/", COMMAND_SUGGESTION_LIMIT) {
+    for row in command_help_rows() {
         app.push_line(LogKind::Status, format!("  {row}"));
     }
     app.push_line(LogKind::Space, "");
