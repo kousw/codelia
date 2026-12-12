@@ -113,7 +113,7 @@ Confirm/prompt behavior:
 - Image previews use query-free halfblock text cells by default, including tmux. Native Kitty is explicit opt-in (`--image-protocol kitty` or `tui.image_protocol: "kitty"` with `--tui-mode alternate`), outside multiplexers and with safe OS pixel metrics; unavailable cases show the halfblock fallback reason. Preview graphics are not durable log rows. See [local image preview](tui-image-preview.md) for limits and manual native visual gates.
 - With mouse capture enabled in alternate mode, primary drag selects visible
   transcript text and release copies it; wheel scrolling remains available.
-- `F3` in the main composer toggles run animation for this TUI process, including across worktree switches. At 48 columns or more, a wave responds to accepted stream deltas on the existing spinner clock. Narrow windows and goal badges keep the compact spinner. With animation off, a static dot precedes the run status.
+- `F3` in the main composer toggles run animation for this TUI process, including across worktree switches. The wave and static dot occupy the same three cells (one below 32 columns). The existing spinner clock samples accepted stream deltas. Reasoning moves inward and text moves to the right. At 22 columns or more, the stop hint and elapsed time start in the same column when switching from running to completed.
 - `F2` disables mouse capture when native terminal selection is preferred.
 - Inline scrollback sync is driven by `RenderState.sync_phase` (`Idle`/`NeedsInsert`/`InsertedNeedsRedraw`).
 - Visible inline log range starts at or after `inserted_until`; already inserted lines are not re-rendered.

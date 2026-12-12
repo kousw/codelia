@@ -9,21 +9,22 @@ use super::text::truncate_to_width;
 
 pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
     let run_status = app.run_status.as_deref().unwrap_or("idle");
-    let goal = app
-        .goal
-        .snapshot(app.runtime_info.session_id.as_deref())
-        .and_then(|snapshot| Some((snapshot.goal.as_ref()?, app.goal.status(snapshot)?)));
-    let frame = app.spinner_frame();
-    let use_wave = frame.is_some() && width >= 48 && goal.is_none();
-    let mut label = match frame {
-        Some(_) if use_wave => format!(" {run_status}"),
-        Some(frame) => format!("{frame} {run_status}"),
-        None if run_status == "awaiting_ui" => "● awaiting input".to_string(),
-        None => format!("● {run_status}"),
+    let compact = width < 32;
+    let status = if run_status == "awaiting_ui" {
+        "awaiting input"
+    } else {
+        run_status
     };
-    if app.is_running() && app.runtime_info.active_run_id.is_some() {
-        label.push_str(" · Esc stop");
-    } else if app.cleared_draft.is_some() && app.input.buffer.is_empty() {
+    let show_stop = app.is_running() && app.runtime_info.active_run_id.is_some();
+    // Align the separator with "completed · 1.2s" when the full stop hint fits.
+    let mut label = if show_stop && width >= 22 {
+        format!(" {status:<9} · Esc stop")
+    } else if show_stop {
+        format!(" {status} · Esc stop")
+    } else {
+        format!(" {status}")
+    };
+    if !show_stop && app.cleared_draft.is_some() && app.input.buffer.is_empty() {
         label.push_str(" · Ctrl+Z restore draft");
     }
     if app.streamed_completion && !app.is_running() {
@@ -45,13 +46,17 @@ pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
             .fg(theme.log_muted_fg)
             .add_modifier(theme.low_emphasis_modifier),
     };
-    let mut line = if use_wave {
-        wave::run_wave(app.spinner_index, app.stream_pulse, &theme.run_wave)
+    let mut line = if app.run_animation_active() {
+        wave::run_wave(app, compact, &theme.run_wave)
     } else {
-        Line::default()
+        let marker = if compact { "●" } else { " ● " };
+        Line::from(Span::styled(marker, style))
     };
     line.spans.push(Span::styled(label, style));
-    let Some((goal, status)) = goal else {
+    let Some(snapshot) = app.goal.snapshot(app.runtime_info.session_id.as_deref()) else {
+        return line;
+    };
+    let (Some(goal), Some(status)) = (&snapshot.goal, app.goal.status(snapshot)) else {
         return line;
     };
     let remaining = width.saturating_sub(line.width());
@@ -460,8 +465,8 @@ mod tests {
         assert!(!app.update_spinner(start));
         app.update_run_status("running".to_string());
         let first_frame = build_run_line(&app, 80);
-        assert_eq!(build_run_line(&app, 47).to_string(), "⣶⣄⣀ running");
-        assert_eq!(first_frame.width(), 9 + " running".len());
+        assert_eq!(build_run_line(&app, 32), first_frame);
+        assert_eq!(first_frame.width(), 3 + " running".len());
         assert!(!app.update_spinner(start + Duration::from_millis(119)));
 
         let mut previous_frame = first_frame.clone();
@@ -476,7 +481,7 @@ mod tests {
         app.update_run_status("awaiting_ui".to_string());
         let resumed_at = start + Duration::from_secs(2);
         assert!(!app.update_spinner(resumed_at));
-        assert_eq!(build_run_line(&app, 80).to_string(), "● awaiting input");
+        assert_eq!(build_run_line(&app, 80).to_string(), " ●  awaiting input");
 
         app.update_run_status("running".to_string());
         assert_eq!(build_run_line(&app, 80), first_frame);
@@ -484,41 +489,62 @@ mod tests {
 
         app.update_run_status("cancelled".to_string());
         assert!(!app.update_spinner(start + Duration::from_secs(3)));
-        assert_eq!(build_run_line(&app, 80).to_string(), "● cancelled");
+        assert_eq!(build_run_line(&app, 80).to_string(), " ●  cancelled");
     }
 
     #[test]
-    fn wave_keeps_stop_hint_stationary_and_respects_motion_setting() {
+    fn status_and_details_stay_aligned_through_completion_and_motion_toggle() {
+        for (width, marker) in [(22, "●"), (31, "●"), (32, " ● "), (80, " ● ")] {
+            let mut app = AppState::default();
+            app.runtime_info.active_run_id = Some("r".into());
+            app.update_run_status("running".into());
+            let running = format!("{marker} running   · Esc stop");
+            for tick in 0..48 {
+                app.spinner_index = tick;
+                let frame = build_run_line(&app, width);
+                assert_eq!(frame.width(), running.chars().count());
+                assert!(frame.to_string().ends_with(" running   · Esc stop"));
+            }
+            app.run_motion_enabled = false;
+            assert!(!app.update_spinner(app.spinner_last_tick + Duration::from_secs(1)));
+            assert_eq!(build_run_line(&app, width).to_string(), running);
+
+            app.run_motion_enabled = true;
+            app.update_run_status("completed".into());
+            app.streamed_completion = true;
+            app.run_elapsed = Some(Duration::from_millis(1200));
+            let completed = build_run_line(&app, width).to_string();
+            assert_eq!(completed, format!("{marker} completed · 1.2s"));
+            assert_eq!(running.find('·'), completed.find('·'));
+        }
+    }
+
+    #[test]
+    fn reasoning_converges_while_text_moves_across_the_indicator() {
         let mut app = AppState::default();
-        app.runtime_info.active_run_id = Some("r".into());
         app.update_run_status("running".into());
         let calm = build_run_line(&app, 48);
-        app.stream_pulse = 6;
-        assert_ne!(calm.to_string(), build_run_line(&app, 48).to_string());
-        for tick in 0..28 {
-            app.spinner_index = tick;
-            let frame = build_run_line(&app, 48);
-            assert_eq!(frame.width(), 9 + " running · Esc stop".chars().count());
-            assert!(frame.to_string().ends_with(" running · Esc stop"));
-        }
+        app.stream_pulse.level = 6;
+        let text = build_run_line(&app, 48);
+        app.stream_pulse.reasoning = true;
+        let reasoning = build_run_line(&app, 48);
+        assert_ne!(calm.to_string(), text.to_string());
+        assert_ne!(text.spans[0].style, text.spans[2].style);
+        assert_eq!(reasoning.spans[0].style, reasoning.spans[2].style);
+        assert_eq!(reasoning.width(), text.width());
         app.run_motion_enabled = false;
         assert!(!app.update_spinner(app.spinner_last_tick + Duration::from_secs(1)));
-        assert_eq!(app.stream_pulse, 0);
-        for width in [40, 80] {
-            assert_eq!(
-                build_run_line(&app, width).to_string(),
-                "● running · Esc stop"
-            );
-        }
+        assert_eq!(app.stream_pulse.level, 0);
     }
 
     #[test]
-    fn goal_keeps_compact_spinner_even_on_wide_screens() {
+    fn goal_preserves_the_same_indicator_and_stop_hint() {
         use crate::app::{goal, runtime::GoalNotification};
         let mut app = AppState::default();
         app.runtime_info.session_id = Some("s".into());
         app.runtime_info.active_run_id = Some("r".into());
         app.update_run_status("running".into());
+        let running = build_run_line(&app, 80).to_string();
         let snapshot = serde_json::from_value(serde_json::json!({
             "session_id": "s", "can_continue": true,
             "goal": {
@@ -531,7 +557,7 @@ mod tests {
         goal::notify(&mut app, GoalNotification::Updated(snapshot));
         assert_eq!(
             build_run_line(&app, 80).to_string(),
-            "⣶⣄⣀ running · Esc stop · goal active · Finish tests"
+            format!("{running} · goal active · Finish tests")
         );
     }
 

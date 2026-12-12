@@ -13,10 +13,10 @@ A typical session looks like this:
 5. Send follow-up prompts in the same session
 6. Resume later with `codelia --resume`
 
-The small wave next to `running` lifts as text or reasoning arrives and
-settles between bursts. In narrow windows or alongside a goal, a compact
-spinner saves space. Press `F3` in the composer to switch between animated
-and static run indicators for this session.
+The indicator next to `running` moves slowly between updates. It draws
+inward as reasoning arrives and flows to the right as the answer streams.
+When the run finishes, a dot replaces the wave and the status stays in
+the same column. Press `F3` in the composer to toggle animation for this launch.
 
 The status line shows `TPS: 42.1` after a model response finishes. It uses the
 provider's output token count and the time from the earlier of observed reasoning

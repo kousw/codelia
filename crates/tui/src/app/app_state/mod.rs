@@ -256,6 +256,13 @@ impl ErrorDetailMode {
 const ERROR_SUMMARY_MAX_CHARS: usize = 180;
 const ERROR_DETAIL_MAX_LINES: usize = 24;
 
+#[derive(Default)]
+pub(crate) struct StreamPulse {
+    pending_reasoning: Option<bool>,
+    pub(crate) reasoning: bool,
+    pub(crate) level: u8,
+}
+
 pub struct AppState {
     pub(crate) stream_preview: crate::app::state::stream_preview::StreamPreview,
     pub image_preview: crate::app::image_preview::ImagePreview,
@@ -293,8 +300,7 @@ pub struct AppState {
     pub(crate) stream_dirty: bool,
     pub run_started_at: Option<Instant>,
     pub run_elapsed: Option<Duration>,
-    pub(crate) received_delta: bool,
-    pub(crate) stream_pulse: u8,
+    pub(crate) stream_pulse: StreamPulse,
     pub spinner_index: usize,
     pub spinner_last_tick: Instant,
     pub overlays: OverlayState,
@@ -405,8 +411,7 @@ impl Default for AppState {
             stream_dirty: false,
             run_started_at: None,
             run_elapsed: None,
-            received_delta: false,
-            stream_pulse: 0,
+            stream_pulse: Default::default(),
             spinner_index: 0,
             spinner_last_tick: Instant::now(),
             overlays: OverlayState::default(),

@@ -341,7 +341,7 @@ fn run_pulse_samples_live_deltas_once_per_tick_and_settles() {
     };
     let tick = |app: &mut AppState| {
         assert!(app.update_spinner(app.spinner_last_tick + Duration::from_millis(120)));
-        app.stream_pulse
+        app.stream_pulse.level
     };
     app.apply_stream_update(delta("old", "late", false));
     app.apply_stream_update(delta("active", "", false));
@@ -351,10 +351,12 @@ fn run_pulse_samples_live_deltas_once_per_tick_and_settles() {
         app.apply_stream_update(delta("active", "a", true));
     }
     assert_eq!(tick(&mut app), 2);
+    assert!(app.stream_pulse.reasoning);
     for expected in [4, 6, 6] {
         app.apply_stream_update(delta("active", "b", false));
         assert_eq!(tick(&mut app), expected);
     }
+    assert!(!app.stream_pulse.reasoning);
     for expected in [5, 4, 3, 2, 1, 0, 0] {
         assert_eq!(tick(&mut app), expected);
     }
