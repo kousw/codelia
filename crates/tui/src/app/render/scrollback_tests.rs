@@ -8,11 +8,14 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
+// Keep six transcript rows available with the run-row separator.
+const HEIGHT: u16 = 13;
+
 fn terminal(width: u16) -> Terminal<TestBackend> {
     Terminal::with_options(
-        TestBackend::new(width, 12),
+        TestBackend::new(width, HEIGHT),
         TerminalOptions {
-            viewport: Viewport::Inline(12),
+            viewport: Viewport::Inline(HEIGHT),
         },
     )
     .unwrap()
@@ -88,7 +91,7 @@ fn widening_preserves_uninserted_tail_without_replaying_history() {
     );
     let history = buffer_rows(terminal.backend().scrollback());
     assert_eq!(history.concat(), expected_logs(0..17));
-    terminal.backend_mut().resize(40, 12);
+    terminal.backend_mut().resize(40, HEIGHT);
     let resized_history = buffer_rows(terminal.backend().scrollback());
     settle(&mut terminal, &mut app);
     assert_eq!(
@@ -111,7 +114,7 @@ fn narrowing_inserts_only_new_logical_content() {
         }
     );
     let previous_rows = terminal.backend().scrollback().area.height as usize;
-    terminal.backend_mut().resize(20, 12);
+    terminal.backend_mut().resize(20, HEIGHT);
     settle(&mut terminal, &mut app);
     let history = buffer_rows(terminal.backend().scrollback());
     // TestBackend does not emulate terminal reflow; inspect only newly inserted rows.
@@ -145,7 +148,7 @@ fn large_history_uses_all_available_log_rows_without_u16_wrap() {
         app.render_state.visible_end - app.render_state.visible_start,
         6
     );
-    assert_eq!(desired_height(&mut app, 40, 12), 12);
+    assert_eq!(desired_height(&mut app, 40, HEIGHT), HEIGHT);
 }
 
 #[test]
@@ -165,7 +168,7 @@ fn partial_line_survives_repeated_resizes_without_loss_or_duplication() {
     let mut committed_text = buffer_rows(terminal.backend().scrollback()).concat();
     for width in [40, 13, 60, 20, 33] {
         let before = terminal.backend().scrollback().area.height as usize;
-        terminal.backend_mut().resize(width, 12);
+        terminal.backend_mut().resize(width, HEIGHT);
         settle(&mut terminal, &mut app);
         committed_text.push_str(&buffer_rows(terminal.backend().scrollback())[before..].concat());
         assert_eq!(
@@ -188,7 +191,7 @@ fn unicode_grapheme_boundary_survives_rewrap() {
     // Read the source prefix, since backend wide-cell placeholders are not text.
     use unicode_segmentation::UnicodeSegmentation;
     let prefix: String = text.graphemes(true).take(committed.grapheme).collect();
-    terminal.backend_mut().resize(50, 12);
+    terminal.backend_mut().resize(50, HEIGHT);
     settle(&mut terminal, &mut app);
     assert_eq!(app.render_state.committed, committed);
     assert_eq!(format!("{prefix}{}", visible(&mut app).concat()), text);
@@ -258,7 +261,7 @@ fn layout_only_changes_commit_content_once() {
 
 #[test]
 fn alternate_draws_keep_all_log_content_available_without_committing() {
-    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(40, HEIGHT)).unwrap();
     let mut app = logs();
     terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
     app.scroll_from_bottom = 14;
@@ -300,14 +303,14 @@ fn blank_rows_advance_logical_progress_once() {
     assert_eq!(
         app.render_state.committed,
         LogPosition {
-            line: 14,
+            line: 13,
             grapheme: 0
         }
     );
-    assert_eq!(terminal.backend().scrollback().area.height, 14);
-    terminal.backend_mut().resize(20, 12);
+    assert_eq!(terminal.backend().scrollback().area.height, 13);
+    terminal.backend_mut().resize(20, HEIGHT);
     settle(&mut terminal, &mut app);
-    assert_eq!(terminal.backend().scrollback().area.height, 14);
+    assert_eq!(terminal.backend().scrollback().area.height, 13);
 }
 
 #[test]
@@ -328,7 +331,7 @@ fn skipped_small_viewport_draw_defers_insertion_without_losing_progress() {
         buffer_rows(terminal.backend().scrollback()),
         history_after_resize
     );
-    terminal.backend_mut().resize(40, 12);
+    terminal.backend_mut().resize(40, HEIGHT);
     settle(&mut terminal, &mut app);
     assert_eq!(
         app.render_state.committed,
@@ -348,7 +351,7 @@ fn user_scrollback_pauses_commits_across_resize_until_return_to_bottom() {
     let committed = app.render_state.committed;
     let old_height = terminal.backend().scrollback().area.height as usize;
     app.scroll_from_bottom = 3;
-    terminal.backend_mut().resize(20, 12);
+    terminal.backend_mut().resize(20, HEIGHT);
     tick(&mut terminal, &mut app);
     assert_eq!(app.render_state.committed, committed);
     assert_eq!(
@@ -421,7 +424,7 @@ fn clipped_rows_wait_for_widening_without_committing_source() {
         }
         assert_eq!(app.render_state.committed, LogPosition::default());
         assert!(buffer_rows(terminal.backend().scrollback()).is_empty());
-        terminal.backend_mut().resize(20, 12);
+        terminal.backend_mut().resize(20, HEIGHT);
         let history_before = buffer_rows(terminal.backend().scrollback()).len();
         settle(&mut terminal, &mut app);
         let history = buffer_rows(terminal.backend().scrollback());
@@ -446,7 +449,7 @@ fn oversized_continuation_row_blocks_only_the_unrenderable_suffix() {
     let committed_prefix = buffer_rows(terminal.backend().scrollback()).concat();
     assert!(committed_prefix.starts_with("ok"));
     assert!(app.render_state.committed.line < 2);
-    terminal.backend_mut().resize(20, 12);
+    terminal.backend_mut().resize(20, HEIGHT);
     let before = buffer_rows(terminal.backend().scrollback()).len();
     settle(&mut terminal, &mut app);
     let history = buffer_rows(terminal.backend().scrollback());
@@ -535,7 +538,7 @@ fn streaming_scroll_resize_and_inline_handoff_keep_all_content_once() {
     assert_eq!(top, *terminal.backend().buffer());
     app.scroll_from_bottom = 0;
     let native_before_resize = buffer_rows(terminal.backend().scrollback()).join("");
-    terminal.backend_mut().resize(18, 12);
+    terminal.backend_mut().resize(18, HEIGHT);
     let history_after_resize = buffer_rows(terminal.backend().scrollback()).len();
     settle(&mut terminal, &mut app);
     assert!(buffer_rows(terminal.backend().scrollback())

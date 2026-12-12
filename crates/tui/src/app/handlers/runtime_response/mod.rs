@@ -14,6 +14,7 @@ pub(crate) mod sandbox;
 mod session;
 mod shell_snapshot;
 mod skills;
+mod startup;
 mod steer;
 mod tasks;
 pub(crate) mod telemetry;
@@ -182,6 +183,7 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
         app.runtime_info.model_providers = providers.clone();
     }
 
+    let mut show_settings = false;
     if let Some(sandbox) = result
         .sandbox_mode
         .as_ref()
@@ -190,16 +192,18 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
         let mode = sandbox.value.as_str();
         if matches!(mode, "readonly" | "workspace-write" | "full-access") {
             app.runtime_info.sandbox_mode = Some(mode.to_owned());
-            let message = match sandbox.legacy.as_ref().map(|legacy| legacy.as_str()) {
-                Some("full-access") => {
-                    format!("Sandbox mode is {mode}. To disable OS isolation and run without confirmation (except explicit deny rules), use /sandbox full-access or restart with --sandbox-mode full-access.")
-                }
-                Some(legacy @ ("minimal" | "trusted")) => {
-                    format!("Sandbox mode is {mode} (from legacy {legacy}).")
-                }
-                _ => format!("Sandbox mode is {mode}."),
-            };
-            app.push_line(LogKind::Status, message);
+            let legacy = sandbox.legacy.as_ref().map(|legacy| legacy.as_str());
+            if legacy == Some("full-access") {
+                app.push_line(LogKind::Status, format!("Sandbox mode is {mode}. To disable OS isolation and run without confirmation (except explicit deny rules), use /sandbox full-access or restart with --sandbox-mode full-access."));
+            } else {
+                let note = match legacy {
+                    Some("trusted") => Some("legacy trusted"),
+                    Some("minimal") => Some("legacy minimal"),
+                    _ => None,
+                };
+                startup::push_setting(app, "Sandbox", mode, note);
+                show_settings = mode != "full-access";
+            }
             if mode == "full-access" {
                 app.push_line(
                     LogKind::Status,
@@ -259,7 +263,13 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
         .or_else(|| tui.and_then(|tui| tui.auto_review_confined_launch_inherited));
     app.auto_review_confined_launch_inherited =
         inherited == Some(true) && confined_enabled != Some(false);
-    if !auto_review::push_confined_status(
+    if show_settings
+        && confined_enabled == Some(false)
+        && confined_issue.is_none()
+        && reviewer_issue.is_none()
+    {
+        startup::push_setting(app, "Auto approve", "off", Some("this workspace"));
+    } else if !auto_review::push_confined_status(
         app,
         reviewer_state,
         None,
@@ -269,6 +279,13 @@ pub(crate) fn apply_initialize_result(app: &mut AppState, result: &InitializeRes
         reviewer_issue,
     ) {
         let message = match reviewer_state {
+            Some(state @ ("active" | "off")) if show_settings => {
+                let active = state == "active";
+                let note =
+                    (active && app.auto_review_confined_launch_inherited).then_some("inherited");
+                startup::push_setting(app, "Auto approve", if active { "on" } else { "off" }, note);
+                None
+            }
             Some("off") => Some("Auto approve is off."),
             Some("active") => Some(auto_review::active_message(app)),
             Some("unavailable") => Some(auto_review::unavailable_message(reviewer_issue)),
@@ -341,14 +358,15 @@ fn apply_server_capabilities(app: &mut AppState, caps: &crate::protocol::ServerC
 }
 
 #[cfg(test)]
+fn initialize_result(mut fields: serde_json::Value) -> InitializeResult {
+    fields["protocol_version"] = serde_json::json!("0");
+    fields["server"] = serde_json::json!({"name": "runtime", "version": "test"});
+    serde_json::from_value(fields).expect("initialize result")
+}
+
+#[cfg(test)]
 mod scoped_logout_tests {
     use super::*;
-
-    fn initialize_result(mut fields: serde_json::Value) -> InitializeResult {
-        fields["protocol_version"] = serde_json::json!("0");
-        fields["server"] = serde_json::json!({"name": "runtime", "version": "test"});
-        serde_json::from_value(fields).expect("initialize result")
-    }
 
     #[test]
     fn remote_initialize_clears_omitted_capabilities() {

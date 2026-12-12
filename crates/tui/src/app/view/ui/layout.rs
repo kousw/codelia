@@ -22,6 +22,18 @@ pub(super) fn layout_heights(app: &AppState) -> (u16, u16, u16) {
     (run_height, status_height, debug_height)
 }
 
+// The separator belongs to the viewport. Never append it to scrollback or
+// displace the last available transcript row in a short terminal.
+pub(super) fn run_gap(app: &AppState, run_height: u16, available: u16) -> u16 {
+    u16::from(
+        run_height > 0
+            && available > 1
+            && app.log.last().is_some_and(|line| {
+                app.scroll_from_bottom > 0 || line.spans().iter().any(|span| !span.text.is_empty())
+            }),
+    )
+}
+
 pub(super) struct ComposerPanelLayout {
     pub input: Option<super::input::InputLayout>,
     pub lines: Vec<ratatui::text::Line<'static>>,
@@ -109,7 +121,9 @@ pub(crate) fn desired_height(app: &mut AppState, width: u16, height: u16) -> u16
         return height;
     }
 
-    let max_log_height = remaining_height.saturating_sub(reserved_height);
+    let available = remaining_height - reserved_height;
+    let gap = run_gap(app, run_height, available);
+    let max_log_height = available - gap;
     let wrapped_total = cached_wrap_log_lines(app, width as usize).len();
     let mut desired_log_height = wrapped_total.min(usize::from(max_log_height)) as u16;
     if desired_log_height == 0 && max_log_height > 0 && wrapped_total > 0 {
@@ -117,6 +131,7 @@ pub(crate) fn desired_height(app: &mut AppState, width: u16, height: u16) -> u16
     }
 
     let total = desired_log_height
+        .saturating_add(gap)
         .saturating_add(run_height)
         .saturating_add(input_total_height)
         .saturating_add(footer_height);

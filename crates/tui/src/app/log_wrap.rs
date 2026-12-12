@@ -102,9 +102,7 @@ fn style_for_kind(kind: LogKind, tone: LogTone) -> Style {
     let (summary, detail) = match kind {
         LogKind::System => (
             Style::default().fg(theme.log_system_fg),
-            Style::default()
-                .fg(theme.log_system_fg)
-                .add_modifier(theme.low_emphasis_modifier),
+            Style::default().fg(theme.log_muted_fg),
         ),
         LogKind::User => (
             Style::default().fg(theme.surface_fg).bg(input_bg()),

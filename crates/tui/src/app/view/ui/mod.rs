@@ -197,7 +197,9 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
 
     // Place the input directly after the visible log lines. This avoids a large empty
     // gap between the last log line and the input when the conversation is short.
-    let max_log_height = remaining_height.saturating_sub(reserved_height);
+    let available = remaining_height - reserved_height;
+    let gap = layout::run_gap(app, run_height, available);
+    let max_log_height = available - gap;
     let committed = app.render_state.committed;
     let wrapped = cached_wrap_log_lines(app, log_width);
     let wrapped_total = wrapped.len();
@@ -298,7 +300,7 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
 
     let input_area = Rect {
         x: size.x,
-        y: size.y + desired_log_height + run_height,
+        y: size.y + desired_log_height + gap + run_height,
         width: size.width,
         height: input_total_height,
     };
@@ -321,7 +323,7 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
 
     let run_area = Rect {
         x: size.x,
-        y: size.y + desired_log_height,
+        y: size.y + desired_log_height + gap,
         width: size.width,
         height: run_height,
     };
@@ -369,6 +371,43 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
     use ratatui::Terminal;
+
+    #[test]
+    fn run_row_has_one_nonselectable_gap_and_stays_put_on_completion() {
+        let mut app = AppState::default();
+        let mut terminal = Terminal::new(TestBackend::new(64, 12)).unwrap();
+        app.push_line(LogKind::Assistant, "result");
+        for status in ["idle", "running", "completed"] {
+            app.update_run_status(status.into());
+            terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+            let row = |y| {
+                (0..64)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            assert_eq!(row(0).trim(), "result");
+            assert!(row(1).trim().is_empty());
+            assert!(row(2).contains(status), "{}", row(2));
+            assert!(row(3).trim().is_empty());
+            assert_eq!(app.transcript_hit_map.unwrap().log_area.height, 1);
+            assert_eq!(app.log.len(), 1);
+        }
+        app.push_line(LogKind::Space, "");
+        terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+        assert_eq!(super::desired_height(&mut app, 64, 12), 8);
+        assert!(terminal.backend().buffer()[(1, 2)].symbol() != " ");
+    }
+
+    #[test]
+    fn short_viewport_keeps_last_log_row_and_composer() {
+        let mut app = AppState::default();
+        app.push_line(LogKind::Status, "last");
+        let mut terminal = Terminal::new(TestBackend::new(40, 7)).unwrap();
+        terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+        assert_eq!(app.transcript_hit_map.unwrap().log_area.height, 1);
+        assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), "l");
+        assert_eq!(terminal.backend().buffer()[(2, 4)].symbol(), ">");
+    }
 
     #[test]
     fn draw_publishes_hit_map_and_highlights_selection_across_redraws() {

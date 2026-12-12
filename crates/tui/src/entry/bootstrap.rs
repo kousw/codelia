@@ -1,10 +1,11 @@
 use crate::app::handlers::panels::{request_session_history, request_session_open};
 use crate::app::runtime::{send_model_list, RuntimeTx};
-use crate::app::state::LogKind;
+use crate::app::state::{LogKind, LogLine, LogSpan, LogTone};
 use crate::app::{AppState, ModelListMode, ModelSetScope, PendingRpc};
 use crate::entry::cli::{resolve_version_label, ResumeMode};
 use crate::protocol::SessionListScope;
 use std::path::{Path, PathBuf};
+use unicode_width::UnicodeWidthStr;
 
 const MAX_UPDATE_NOTICE_BYTES: u64 = 8 * 1024;
 const MAX_UPDATE_NOTICES: usize = 4;
@@ -67,6 +68,51 @@ fn load_startup_update_notices() -> Vec<String> {
     read_update_notices_from_path(Path::new(file))
 }
 
+const WORDMARK: [&str; 2] = [" █▀▀ █▀█ █▀▄ █▀▀ █░░ █ ▄▀█", " █▄▄ █▄█ █▄▀ ██▄ █▄▄ █ █▀█"];
+
+fn startup_header(version: &str, columns: usize) -> Vec<LogLine> {
+    let hints = [
+        "/ commands · Tab complete · Ctrl+J newline",
+        "/ commands · Ctrl+J newline",
+        "/ commands",
+    ];
+    let beside = columns.saturating_sub(WORDMARK[0].width() + 3);
+    let hint_for = |width| hints.into_iter().find(|hint| hint.width() <= width);
+    let mut lines = Vec::new();
+    if let Some(hint) = hint_for(beside).filter(|_| version.width() <= beside) {
+        for (logo, text) in WORDMARK.into_iter().zip([version, hint]) {
+            lines.push(LogLine::new_with_spans(vec![
+                LogSpan::new(LogKind::System, LogTone::Summary, logo),
+                LogSpan::new(LogKind::System, LogTone::Detail, format!("   {text}")),
+            ]));
+        }
+    } else {
+        if columns >= WORDMARK[0].width() {
+            lines.extend(WORDMARK.map(|logo| LogLine::new(LogKind::System, logo)));
+        }
+        // Keep dev build identifiers intact on narrow launch terminals.
+        let mut part = String::new();
+        for word in version.split(' ') {
+            if !part.is_empty() && columns > 0 && part.width() + 1 + word.width() > columns {
+                lines.push(LogLine::new(LogKind::System, std::mem::take(&mut part)));
+            }
+            if !part.is_empty() {
+                part.push(' ');
+            }
+            part.push_str(word);
+        }
+        lines.push(LogLine::new(LogKind::System, part));
+        if let Some(hint) = hint_for(columns) {
+            lines.push(LogLine::new_with_tone(
+                LogKind::System,
+                LogTone::Detail,
+                hint,
+            ));
+        }
+    }
+    lines
+}
+
 pub(crate) fn build_initial_app(
     debug_print: bool,
     debug_perf: bool,
@@ -91,14 +137,8 @@ pub(crate) fn build_initial_app(
     app.debug_perf_enabled = debug_perf;
     app.diagnostics_transcript_enabled = diagnostics;
 
-    app.push_line(
-        LogKind::System,
-        format!("Version: {}", resolve_version_label()),
-    );
-    app.push_line(
-        LogKind::System,
-        "/ commands · Tab complete · Ctrl+J newline",
-    );
+    let columns = crossterm::terminal::size().map_or(0, |(width, _)| usize::from(width));
+    app.extend_lines(startup_header(&resolve_version_label(), columns));
     app.push_line(LogKind::Space, "");
 
     let update_notices = load_startup_update_notices();
@@ -207,10 +247,24 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn startup_leads_with_version_and_composer_shortcuts() {
-        let app = super::build_initial_app(false, false, false, None);
-        assert!(app.log[0].plain_text().starts_with("Version: codelia"));
-        assert!(app.log[1].plain_text().contains("Ctrl+J"));
+    fn header_keeps_the_wordmark_and_build_identity_together_when_they_fit() {
+        use unicode_width::UnicodeWidthStr;
+        let version = "codelia 0.1.104 (dev cli:01234567 tui:89abcdef)";
+        for columns in 12..=120 {
+            let lines = super::startup_header(version, columns);
+            let text: Vec<_> = lines.iter().map(|l| l.plain_text()).collect();
+            assert!(text.join(" ").contains(version));
+            assert_eq!(
+                text[0].starts_with(super::WORDMARK[0]),
+                columns >= super::WORDMARK[0].width()
+            );
+            assert!(text.iter().all(|line| line.width() <= columns
+                || version.split_whitespace().any(|word| word == line)));
+            if columns >= 80 {
+                assert_eq!(text.len(), 2);
+                assert!(text[1].contains("/ commands · Tab complete · Ctrl+J newline"));
+            }
+        }
     }
 
     #[test]
