@@ -4,6 +4,7 @@ mod bang;
 mod image;
 mod prompt;
 mod queue;
+pub(crate) mod recovery;
 mod sandbox;
 mod session;
 mod shell_snapshot;
@@ -42,7 +43,7 @@ const QUEUE_PREVIEW_MAX_CHARS: usize = 72;
 const QUEUE_LIST_LIMIT: usize = 5;
 const QUEUE_EMPTY_MESSAGE: &str = "queue is empty";
 const QUEUE_USAGE_MESSAGE: &str =
-    "usage: /queue [pick|mode [queue|steer|toggle]|steer [id|index]|retry|cancel [id|index]|clear]";
+    "usage: /queue [pick|mode [queue|steer|toggle]|steer [id|index]|edit|discard|retry|cancel [id|index]|clear]";
 const QUEUE_MODE_USAGE_MESSAGE: &str = "usage: /queue mode [queue|steer|toggle]";
 const QUEUE_STEER_USAGE_MESSAGE: &str = "usage: /queue steer [id|index]";
 const QUEUE_CANCEL_USAGE_MESSAGE: &str = "usage: /queue cancel [id|index]";
@@ -161,7 +162,11 @@ pub(crate) fn handle_enter(
     } else if command == "/errors" {
         handle_errors_command(app, &mut parts);
     } else if command == "/queue" {
-        handle_queue_command(app, tx, &mut parts);
+        if let Some(clear) = recovery::handle(app, &trimmed[command.len()..]) {
+            clear_input = clear;
+        } else {
+            handle_queue_command(app, tx, &mut parts);
+        }
     } else if command == "/goal" {
         clear_input = crate::app::goal::command(app, tx, trimmed["/goal".len()..].trim());
     } else if command == "/steer" {
@@ -233,17 +238,20 @@ mod tests {
         app.input.set_from("/help");
         assert!(handle_enter(&mut app, &mut tx, &mut Vec::new()));
         assert!(tx.sent.is_empty());
+        let Some(crate::app::LocalPanel::Help(panel)) = &app.overlays.local_panel else {
+            panic!("help panel");
+        };
+        let rows = panel.entries();
+        assert!(app.log.is_empty());
         for usage in [
             "/session [list",
             "/worktree [list",
             "/queue [pick",
-            "/stats ",
-            "/diag ",
+            "/stats",
+            "/diag",
         ] {
             assert!(
-                app.log
-                    .iter()
-                    .any(|line| line.plain_text().trim_start().starts_with(usage)),
+                rows.iter().any(|r| r.detail.starts_with(usage)),
                 "missing {usage}"
             );
         }
@@ -264,6 +272,67 @@ mod tests {
             shell_result_count: 0,
             dispatch_attempts: attempts,
         }
+    }
+
+    fn reject_missing_session(app: &mut AppState) {
+        assert!(!handle_run_start_response(
+            app,
+            RpcResponse {
+                id: "request".into(),
+                result: None,
+                error: Some(json!({"code": -32004, "message": "session not found"})),
+            }
+        ));
+    }
+
+    #[test]
+    fn missing_session_recovers_only_text_in_order_without_replay() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.bind_remote_session(Some("deleted".into()));
+        app.runtime_info.session_id = Some("deleted".into());
+        app.dispatching_prompt = Some(queued_prompt("q1", 1, json!({"text":"old-file-handle"})));
+        let mut second = queued_prompt("q2", 0, json!({"text":"old-shell-output"}));
+        second.display_text = "second".into();
+        app.pending_prompt_queue.push_back(second);
+        app.input.set_from("still typing");
+        reject_missing_session(&mut app);
+        assert_eq!(app.input.current(), "still typing");
+        assert!(app.runtime_info.session_id.is_none());
+        assert!(app.dispatching_prompt.is_none());
+        assert!(app.pending_prompt_queue.is_empty());
+        assert_eq!(app.recovered_drafts.len(), 2);
+        assert!(!try_dispatch_queued_prompt(&mut app, &mut tx));
+        app.input.set_from("/queue edit");
+        handle_enter(&mut app, &mut tx, &mut vec![]);
+        assert_eq!(app.input.current(), "queued input");
+        assert_eq!(app.recovered_drafts[0], "second");
+        assert!(tx.sent.is_empty());
+        handle_enter(&mut app, &mut tx, &mut vec![]);
+        assert_eq!(tx.sent.len(), 1);
+        assert_eq!(tx.sent[0]["method"], "run.start");
+        assert!(tx.sent[0]["params"]["session_id"].is_null());
+        assert!(!tx.sent[0].to_string().contains("old-"));
+        app.input.set_from("/queue discard");
+        handle_enter(&mut app, &mut tx, &mut vec![]);
+        assert!(app.recovered_drafts.is_empty());
+        assert_eq!(tx.sent.len(), 1);
+    }
+
+    #[test]
+    fn missing_unconfirmed_selection_cannot_fall_back_to_previous_runtime_session() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.bind_remote_session(Some("older".into()));
+        app.runtime_info.session_id = Some("not-opened".into());
+        reject_missing_session(&mut app);
+        app.input.set_from("keep here");
+        handle_enter(&mut app, &mut tx, &mut vec![]);
+        assert_eq!(app.input.current(), "keep here");
+        assert!(tx.sent.is_empty());
+        assert!(!can_dispatch_prompt_now(&app));
+        app.bind_remote_session(Some("confirmed".into()));
+        assert!(can_dispatch_prompt_now(&app));
     }
 
     #[test]

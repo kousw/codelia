@@ -213,7 +213,8 @@ pub(super) fn send_ready_steer(
 }
 
 pub(super) fn can_dispatch_prompt_now(app: &AppState) -> bool {
-    if !app.runtime_ready()
+    if app.needs_session_choice()
+        || !app.runtime_ready()
         || app.goal.blocks_prompt()
         || app.rpc_pending.has_shell_rule_run()
         || app.rpc_pending.has_slot(PendingRpcSlot::RunStart)
@@ -322,6 +323,13 @@ pub(super) fn start_prompt_run(
     tx: &mut dyn RuntimeTx,
     raw_input: &str,
 ) -> bool {
+    if app.needs_session_choice() {
+        app.push_line(
+            LogKind::Error,
+            "Choose a session with /session or restart before sending.",
+        );
+        return false;
+    }
     if raw_input.trim().is_empty() {
         return false;
     }

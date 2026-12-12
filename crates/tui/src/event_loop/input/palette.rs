@@ -1,0 +1,222 @@
+use super::{AppState, KeyCode, KeyModifiers, LocalPanel};
+use crate::app::state::ui::palette::HelpPanel;
+
+pub(super) fn help_key(app: &mut AppState, key: KeyCode, mods: KeyModifiers) -> Option<bool> {
+    let Some(LocalPanel::Help(panel)) = &mut app.overlays.local_panel else {
+        return None;
+    };
+    if key == KeyCode::Char('h') && mods == KeyModifiers::ALT {
+        app.overlays.local_panel = None;
+        return Some(true);
+    }
+    let count = panel.entries().len();
+    let detail = panel.detail;
+    let cursor = &mut panel.selected;
+    let last = count.saturating_sub(1);
+    match key {
+        KeyCode::Esc if detail => panel.detail = false,
+        KeyCode::Esc => app.overlays.local_panel = None,
+        KeyCode::Enter if detail => panel.detail = false,
+        KeyCode::Enter if count > 0 => panel.detail = true,
+        KeyCode::Tab => {
+            *panel = HelpPanel {
+                shortcuts: !panel.shortcuts,
+                ..Default::default()
+            }
+        }
+        KeyCode::Up | KeyCode::PageUp => {
+            *cursor = cursor.saturating_sub(if key == KeyCode::Up { 1 } else { 5 })
+        }
+        KeyCode::Down | KeyCode::PageDown => {
+            *cursor = (*cursor + if key == KeyCode::Down { 1 } else { 5 }).min(last)
+        }
+        KeyCode::Home => *cursor = 0,
+        KeyCode::End => *cursor = last,
+        KeyCode::Backspace if !detail => {
+            panel.query.pop();
+            panel.selected = 0;
+        }
+        KeyCode::Char(c)
+            if !detail && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            panel.query.push(c);
+            panel.selected = 0;
+        }
+        _ => return Some(false),
+    }
+    Some(true)
+}
+
+// Only a deliberate arrow selection changes Enter. A plain typed command
+// continues through the regular command handler, including all its checks.
+pub(super) fn command_key(app: &mut AppState, key: KeyCode, mods: KeyModifiers) -> bool {
+    if !mods.is_empty()
+        || !matches!(
+            key,
+            KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Tab
+        )
+    {
+        return false;
+    }
+    let Some(menu) = app.command_menu() else {
+        return false;
+    };
+    let n = menu.choices.len();
+    if n == 0 {
+        return false;
+    }
+    let selected = app.menu_focus.selected.filter(|i| *i < n);
+    match key {
+        KeyCode::Down | KeyCode::Up => {
+            app.menu_focus.selected = Some(if key == KeyCode::Down {
+                selected.map_or(0, |i| (i + 1) % n)
+            } else {
+                selected.map_or(n - 1, |i| (i + n - 1) % n)
+            });
+            true
+        }
+        KeyCode::Tab | KeyCode::Enter => {
+            let auto = menu.argument && key == KeyCode::Tab && n == 1;
+            let Some(index) = selected.or(auto.then_some(0)) else {
+                return false;
+            };
+            let text = app.input.current();
+            let start = text.trim_end_matches(|c: char| !c.is_whitespace()).len();
+            let suffix = if key == KeyCode::Tab || menu.argument {
+                " "
+            } else {
+                ""
+            };
+            app.input.set_from(&format!(
+                "{}{}{suffix}",
+                &text[..start],
+                menu.choices[index].token
+            ));
+            app.menu_focus = Default::default();
+            key == KeyCode::Tab || menu.argument
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::runtime::MockRuntimeTx;
+    use crate::app::{PendingRpc, PendingRpcSlot};
+
+    fn press(app: &mut AppState, tx: &mut MockRuntimeTx, key: KeyCode, mods: KeyModifiers) {
+        if super::super::handle_non_main_key(app, key, mods, tx, &mut vec![]).is_none() {
+            super::super::handle_main_key(
+                app,
+                key,
+                mods,
+                tx,
+                &mut vec![],
+                std::time::Instant::now(),
+            );
+        }
+    }
+
+    #[test]
+    fn esc_preserves_draft_while_starting_running_and_cancelling() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("下書き\n続き");
+        app.rpc_pending.insert("start".into(), PendingRpc::RunStart);
+        press(&mut app, &mut tx, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(tx.sent.is_empty());
+        app.rpc_pending.remove_slot(PendingRpcSlot::RunStart);
+        app.runtime_info.active_run_id = Some("run".into());
+        app.update_run_status("running".into());
+        for _ in 0..2 {
+            press(&mut app, &mut tx, KeyCode::Esc, KeyModifiers::NONE);
+        }
+        assert_eq!(tx.sent.len(), 1);
+        assert_eq!(tx.sent[0]["method"], "run.cancel");
+        assert_eq!(app.input.current(), "下書き\n続き");
+        assert!(app.cleared_draft.is_none());
+    }
+
+    #[test]
+    fn idle_undo_is_single_use_and_never_overwrites_a_new_draft() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("日本語\n二行目");
+        app.input.cursor = 2;
+        press(&mut app, &mut tx, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.input.buffer.is_empty());
+        app.input.set_from("new");
+        press(&mut app, &mut tx, KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(app.input.current(), "new");
+        app.input.clear();
+        press(&mut app, &mut tx, KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(app.input.current(), "日本語\n二行目");
+        assert_eq!(app.input.cursor, 2);
+        app.input.clear();
+        assert!(!app.restore_idle_draft());
+        assert!(tx.sent.is_empty());
+    }
+
+    #[test]
+    fn slash_arrows_and_tab_keep_nested_arguments_selectable() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.record_history("previous");
+        app.input.set_from("/");
+        for key in [KeyCode::Up, KeyCode::Down, KeyCode::Tab] {
+            press(&mut app, &mut tx, key, KeyModifiers::NONE);
+        }
+        assert_eq!(app.input.current(), "/session ");
+        for key in [KeyCode::Down, KeyCode::Enter] {
+            press(&mut app, &mut tx, key, KeyModifiers::NONE);
+        }
+        assert_eq!(app.input.current(), "/session list ");
+        app.input.insert_str("--a");
+        press(&mut app, &mut tx, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.input.current(), "/session list --all ");
+        app.input.set_from("/queue cl");
+        for key in [KeyCode::Down, KeyCode::Enter] {
+            press(&mut app, &mut tx, key, KeyModifiers::NONE);
+        }
+        assert_eq!(app.input.current(), "/queue clear ");
+        app.input.set_from("/qu");
+        press(&mut app, &mut tx, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.command_menu().is_none());
+        assert_eq!(app.input.current(), "/qu");
+        press(&mut app, &mut tx, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.input.current(), "previous");
+        assert!(tx.sent.is_empty());
+        assert!(app.log.is_empty());
+    }
+
+    #[test]
+    fn help_search_details_and_escape_leave_draft_and_log_untouched() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.input.set_from("draft");
+        press(&mut app, &mut tx, KeyCode::Char('h'), KeyModifiers::ALT);
+        assert!(matches!(&app.overlays.local_panel, Some(LocalPanel::Help(p)) if p.shortcuts));
+        press(&mut app, &mut tx, KeyCode::Tab, KeyModifiers::NONE);
+        for c in "/queue".chars() {
+            press(&mut app, &mut tx, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        press(&mut app, &mut tx, KeyCode::Enter, KeyModifiers::NONE);
+        let Some(LocalPanel::Help(p)) = &app.overlays.local_panel else {
+            panic!()
+        };
+        assert!(p.detail);
+        assert_eq!(p.entries()[0].key, "/queue");
+        for _ in 0..2 {
+            press(&mut app, &mut tx, KeyCode::Esc, KeyModifiers::NONE);
+        }
+        assert!(app.overlays.local_panel.is_none());
+        assert_eq!(app.input.current(), "draft");
+        app.input.set_from("/he");
+        press(&mut app, &mut tx, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, &mut tx, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(&app.overlays.local_panel, Some(LocalPanel::Help(p)) if !p.shortcuts));
+        assert!(tx.sent.is_empty());
+        assert!(app.log.is_empty());
+    }
+}

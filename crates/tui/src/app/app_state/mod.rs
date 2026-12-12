@@ -270,6 +270,8 @@ pub struct AppState {
     pub(crate) cli_color_scheme_override: bool,
     pub(crate) cli_image_protocol_override: bool,
     pub input: InputState,
+    pub(crate) menu_focus: crate::app::state::ui::palette::MenuFocus,
+    pub(crate) cleared_draft: Option<draft::ClearedDraft>,
     pub scroll_from_bottom: usize,
     pub log_changed: bool,
     pub last_wrapped_total: usize,
@@ -327,6 +329,8 @@ pub struct AppState {
     pub next_attachment_id: u64,
     pub pending_shell_results: Vec<PendingShellResult>,
     pub active_shell_wait_task_id: Option<String>,
+    pub recovered_drafts: VecDeque<String>,
+    pub(crate) binding: remote::SessionBinding,
     pub pending_prompt_queue: VecDeque<PendingPromptRun>,
     pub dispatching_prompt: Option<PendingPromptRun>,
     pub in_flight_steers: VecDeque<InFlightSteer>,
@@ -375,6 +379,8 @@ impl Default for AppState {
             cli_color_scheme_override: false,
             cli_image_protocol_override: false,
             input: InputState::default(),
+            menu_focus: Default::default(),
+            cleared_draft: None,
             scroll_from_bottom: 0,
             log_changed: false,
             last_wrapped_total: 0,
@@ -432,6 +438,8 @@ impl Default for AppState {
             next_attachment_id: 0,
             pending_shell_results: Vec::new(),
             active_shell_wait_task_id: None,
+            recovered_drafts: VecDeque::new(),
+            binding: remote::SessionBinding::Unbound,
             pending_prompt_queue: VecDeque::new(),
             dispatching_prompt: None,
             in_flight_steers: VecDeque::new(),
@@ -446,6 +454,7 @@ impl Default for AppState {
 }
 
 mod clipboard_import;
+mod draft;
 mod methods;
 mod pending_rpcs;
 mod remote;

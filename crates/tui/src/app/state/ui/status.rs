@@ -2,5 +2,4 @@
 pub enum StatusLineMode {
     Info,
     Telemetry,
-    Help,
 }

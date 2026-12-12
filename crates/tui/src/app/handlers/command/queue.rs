@@ -218,6 +218,18 @@ pub(super) fn handle_queue_command<'a>(
     parts: &mut impl Iterator<Item = &'a str>,
 ) {
     let Some(subcommand) = parts.next() else {
+        if !app.recovered_drafts.is_empty() {
+            app.push_line(
+                LogKind::Status,
+                format!(
+                    "Recovered drafts: {}. Use /queue edit or /queue discard.",
+                    app.recovered_drafts.len()
+                ),
+            );
+            if app.pending_prompt_queue.is_empty() && app.in_flight_steers.is_empty() {
+                return;
+            }
+        }
         if app.pending_prompt_queue.is_empty() && app.in_flight_steers.is_empty() {
             app.push_line(
                 LogKind::Status,

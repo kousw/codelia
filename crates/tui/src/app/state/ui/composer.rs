@@ -8,10 +8,10 @@ pub(crate) struct SlashCommandSpec {
     pub(crate) label: &'static str,
     pub(crate) command: &'static str,
     pub(crate) usage: &'static str,
-    summary: &'static str,
+    pub(super) summary: &'static str,
 }
 
-const SLASH_COMMANDS: &[SlashCommandSpec] = &[
+pub(super) const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/session",
         label: "Manage sessions",
@@ -77,7 +77,7 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         command: "/help",
         label: "List all commands",
         usage: "/help",
-        summary: "Show this help",
+        summary: "Search commands and inspect usage",
     },
     SlashCommandSpec {
         command: "/compact",
@@ -148,8 +148,8 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/queue",
         label: "Manage queued prompts",
-        usage: "/queue [pick|mode [queue|steer|toggle]|steer [id|index]|retry|cancel [id|index]|clear]",
-        summary: "Inspect/manage queued prompts and active-run submit mode",
+        usage: "/queue [pick|mode [queue|steer|toggle]|steer [id|index]|edit|discard|retry|cancel [id|index]|clear]",
+        summary: "Manage queued prompts. After a session disappears, edit or discard the oldest recovered message.",
     },
     SlashCommandSpec {
         command: "/goal",
@@ -189,7 +189,7 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
 ];
 
-fn find_command(command: &str) -> Option<&'static SlashCommandSpec> {
+pub(super) fn find_command(command: &str) -> Option<&'static SlashCommandSpec> {
     SLASH_COMMANDS.iter().find(|spec| spec.command == command)
 }
 
@@ -238,12 +238,6 @@ fn longest_common_prefix(values: &[&str]) -> String {
         }
     }
     prefix
-}
-
-pub(crate) fn command_help_rows() -> impl Iterator<Item = String> {
-    SLASH_COMMANDS
-        .iter()
-        .map(|spec| format!("{:<22} {}", spec.usage, spec.summary))
 }
 
 fn trailing_token_range(value: &str) -> Option<(usize, usize)> {

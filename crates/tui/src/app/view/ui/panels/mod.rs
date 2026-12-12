@@ -75,6 +75,7 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
             Some(worktree::action_view(panel, app.worktree_open_availability))
         }
         Some(LocalPanel::WorktreeNamePrompt(_)) => Some(worktree::name_prompt_view()),
+        Some(LocalPanel::Help(panel)) => Some(suggestions::help_view(panel)),
         Some(LocalPanel::Context(panel)) => Some(build_context_panel_view(panel)),
         Some(LocalPanel::SkillsList(panel)) => Some(build_skills_list_panel_view(panel)),
         Some(LocalPanel::ThemeList(panel)) => Some(build_theme_list_panel_view(panel)),
@@ -114,20 +115,26 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
         Some(LocalPanel::UpdatePicker(picker)) => Some(build_update_picker_view(picker)),
         Some(LocalPanel::ShellRulePicker(picker)) => Some(build_shell_rule_picker_view(picker)),
         Some(LocalPanel::SandboxPicker(picker)) => Some(build_sandbox_picker_view(picker)),
-        None => build_queue_panel_view(app)
-            .or_else(|| build_command_panel_view(app))
+        None => build_command_panel_view(app)
+            .or_else(|| build_queue_panel_view(app))
             .or_else(|| build_skill_suggestion_panel_view(app))
             .or_else(|| build_attachment_panel_view(app)),
     }
 }
 
 // Focus owns the input area. Even a one-row terminal shows the current item.
-pub(super) fn focused_queue_lines(
+pub(super) fn panel_owns_input(app: &AppState) -> bool {
+    app.queue_picker_focused()
+        || (app.overlays.runtime_dialogs.top().is_none()
+            && matches!(app.overlays.local_panel, Some(LocalPanel::Help(_))))
+}
+
+pub(super) fn focused_panel_lines(
     app: &AppState,
     width: u16,
     height: u16,
 ) -> Option<Vec<ratatui::text::Line<'static>>> {
-    if !app.queue_picker_focused() {
+    if !panel_owns_input(app) {
         return None;
     }
     let mut view = build_panel_view(app)?;

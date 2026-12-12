@@ -6,6 +6,14 @@ use std::collections::VecDeque;
 
 const STARTUP_STDERR_LINES: usize = 5;
 
+// A /session selection is provisional until the runtime acknowledges it.
+// Local runtimes also keep an implicit session when run.start omits the ID.
+pub(crate) enum SessionBinding {
+    Unbound,
+    Bound(String),
+    NeedsChoice,
+}
+
 pub(crate) struct RemoteConnection {
     pub(crate) target: RemoteTarget,
     pub(crate) state: ConnectionState,
@@ -141,7 +149,32 @@ impl AppState {
         })
     }
 
+    pub(crate) fn needs_session_choice(&self) -> bool {
+        matches!(self.binding, SessionBinding::NeedsChoice)
+    }
+
+    pub(crate) fn forget_missing_session(&mut self) {
+        let uncertain = match &self.binding {
+            SessionBinding::Unbound => self.runtime_info.session_id.is_some(),
+            SessionBinding::Bound(id) => self
+                .runtime_info
+                .session_id
+                .as_ref()
+                .is_some_and(|s| s != id),
+            SessionBinding::NeedsChoice => true,
+        };
+        self.runtime_info.session_id = None;
+        self.bind_remote_session(None);
+        if uncertain {
+            self.binding = SessionBinding::NeedsChoice;
+        }
+        self.reset_for_session_change();
+    }
+
     pub(crate) fn bind_remote_session(&mut self, session_id: Option<String>) {
+        self.binding = session_id
+            .clone()
+            .map_or(SessionBinding::Unbound, SessionBinding::Bound);
         if let Some(remote) = self.remote.as_mut() {
             self.runtime_info.session_id.clone_from(&session_id);
             remote.bound_session_id = session_id;
@@ -150,6 +183,8 @@ impl AppState {
 
     /// Resets session-scoped telemetry and status indicators when switching or clearing sessions.
     pub(crate) fn reset_for_session_change(&mut self) {
+        self.cleared_draft = None;
+        self.menu_focus = Default::default();
         self.runtime_info.last_llm_tps = None;
         self.context_left_percent = None;
         self.telemetry.reset_session();

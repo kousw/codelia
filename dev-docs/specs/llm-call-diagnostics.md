@@ -5,7 +5,7 @@ especially cache hit/miss behavior.
 
 Status (as of 2026-11-28):
 - **Implemented**: always-on `run.metrics` and `run.summary` notifications, read-only
-  `telemetry.get` RPC, compact `llm.usage` persistence, live `Alt+H` Telemetry bar,
+  `telemetry.get` RPC, compact `llm.usage` persistence, live `Alt+T` Telemetry bar,
   `Alt+P`/`/perf` live footer, `/stats` (`/diag`) scrollable panel, and
   `--diagnostics` / `CODELIA_DEBUG=diagnostics` transcript expansion (B-009, B-026, B-027).
 - **Planned**: live in-flight TPS updates during active token generation and optional
@@ -36,7 +36,7 @@ Non-goals:
 
 Collection is always active via `run.metrics`, `run.summary`, and `telemetry.get`
 without adding default transcript noise. Normal UI shows duration and latest TPS in
-`Info` mode, while `Alt+H` cycles into the 1-line `Telemetry` status bar and
+`Info` mode, while `Alt+T` cycles into the 1-line `Telemetry` status bar and
 `/stats` (`/diag`) shows cumulative session/run breakdowns:
 
 - total calls
@@ -214,7 +214,7 @@ always-on structured telemetry notifications plus a read-only pull RPC:
 ### 6.1 Normal mode & quick toggles (implemented)
 
 - `StatusLineMode::Info` shows latest completed-call TPS and context left %.
-- `Alt+H` cycles `Info -> Telemetry -> Help`, providing a 1-line compact
+- `Alt+T` switches between `Info` and `Telemetry`, providing a 1-line compact
   `Telemetry` status bar (TPS, TTFT/latency, cache hit ratio, session tokens,
   optional cost, context %) with zero layout height change.
 - `Alt+P` / `/perf [on|off|toggle]` toggles the one-line live Telemetry + TUI Perf
@@ -246,7 +246,7 @@ always-on structured telemetry notifications plus a read-only pull RPC:
 
 1. Always-on `run.metrics` and `run.summary` notifications are implemented in runtime.
 2. Read-only `telemetry.get` pull RPC (`supports_telemetry`) is implemented in runtime and protocol codegen.
-3. TUI always-on telemetry + perf ring-buffer stores, `Alt+H` Telemetry mode, `Alt+P` / `/perf` bar, `/stats` (`/diag`) panel, and `--diagnostics` transcript expansion are implemented.
+3. TUI always-on telemetry + perf ring-buffer stores, `Alt+T` Telemetry mode, `Alt+P` / `/perf` bar, `/stats` (`/diag`) panel, and `--diagnostics` transcript expansion are implemented.
 
 ---
 

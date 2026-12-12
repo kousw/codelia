@@ -3,9 +3,7 @@ use crate::app::runtime::{
     send_run_start, send_skills_list, send_task_cancel, send_task_list, send_task_status,
     send_telemetry_get, send_theme_set, RuntimeTx,
 };
-use crate::app::state::{
-    command_help_rows, parse_theme_name, theme_options, LogKind, ThemeListPanelState,
-};
+use crate::app::state::{parse_theme_name, theme_options, LogKind, ThemeListPanelState};
 use crate::app::ModelFastMode;
 use crate::app::{
     AppState, ErrorDetailMode, LocalPanel, ModelListMode, ModelSetScope, PendingRpc,
@@ -593,11 +591,7 @@ pub(super) fn handle_help_command<'a>(
         app.push_line(LogKind::Error, "usage: /help");
         return;
     }
-    app.push_line(LogKind::Status, "Commands:");
-    for row in command_help_rows() {
-        app.push_line(LogKind::Status, format!("  {row}"));
-    }
-    app.push_line(LogKind::Space, "");
+    app.overlays.local_panel = Some(LocalPanel::Help(Default::default()));
 }
 
 pub(super) fn handle_tasks_command<'a>(

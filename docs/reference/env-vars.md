@@ -47,7 +47,7 @@ one-shot overrides, and unified debugging.
 
 Live telemetry (TPS, TTFT, cache hits, tokens, cost, tool timing, TUI perf) is
 collected automatically without setting any environment variable. In the TUI,
-press `Alt+H` to cycle to the 1-line Telemetry status bar, `Alt+P` (or `/perf`)
+press `Alt+T` to cycle to the 1-line Telemetry status bar, `Alt+P` (or `/perf`)
 to toggle the one-line live footer bar, or run `/stats` (`/diag`) for the full
 breakdown.
 

@@ -28,7 +28,7 @@ The first item is the [CLI update-mode confirmation](self-update.md#startup-conf
 
 Slash commands available in composer (`crates/tui/src/app/state/ui/composer.rs`):
 
-- `/help`: print command list to log
+- `/help` opens a searchable command list. `Enter` shows usage, `Esc` returns, and `Tab` switches to shortcuts. Help leaves the transcript unchanged.
 - `/session [list [--repo|--all]|pin|unpin|archive|unarchive [session_id]]`: open the session picker for the current worktree, repository worktrees, or all sessions (`A` cycles scopes when the runtime supports repository listing), or pin/unpin/archive/unarchive a session (`archive` removes diagnostics, compresses unpinned run history, and preserves original messages)
 - `/auto-approve [workspace|global|status|ask|auto|off]` (legacy alias `/auto-review`): set workspace Ask/Auto mode or global default mode and review model (see [command approval and Auto approve](./command-approval-and-auto-review.md))
 - `/sandbox [status|readonly|workspace-write|full-access]`: inspect or switch the workspace sandbox mode (`sandbox.get` / `sandbox.set`)
@@ -50,7 +50,7 @@ Slash commands available in composer (`crates/tui/src/app/state/ui/composer.rs`)
 - `/logout [provider]`: send `auth.logout(clear_session=true, provider?)`; runtime confirms before clearing all saved credentials or only the named entry. A scoped logout preserves sessions using another provider. Named requests require `supports_scoped_logout` to prevent older runtimes from treating them as all-provider logout.
 - `/worktree [list|create|remove|prune]`: open the worktree panel to inspect, create, remove, or prune checkouts on the connected runtime. Explicit commands include `/worktree create [name] [--detach] [--base <ref>]`, `/worktree remove <target> [--force]`, and `/worktree prune`. [Worktree RPCs](./ui-protocol.md#524-operator-worktree-management-worktree)
 - `/errors [summary|detail|show]`: control error rendering mode and show stored last error detail
-- `/queue [pick|mode [queue|steer|toggle]|steer [id|index]|retry|cancel [id|index]|clear]`: inspect/manage queued prompts and switch what plain `Enter` does while a run is active (`queue` vs `steer`).
+- `/queue [pick|mode [queue|steer|toggle]|steer [id|index]|edit|discard|retry|cancel [id|index]|clear]`: inspect/manage queued prompts and switch what plain `Enter` does while a run is active (`queue` vs `steer`).
 - `/goal [<objective>|pause|resume|clear|budget <tokens|off>]`: manage the session goal. An empty argument shows the full goal, stop reason, measured tokens and budget. Pending user prompts take precedence over automatic continuation.
 - `/steer <text>`: send a mid-run steer via `run.steer` (falls back to `pending_prompt_queue` if unconsumed when the run ends; submits immediately via `run.start` when idle).
 - `/tasks [list|show <task_id>|cancel <task_id>]`: list background shell/subagent tasks and inspect or cancel a task
@@ -59,7 +59,7 @@ Slash commands available in composer (`crates/tui/src/app/state/ui/composer.rs`)
 
 Composer assistance behavior:
 
-- A slash prefix shows up to six compact suggestions. An exact or unique match also shows its argument syntax. The panel closes when the user types a space or completes a unique match with `Tab`.
+- A slash prefix shows up to six compact suggestions. An exact or unique match also shows its argument syntax. `↑` and `↓` select while the caret is at the end. `Tab` completes the command and shows available fixed arguments. `Enter` executes a selected command but only fills a selected argument. Without a selection, `Enter` submits the typed text as usual.
 - If trailing token is `$skill-prefix`, local skill suggestion panel is shown.
 - `Tab` tries slash completion first, then `$skill` completion.
 - Unknown slash command is not sent as user message; TUI prints `command not found` with `/help` hint.
@@ -89,8 +89,10 @@ Implemented extension notes:
   1. close active panel/dialog handling
   2. clear a transcript selection
   3. reset log scroll offset
-  4. clear unsent composer input and pending attachments
-  5. disarm an active goal and cancel the matching run, or send `run.cancel` for an ordinary active run
+  4. interrupt a running goal or cancel an active run while keeping the draft. With an empty composer, also disarm a continuing goal.
+  5. hide slash suggestions
+  6. clear the idle draft or exit empty shell mode
+- `Ctrl+Z` in an empty composer restores one cleared draft with its cursor and ready attachments. Pending imports are cancelled. Submission and session changes invalidate undo.
 
 Confirm/prompt behavior:
 
@@ -147,7 +149,8 @@ Confirm/prompt behavior:
 - `CODELIA_DEBUG=1` or `--debug`: runtime/RPC/WS debug logs.
 - `CODELIA_DEBUG=<topic,...>` + `CODELIA_DEBUG_DIR`: unified debug topics (`debug`, `rpc`, `ws`, `perf`, `keys`, `diff`, `diagnostics`, `provider-log`, `session-dump`, `ansi-syntax`, `all`).
 - `--debug-perf` or `CODELIA_DEBUG=perf` (or live `Alt+P` / `/perf [on|off|toggle]`): one-line live Telemetry + TUI Perf footer bar.
-- `Alt+H` cycles `Info -> Telemetry -> Help` (1-line compact Telemetry mode with zero height change).
+- `Alt+H` opens keyboard shortcuts in the help panel.
+- `Alt+T` toggles between Info and compact Telemetry without changing layout height.
 - `/stats` (alias `/diag`): read-only panel showing session/run telemetry, recent LLM calls, tool timings, context breakdown, TUI perf ring buffers, and runtime perf snapshot (`telemetry.get`).
 - `--diagnostics` or `CODELIA_DEBUG=diagnostics`: expands always-on `run.metrics` / `run.summary` notifications into transcript status lines.
 
