@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/tui-darwin-x64",
-	"version": "0.1.105",
+	"version": "0.1.106",
 	"license": "MIT",
 	"description": "Platform binary package for codelia TUI (darwin x64)",
 	"files": [
