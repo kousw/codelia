@@ -26,6 +26,7 @@ impl AppState {
             .stream_preview
             .apply(update, self.runtime_info.active_run_id.as_deref())
         {
+            self.received_delta = true;
             self.stream_dirty = true;
             self.log_changed = true;
         }

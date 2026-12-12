@@ -128,13 +128,13 @@ mod tests {
     }
 
     #[test]
-    fn f3_only_toggles_the_local_cat() {
+    fn f3_only_toggles_local_run_motion() {
         let mut app = AppState::default();
         let mut tx = MockRuntimeTx::default();
         app.input.set_from("draft");
-        for visible in [false, true] {
+        for enabled in [false, true] {
             press(&mut app, &mut tx, KeyCode::F(3), KeyModifiers::NONE);
-            assert_eq!(app.show_coda, visible);
+            assert_eq!(app.run_motion_enabled, enabled);
             assert_eq!(app.input.current(), "draft");
             assert!(app.log.is_empty());
             assert!(tx.sent.is_empty());

@@ -1,3 +1,5 @@
+mod wave;
+
 use crate::app::{AppState, LocalPanel, ModelFastMode, SessionListPanelState, StatusLineMode};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -7,7 +9,14 @@ use super::text::truncate_to_width;
 
 pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
     let run_status = app.run_status.as_deref().unwrap_or("idle");
-    let mut label = match app.spinner_frame() {
+    let goal = app
+        .goal
+        .snapshot(app.runtime_info.session_id.as_deref())
+        .and_then(|snapshot| Some((snapshot.goal.as_ref()?, app.goal.status(snapshot)?)));
+    let frame = app.spinner_frame();
+    let use_wave = frame.is_some() && width >= 48 && goal.is_none();
+    let mut label = match frame {
+        Some(_) if use_wave => format!(" {run_status}"),
         Some(frame) => format!("{frame} {run_status}"),
         None if run_status == "awaiting_ui" => "● awaiting input".to_string(),
         None => format!("● {run_status}"),
@@ -36,11 +45,13 @@ pub(super) fn build_run_line(app: &AppState, width: usize) -> Line<'static> {
             .fg(theme.log_muted_fg)
             .add_modifier(theme.low_emphasis_modifier),
     };
-    let mut line = Line::from(Span::styled(label, style));
-    let Some(snapshot) = app.goal.snapshot(app.runtime_info.session_id.as_deref()) else {
-        return line;
+    let mut line = if use_wave {
+        wave::run_wave(app.spinner_index, app.stream_pulse, &theme.run_wave)
+    } else {
+        Line::default()
     };
-    let (Some(goal), Some(status)) = (&snapshot.goal, app.goal.status(snapshot)) else {
+    line.spans.push(Span::styled(label, style));
+    let Some((goal, status)) = goal else {
         return line;
     };
     let remaining = width.saturating_sub(line.width());
@@ -449,16 +460,17 @@ mod tests {
         assert!(!app.update_spinner(start));
         app.update_run_status("running".to_string());
         let first_frame = build_run_line(&app, 80);
-        assert_eq!(first_frame.to_string(), "⣶⣄⣀ running");
+        assert_eq!(build_run_line(&app, 47).to_string(), "⣶⣄⣀ running");
+        assert_eq!(first_frame.width(), 9 + " running".len());
         assert!(!app.update_spinner(start + Duration::from_millis(119)));
 
-        let mut previous_frame = first_frame.to_string();
+        let mut previous_frame = first_frame.clone();
         for step in 1..=8 {
             assert!(app.update_spinner(start + Duration::from_millis(120 * step)));
             let frame = build_run_line(&app, 80);
-            assert_ne!(frame.to_string(), previous_frame);
+            assert_ne!(frame, previous_frame);
             assert_eq!(frame.width(), first_frame.width());
-            previous_frame = frame.to_string();
+            previous_frame = frame;
         }
 
         app.update_run_status("awaiting_ui".to_string());
@@ -473,6 +485,54 @@ mod tests {
         app.update_run_status("cancelled".to_string());
         assert!(!app.update_spinner(start + Duration::from_secs(3)));
         assert_eq!(build_run_line(&app, 80).to_string(), "● cancelled");
+    }
+
+    #[test]
+    fn wave_keeps_stop_hint_stationary_and_respects_motion_setting() {
+        let mut app = AppState::default();
+        app.runtime_info.active_run_id = Some("r".into());
+        app.update_run_status("running".into());
+        let calm = build_run_line(&app, 48);
+        app.stream_pulse = 6;
+        assert_ne!(calm.to_string(), build_run_line(&app, 48).to_string());
+        for tick in 0..28 {
+            app.spinner_index = tick;
+            let frame = build_run_line(&app, 48);
+            assert_eq!(frame.width(), 9 + " running · Esc stop".chars().count());
+            assert!(frame.to_string().ends_with(" running · Esc stop"));
+        }
+        app.run_motion_enabled = false;
+        assert!(!app.update_spinner(app.spinner_last_tick + Duration::from_secs(1)));
+        assert_eq!(app.stream_pulse, 0);
+        for width in [40, 80] {
+            assert_eq!(
+                build_run_line(&app, width).to_string(),
+                "● running · Esc stop"
+            );
+        }
+    }
+
+    #[test]
+    fn goal_keeps_compact_spinner_even_on_wide_screens() {
+        use crate::app::{goal, runtime::GoalNotification};
+        let mut app = AppState::default();
+        app.runtime_info.session_id = Some("s".into());
+        app.runtime_info.active_run_id = Some("r".into());
+        app.update_run_status("running".into());
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "session_id": "s", "can_continue": true,
+            "goal": {
+                "session_id":"s","goal_id":"g","revision":1,"objective":"Finish tests",
+                "status":"active","token_budget":null,"tokens_used":0,"usage_known":true,
+                "activation_id":"a","automatic_runs":0,"created_at":"now","updated_at":"now"
+            }
+        }))
+        .unwrap();
+        goal::notify(&mut app, GoalNotification::Updated(snapshot));
+        assert_eq!(
+            build_run_line(&app, 80).to_string(),
+            "⣶⣄⣀ running · Esc stop · goal active · Finish tests"
+        );
     }
 
     #[test]

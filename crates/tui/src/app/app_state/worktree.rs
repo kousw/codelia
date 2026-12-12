@@ -68,7 +68,7 @@ impl AppState {
         let mut next = Self {
             terminal_uses_alternate_screen: self.terminal_uses_alternate_screen,
             mouse_capture_enabled: self.mouse_capture_enabled,
-            show_coda: self.show_coda,
+            run_motion_enabled: self.run_motion_enabled,
             cli_color_scheme_override: self.cli_color_scheme_override,
             cli_image_protocol_override: self.cli_image_protocol_override,
             update_control_launcher: self.update_control_launcher.take(),

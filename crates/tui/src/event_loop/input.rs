@@ -210,7 +210,7 @@ pub(crate) fn handle_main_key(
             true
         }
         (KeyCode::F(3), KeyModifiers::NONE) => {
-            app.show_coda = !app.show_coda;
+            app.run_motion_enabled = !app.run_motion_enabled;
             true
         }
         (KeyCode::F(2), _) => {

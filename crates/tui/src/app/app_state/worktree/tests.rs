@@ -90,7 +90,7 @@ fn fresh_workspace_preserves_shell_settings_and_resets_runtime_state() {
     let mut app = AppState {
         terminal_uses_alternate_screen: true,
         mouse_capture_enabled: true,
-        show_coda: false,
+        run_motion_enabled: false,
         cli_color_scheme_override: true,
         cli_image_protocol_override: true,
         update_control_launcher: Some(LauncherPaths {
@@ -118,7 +118,7 @@ fn fresh_workspace_preserves_shell_settings_and_resets_runtime_state() {
 
     assert!(next.terminal_uses_alternate_screen);
     assert!(next.mouse_capture_enabled);
-    assert!(!next.show_coda);
+    assert!(!next.run_motion_enabled);
     assert!(next.cli_color_scheme_override);
     assert!(next.cli_image_protocol_override);
     assert!(next.update_control_launcher.is_some());

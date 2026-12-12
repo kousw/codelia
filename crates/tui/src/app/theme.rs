@@ -30,6 +30,7 @@ pub(crate) struct UiColors {
     pub(crate) log_space_fg: Color,
     pub(crate) log_error_fg: Color,
     pub(crate) run_ready_fg: Color,
+    pub(crate) run_wave: [Color; 8],
     pub(crate) run_completed_fg: Color,
     pub(crate) run_cancelled_fg: Color,
     pub(crate) run_error_fg: Color,
@@ -279,7 +280,8 @@ fn ui_colors_for_scheme(kind: ThemeKind, scheme: ColorScheme) -> UiColors {
     let accent_heading = log_color_to_color(palette.heading);
     let accent_bold = log_color_to_color(palette.bold);
     let accent_inline = log_color_to_color(palette.inline_code);
-    let muted = log_color_to_color(accent_for_scheme(LogColor::rgb(128, 128, 128), scheme));
+    let muted_color = accent_for_scheme(LogColor::rgb(128, 128, 128), scheme);
+    let muted = log_color_to_color(muted_color);
     let error = log_color_to_color(accent_for_scheme(LogColor::rgb(220, 50, 60), scheme));
     let completed = log_color_to_color(accent_for_scheme(LogColor::rgb(45, 155, 75), scheme));
     UiColors {
@@ -300,6 +302,9 @@ fn ui_colors_for_scheme(kind: ThemeKind, scheme: ColorScheme) -> UiColors {
         log_space_fg: Color::Reset,
         log_error_fg: error,
         run_ready_fg: Color::Reset,
+        run_wave: std::array::from_fn(|i| {
+            log_color_to_color(mix_color(muted_color, palette.bold, i as f64 / 7.0))
+        }),
         run_completed_fg: completed,
         run_cancelled_fg: error,
         run_error_fg: error,
@@ -484,7 +489,7 @@ mod tests {
                     rgb(ui.run_error_fg),
                     rgb(ui.debug_perf_fg),
                 ];
-                for color in colors {
+                for color in colors.into_iter().chain(ui.run_wave.map(rgb)) {
                     for background in &backgrounds {
                         assert!(
                             contrast(color, *background) >= 4.5,

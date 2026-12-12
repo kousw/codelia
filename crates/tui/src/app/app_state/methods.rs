@@ -161,6 +161,10 @@ impl AppState {
         let changed = self.run_status.as_deref() != Some(status.as_str());
         self.run_status = Some(status.clone());
         if changed {
+            if !matches!(status.as_str(), "starting" | "running") {
+                self.received_delta = false;
+                self.stream_pulse = 0;
+            }
             let was_active = matches!(
                 previous.as_deref(),
                 Some("starting") | Some("running") | Some("awaiting_ui")
@@ -384,12 +388,15 @@ impl AppState {
 
     pub fn spinner_frame(&self) -> Option<&'static str> {
         const FRAMES: [&str; 8] = ["⣶⣄⣀", "⣤⣤⣀", "⣄⣶⣄", "⣀⣤⣤", "⣀⣄⣶", "⣀⣤⣤", "⣄⣶⣄", "⣤⣤⣀"];
-        matches!(self.run_status.as_deref(), Some("starting" | "running"))
-            .then(|| FRAMES[self.spinner_index % FRAMES.len()])
+        (self.run_motion_enabled
+            && matches!(self.run_status.as_deref(), Some("starting" | "running")))
+        .then(|| FRAMES[self.spinner_index % FRAMES.len()])
     }
 
     pub fn update_spinner(&mut self, now: Instant) -> bool {
         if self.spinner_frame().is_none() {
+            self.received_delta = false;
+            self.stream_pulse = 0;
             self.spinner_index = 0;
             self.spinner_last_tick = now;
             return false;
@@ -397,6 +404,12 @@ impl AppState {
         if now.duration_since(self.spinner_last_tick) >= Duration::from_millis(120) {
             self.spinner_last_tick = now;
             self.spinner_index = self.spinner_index.saturating_add(1);
+            // Sample once per frame so a burst of tokens behaves like one arrival.
+            self.stream_pulse = if std::mem::take(&mut self.received_delta) {
+                (self.stream_pulse + 2).min(6)
+            } else {
+                self.stream_pulse.saturating_sub(1)
+            };
             return true;
         }
         false

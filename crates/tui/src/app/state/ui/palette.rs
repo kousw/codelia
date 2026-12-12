@@ -217,7 +217,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("!", "Enter shell mode at empty input"),
     ("Esc / Backspace", "Exit empty shell mode"),
     ("F2", "Toggle mouse capture"),
-    ("F3", "Show or hide Coda the cat"),
+    ("F3", "Toggle run animation"),
     ("Drag", "Select log text in alternate mode"),
     ("Ctrl+C", "Cancel or quit"),
     ("Alt+H", "Open or close help"),
