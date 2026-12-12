@@ -3,8 +3,16 @@
 use crate::app::state::LogKind;
 use crate::app::AppState;
 
-pub(crate) fn session_missing(app: &mut AppState) {
-    let rejected = app.dispatching_prompt.take();
+pub(crate) fn session_open_missing(app: &mut AppState) {
+    // No prompt was rejected. Keep the draft and never send queued work
+    // to a different session just because the selected one disappeared.
+    app.forget_missing_session();
+    let had_context = recover_queue(app, None);
+    app.push_line(LogKind::Error, "Selected session no longer exists.");
+    show_recovery_options(app, had_context);
+}
+
+fn recover_queue(app: &mut AppState, rejected: Option<crate::app::PendingPromptRun>) -> bool {
     let mut had_context = false;
     for item in rejected
         .into_iter()
@@ -15,6 +23,12 @@ pub(crate) fn session_missing(app: &mut AppState) {
     }
     app.next_queue_dispatch_retry_at = None;
     app.overlays.queue_focus = None;
+    had_context
+}
+
+pub(crate) fn session_missing(app: &mut AppState) {
+    let rejected = app.dispatching_prompt.take();
+    let mut had_context = recover_queue(app, rejected);
     app.forget_missing_session();
     app.runtime_info.attachment_session_epoch += 1;
     had_context |= app.referenced_attachment_count() != 0 || !app.pending_shell_results.is_empty();
@@ -25,6 +39,10 @@ pub(crate) fn session_missing(app: &mut AppState) {
         LogKind::Error,
         "Session unavailable. It may have been deleted. Nothing was retried.",
     );
+    show_recovery_options(app, had_context);
+}
+
+fn show_recovery_options(app: &mut AppState, had_context: bool) {
     if app.needs_session_choice() {
         app.push_line(
             LogKind::Status,

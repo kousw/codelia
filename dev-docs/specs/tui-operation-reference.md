@@ -59,7 +59,8 @@ Slash commands available in composer (`crates/tui/src/app/state/ui/composer.rs`)
 
 Composer assistance behavior:
 
-- A slash prefix shows up to six compact suggestions. An exact or unique match also shows its argument syntax. `↑` and `↓` select while the caret is at the end. `Tab` completes the command and shows available fixed arguments. `Enter` executes a selected command but only fills a selected argument. Without a selection, `Enter` submits the typed text as usual.
+- A slash prefix shows up to six compact suggestions. An exact or unique match also shows its argument syntax. `↑` and `↓` select while the caret is at the end. `Tab` completes the command and shows available fixed arguments. `Enter` executes a selected command but only fills a selected argument. Without a selection, `Enter` submits the typed text as usual. `Tab` expands a shared argument prefix without choosing a branch.
+- History traversal keeps slash suggestions hidden. After `Esc` dismisses suggestions, moving the caret or toggling display settings keeps them hidden until an edit.
 - If trailing token is `$skill-prefix`, local skill suggestion panel is shown.
 - `Tab` tries slash completion first, then `$skill` completion.
 - Unknown slash command is not sent as user message; TUI prints `command not found` with `/help` hint.

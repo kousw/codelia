@@ -286,7 +286,7 @@ impl TelemetryStore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::TelemetryStore;
     use crate::protocol::{
         CacheHitState, LlmCallCache, LlmCallTiming, LlmCallUsage, RunMetricsNotify,
@@ -294,7 +294,11 @@ mod tests {
     };
     use std::collections::BTreeMap;
 
-    fn sample_summary(calls: i64, total_tokens: i64, cost: Option<f64>) -> TelemetrySummary {
+    pub(crate) fn sample_summary(
+        calls: i64,
+        total_tokens: i64,
+        cost: Option<f64>,
+    ) -> TelemetrySummary {
         TelemetrySummary {
             total_calls: calls,
             total_tokens,
@@ -320,7 +324,7 @@ mod tests {
         }
     }
 
-    fn sample_metrics(
+    pub(crate) fn sample_metrics(
         seq: i64,
         cached: i64,
         cost: Option<f64>,

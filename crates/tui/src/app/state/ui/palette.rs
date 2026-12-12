@@ -134,6 +134,11 @@ fn arguments(parent: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 impl CommandMenu {
+    pub fn common_prefix(&self) -> String {
+        let tokens: Vec<_> = self.choices.iter().map(|c| c.token).collect();
+        super::composer::longest_common_prefix(&tokens)
+    }
+
     pub fn parse(input: &str) -> Option<Self> {
         let text = input.trim_start();
         if !text.starts_with('/') || input.contains(['\n', '\r']) {

@@ -14,6 +14,7 @@ impl AppState {
     pub(crate) fn command_menu(&self) -> Option<CommandMenu> {
         if self.bang_input_mode
             || self.menu_focus.dismissed
+            || self.input.history_index.is_some()
             || self.input.cursor != self.input.buffer.len()
             || self.input.buffer.iter().find(|ch| !ch.is_whitespace()) != Some(&'/')
         {

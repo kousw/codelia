@@ -197,10 +197,10 @@ pub(crate) fn handle_main_key(
     if palette::command_key(app, key, modifiers) {
         return true;
     }
-    if key != KeyCode::Esc {
-        app.menu_focus = Default::default();
-    }
-    match (key, modifiers) {
+    // Moving the caret, browsing history and toggling UI settings are not edits.
+    // Character edits insert or remove codepoints. Tab can replace a token.
+    let before_len = app.input.buffer.len();
+    let handled = match (key, modifiers) {
         (KeyCode::Char('q'), KeyModifiers::ALT) => {
             handlers::open_queue_steer_picker(app);
             true
@@ -363,7 +363,15 @@ pub(crate) fn handle_main_key(
             true
         }
         _ => handle_composer_edit(app, key, modifiers),
+    };
+    if !matches!(key, KeyCode::Up | KeyCode::Down)
+        && (app.input.buffer.len() != before_len || (key == KeyCode::Tab && handled))
+    {
+        app.menu_focus = Default::default();
+    } else if app.input.cursor != app.input.buffer.len() {
+        app.menu_focus.selected = None;
     }
+    handled
 }
 
 fn handle_composer_edit(app: &mut AppState, key: KeyCode, modifiers: KeyModifiers) -> bool {

@@ -76,12 +76,21 @@ pub(super) fn command_key(app: &mut AppState, key: KeyCode, mods: KeyModifiers) 
             true
         }
         KeyCode::Tab | KeyCode::Enter => {
-            let auto = menu.argument && key == KeyCode::Tab && n == 1;
-            let Some(index) = selected.or(auto.then_some(0)) else {
+            if selected.is_none() && !(menu.argument && key == KeyCode::Tab) {
                 return false;
-            };
+            }
             let text = app.input.current();
             let start = text.trim_end_matches(|c: char| !c.is_whitespace()).len();
+            if selected.is_none() && n > 1 {
+                let shared = menu.common_prefix();
+                if let Some(extra) = shared.strip_prefix(&text[start..]) {
+                    if !extra.is_empty() {
+                        app.input.insert_str(extra);
+                    }
+                }
+                return true;
+            }
+            let index = selected.unwrap_or(0);
             let suffix = if key == KeyCode::Tab || menu.argument {
                 " "
             } else {
@@ -188,6 +197,64 @@ mod tests {
         assert_eq!(app.input.current(), "previous");
         assert!(tx.sent.is_empty());
         assert!(app.log.is_empty());
+    }
+
+    #[test]
+    fn dismissed_menu_stays_hidden_through_history_and_toggles_until_an_edit() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        for row in ["older", "/stats", "/model"] {
+            app.input.record_history(row);
+        }
+        app.input.set_from("/qu");
+        press(&mut app, &mut tx, KeyCode::Esc, KeyModifiers::NONE);
+        for (key, mods) in [
+            (KeyCode::Char('t'), KeyModifiers::ALT),
+            (KeyCode::Char('p'), KeyModifiers::ALT),
+            (KeyCode::F(2), KeyModifiers::NONE),
+            (KeyCode::Left, KeyModifiers::NONE),
+            (KeyCode::Right, KeyModifiers::NONE),
+        ] {
+            press(&mut app, &mut tx, key, mods);
+            assert!(app.command_menu().is_none());
+        }
+        for (key, text) in [
+            (KeyCode::Up, "/model"),
+            (KeyCode::Up, "/stats"),
+            (KeyCode::Up, "older"),
+            (KeyCode::Down, "/stats"),
+            (KeyCode::Down, "/model"),
+            (KeyCode::Down, "/qu"),
+        ] {
+            press(&mut app, &mut tx, key, KeyModifiers::NONE);
+            assert_eq!(app.input.current(), text);
+            assert!(app.command_menu().is_none());
+        }
+        press(&mut app, &mut tx, KeyCode::Char('e'), KeyModifiers::NONE);
+        assert!(app.command_menu().is_some());
+        app.clear_composer();
+        press(&mut app, &mut tx, KeyCode::Up, KeyModifiers::NONE);
+        press(&mut app, &mut tx, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.input.current(), "/stats");
+        assert!(tx.sent.is_empty());
+    }
+
+    #[test]
+    fn tab_extends_only_the_shared_argument_prefix() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        for (input, want) in [
+            ("/session u", "/session un"),
+            ("/session list -", "/session list --"),
+            ("/session ", "/session "),
+        ] {
+            app.input.set_from(input);
+            for _ in 0..2 {
+                press(&mut app, &mut tx, KeyCode::Tab, KeyModifiers::NONE);
+                assert_eq!(app.input.current(), want);
+            }
+        }
+        assert!(tx.sent.is_empty());
     }
 
     #[test]

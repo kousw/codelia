@@ -219,7 +219,7 @@ pub(crate) fn command_suggestions(prefix: &str, limit: usize) -> Vec<&'static Sl
     matches
 }
 
-fn longest_common_prefix(values: &[&str]) -> String {
+pub(super) fn longest_common_prefix(values: &[&str]) -> String {
     let Some(first) = values.first() else {
         return String::new();
     };
@@ -369,7 +369,8 @@ pub(crate) fn complete_slash_command(input: &mut InputState) -> bool {
     if completed == current {
         return false;
     }
-    input.set_from(&completed);
+    input.replace_range(0..input.buffer.len(), &completed);
+    input.cursor = input.buffer.len();
     true
 }
 

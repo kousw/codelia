@@ -78,6 +78,19 @@ pub(crate) fn update(app: &mut AppState, msg: Msg<'_>, tx: &mut dyn RuntimeTx) -
             if app.worktree_open.input_locked() || !app.runtime_ready() {
                 return result;
             }
+            if app.needs_session_choice() {
+                // A launch prompt targeted the failed resume. Choosing a different
+                // conversation later must not silently submit that prompt there.
+                if let Some(message) = pending_initial_message.take() {
+                    app.recovered_drafts.push_front(message);
+                    app.push_line(
+                        LogKind::Status,
+                        "Initial prompt held for review. Use /queue edit or /queue discard.",
+                    );
+                    result.needs_redraw = true;
+                    return result;
+                }
+            }
             input::maybe_request_skills_catalog(app, tx);
             if startup_pending {
                 return result;
@@ -273,7 +286,7 @@ fn apply_terminal(
 }
 
 #[cfg(test)]
-mod worktree_tests {
+mod tests {
     use super::*;
     use crate::app::runtime::{parse_runtime_output, MockRuntimeTx};
     use crate::app::state::worktree::WorktreeOpenState;
@@ -291,6 +304,32 @@ mod worktree_tests {
             }),
             tx,
         )
+    }
+
+    #[test]
+    fn missing_resume_never_auto_sends_initial_text_to_a_later_selection() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.runtime_info.session_id = Some("gone".into());
+        app.forget_missing_session();
+        let mut initial = Some("initial".to_owned());
+        for session in [None, Some("different")] {
+            if let Some(id) = session {
+                app.bind_remote_session(Some(id.into()));
+            }
+            update(
+                &mut app,
+                Msg::PreDrawTick {
+                    startup_pending: false,
+                    pending_initial_message: &mut initial,
+                },
+                &mut tx,
+            );
+            assert!(initial.is_none());
+            assert_eq!(app.recovered_drafts.len(), 1);
+            assert_eq!(app.recovered_drafts.front().unwrap(), "initial");
+            assert!(tx.sent.iter().all(|r| r["method"] != "run.start"));
+        }
     }
 
     #[test]

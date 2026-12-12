@@ -145,6 +145,7 @@ When dispatching queued item:
 
 ### 6.3 Recovery behavior
 
+- While `session.open` is pending, keep manual submissions in the composer and suspend queue dispatch. If the selected session is missing, clear the requested ID immediately and hold queued text for review. A failed resume with an unconfirmed binding also moves the initial launch prompt to recovery so it cannot automatically run in a different session.
 - A `run.start` rejection with `SESSION_NOT_FOUND` moves the rejected prompt and remaining queue to a separate in-memory list in FIFO order. Keep display text only and drop old uploads and shell results. Never automatically replay these messages. `/queue edit` restores the oldest text for review and `/queue discard` drops one. A session-clearing logout clears this list.
 - When the missing session was bound, the next explicit submission can start fresh. If the requested ID has no confirmed binding, require a successful `/session` selection or restart to avoid falling back to another conversation.
 - Paused items retain their input and attachments; `/queue` labels the head as

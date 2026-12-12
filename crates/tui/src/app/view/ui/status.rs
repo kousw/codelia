@@ -160,6 +160,7 @@ pub(super) fn build_status_line(app: &AppState) -> Line<'static> {
                 .map(|value| format!("{value:.1}"))
                 .unwrap_or_else(|| "-".to_string());
             segments.push(format!("tps: {tps}"));
+            segments.push("Alt+T info".to_string());
             if let Some(ttft) = app.telemetry.last_ttft_ms() {
                 segments.push(format!("ttft: {}", format_compact_ms(ttft)));
             } else if let Some(lat) = app.telemetry.last_latency_ms() {
@@ -375,6 +376,32 @@ mod tests {
     }
 
     #[test]
+    fn perf_footer_keeps_metric_order_and_fills_gaps_with_shorter_values() {
+        use crate::app::state::telemetry::tests::{sample_metrics, sample_summary};
+        let mut app = AppState {
+            debug_perf_enabled: true,
+            ..Default::default()
+        };
+        app.telemetry.record_metrics(sample_metrics(
+            1,
+            600,
+            Some(0.01),
+            Some(sample_summary(1, 1200, Some(0.01))),
+        ));
+        app.perf
+            .record_frame(Duration::from_millis(3), Duration::from_millis(1));
+        let prefix = "50.0 tok/s  cache 60%  cost $0.010  ";
+        let full = format!("{prefix}frame p95 3.0ms  TTFT 250ms  in 1.0k out 200  /stats");
+        let narrow = format!("{prefix}TTFT 250ms  /stats");
+        for expected in [full, narrow, format!("{prefix}/stats")] {
+            assert_eq!(
+                build_debug_perf_line(&app, expected.len()).to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn status_line_telemetry_mode_displays_compact_metrics() {
         let mut app = AppState {
             status_line_mode: StatusLineMode::Telemetry,
@@ -384,6 +411,7 @@ mod tests {
         app.context_left_percent = Some(64);
         let text = build_status_line(&app).to_string();
         assert!(text.contains("tps: 51.4"));
+        assert!(text.contains("Alt+T info"));
         assert!(text.contains("ctx: 64%"));
         assert!(text.contains("Alt+P perf"));
         assert!(text.contains("/stats"));

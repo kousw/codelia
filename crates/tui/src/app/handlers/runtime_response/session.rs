@@ -34,6 +34,10 @@ pub(super) fn handle_session_open_response(
     tx: &mut dyn RuntimeTx,
 ) {
     if let Some(error) = response.error {
+        if error.get("code").and_then(Value::as_i64) == Some(rpc_error_code::SESSION_NOT_FOUND) {
+            crate::app::handlers::command::recovery::session_open_missing(app);
+            return;
+        }
         // Older runtimes bind on the first run.start instead; nothing to report.
         if error.get("code").and_then(Value::as_i64) != Some(rpc_error_code::METHOD_NOT_FOUND) {
             push_rpc_error(app, "session.open", &error);
@@ -128,6 +132,11 @@ pub(super) fn handle_session_history_response(app: &mut AppState, response: RpcR
                 return;
             }
         };
+        // A failed session.open can be followed by an empty history reply.
+        // Do not announce a successful restore of the missing conversation.
+        if app.needs_session_choice() && app.runtime_info.session_id.is_none() {
+            return;
+        }
         let runs = result.runs;
         let events = result.events_sent;
         let suffix = if result.truncated.unwrap_or(false) {
@@ -260,13 +269,57 @@ mod tests {
     }
 
     #[test]
+    fn missing_session_open_blocks_implicit_fallback_and_keeps_the_draft() {
+        let mut app = AppState::default();
+        let mut tx = MockRuntimeTx::default();
+        app.bind_remote_session(Some("previous".into()));
+        app.runtime_info.session_id = Some("gone".into());
+        app.input.set_from("未送信");
+        app.rpc_pending
+            .insert("open".into(), PendingRpc::SessionOpen);
+        crate::app::handlers::handle_enter(&mut app, &mut tx, &mut vec![]);
+        assert!(tx.sent.is_empty());
+        assert_eq!(app.input.current(), "未送信");
+        app.rpc_pending.remove_slot(PendingRpcSlot::SessionOpen);
+        let output = run_open_response(
+            &mut app,
+            response(
+                None,
+                Some(json!({"code": -32004, "message": "session not found"})),
+            ),
+        );
+        assert!(output.is_empty());
+        assert!(app.runtime_info.session_id.is_none());
+        assert!(app.needs_session_choice());
+        let before_history = app.log.len();
+        super::handle_session_history_response(
+            &mut app,
+            response(Some(json!({"runs": 0, "events_sent": 0})), None),
+        );
+        assert_eq!(app.log.len(), before_history);
+        crate::app::handlers::handle_enter(&mut app, &mut tx, &mut vec![]);
+        assert!(tx.sent.is_empty());
+        assert_eq!(app.input.current(), "未送信");
+        assert!(app.recovered_drafts.is_empty());
+        assert!(app.pending_prompt_queue.is_empty());
+        app.runtime_info.session_id = Some("valid".into());
+        run_open_response(
+            &mut app,
+            response(Some(json!({"session_id": "valid"})), None),
+        );
+        crate::app::handlers::handle_enter(&mut app, &mut tx, &mut vec![]);
+        assert_eq!(tx.sent.len(), 1);
+        assert_eq!(tx.sent[0]["params"]["session_id"], "valid");
+    }
+
+    #[test]
     fn session_open_reports_other_errors() {
         let mut app = AppState::default();
         let output = run_open_response(
             &mut app,
             response(
                 None,
-                Some(json!({"code": -32004, "message": "session not found"})),
+                Some(json!({"code": -32001, "message": "runtime busy"})),
             ),
         );
         assert!(output.is_empty(), "{output:?}");

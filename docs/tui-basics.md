@@ -56,7 +56,9 @@ Slash commands are part of the normal TUI workflow.
 Type `/` for a short list of commands. Keep typing to narrow the matches.
 Use `↑` and `↓` to select a command, then `Tab` to fill it in or `Enter` to run it.
 Try `/se` then `Tab` to see session actions. Select `list` with `↓` and `Tab`,
-then choose `--all`. Pressing `Enter` on a highlighted argument fills it in.
+then choose `--all`. When several choices share a prefix, `Tab` fills just
+the shared part. Press `Esc` to hide suggestions and browse input history
+with the arrow keys. Pressing `Enter` on a highlighted argument fills it in.
 Press `Enter` again to run the command.
 
 Common commands:
