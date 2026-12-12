@@ -34,6 +34,13 @@ import {
 	type SessionRunRecorder,
 	scanSessionRunLogs,
 } from "./session-run-index";
+import {
+	acquireSessionRunGuard,
+	initSessionTombstones,
+	isDeletedSession,
+	SESSION_ROW_TABLES,
+	SessionDeletedError,
+} from "./session-tombstones";
 import { openSqlite, type SqliteAdapter } from "./sqlite";
 
 const LEGACY_STATE_DIRNAME = "state";
@@ -42,16 +49,6 @@ const STATE_DB_FILENAME = "state.db";
 const SESSION_WORKSPACE_ROOT_META_KEY = "codelia_workspace_root";
 /** storage_meta key set once a store-wide header scan has filled session_runs. */
 const RUN_INDEX_BACKFILL_KEY = "session_runs_backfilled_at";
-/** Every state.db table keyed by `session_id`; `session.delete` clears all of them. */
-const SESSION_ROW_TABLES = [
-	"session_state",
-	"session_approval_steers",
-	"session_runs",
-	"session_run_checks",
-	"session_run_rescans",
-	"session_goals",
-	"goal_continuations",
-] as const;
 
 const resolveLegacyStateDir = (paths: StoragePaths): string =>
 	path.join(paths.sessionsDir, LEGACY_STATE_DIRNAME);
@@ -288,6 +285,9 @@ export class SessionStateStoreImpl
 	}
 
 	private ensureArchive(sessionId: string, db: SqliteAdapter): boolean {
+		// Called inside BEGIN IMMEDIATE by append, checkpoint and legacy import.
+		// Check before even creating files: rolling SQLite back cannot undo I/O.
+		if (isDeletedSession(db, sessionId)) throw new SessionDeletedError();
 		const row = db.get<{ archive_version: number }>(
 			"SELECT archive_version FROM session_state WHERE session_id = ?",
 			[sessionId],
@@ -403,6 +403,7 @@ export class SessionStateStoreImpl
 				);
 			`);
 			initSessionGoals(db);
+			initSessionTombstones(db);
 			db.exec("COMMIT");
 		} catch (error) {
 			db.exec("ROLLBACK");
@@ -508,10 +509,11 @@ export class SessionStateStoreImpl
 					await fs.readFile(this.resolveMessagePath(sessionId), "utf8"),
 				);
 		} catch (error) {
-			if (
-				(error as NodeJS.ErrnoException).code === "ENOENT" &&
-				row.archive_version !== 1
-			) {
+			// Deletion can commit and remove the checkpoint between the row
+			// lookup and readFile. A missing live checkpoint is still an error.
+			const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+			if (missing && isDeletedSession(db, sessionId)) return null;
+			if (missing && row.archive_version !== 1) {
 				messages = [];
 			} else {
 				this.onError?.(error, { action: "messages.load", detail: sessionId });
@@ -619,6 +621,8 @@ export class SessionStateStoreImpl
 		options: Parameters<typeof searchOriginalMessages>[1],
 	) {
 		if (!(await this.getSummary(sessionId))) await this.load(sessionId);
+		if (await this.isDeleted(sessionId))
+			return { matches: [], next_cursor: undefined };
 		return searchOriginalMessages(this.resolveMessagePath(sessionId), options);
 	}
 
@@ -627,6 +631,7 @@ export class SessionStateStoreImpl
 		options: Parameters<typeof readOriginalMessage>[1],
 	) {
 		if (!(await this.getSummary(sessionId))) await this.load(sessionId);
+		if (await this.isDeleted(sessionId)) return null;
 		return readOriginalMessage(this.resolveMessagePath(sessionId), options);
 	}
 
@@ -659,10 +664,26 @@ export class SessionStateStoreImpl
 		);
 	}
 
+	async isDeleted(sessionId: string): Promise<boolean> {
+		return isDeletedSession(
+			await this.requireDb("deleted", sessionId),
+			sessionId,
+		);
+	}
+
+	async acquireRunGuard(sessionId: string): Promise<(() => void) | null> {
+		return acquireSessionRunGuard(
+			await this.requireDb("resume", sessionId),
+			this.sessionsDir,
+			sessionId,
+		);
+	}
+
 	async load(sessionId: string): Promise<SessionState | null> {
 		const db = await this.requireDb("load", sessionId);
 		try {
 			const indexed = await this.loadFromIndex(sessionId, db);
+			if (isDeletedSession(db, sessionId)) return null;
 			if (indexed) return indexed;
 		} catch (error) {
 			this.onError?.(error, { action: "load.index", detail: sessionId });
@@ -670,12 +691,13 @@ export class SessionStateStoreImpl
 		}
 
 		const legacy = await this.loadLegacy(sessionId);
-		if (!legacy) return null;
+		if (!legacy || legacy.session_id !== sessionId) return null;
 
 		if (db) {
 			try {
 				await this.saveToIndex(legacy, db);
 			} catch (error) {
+				if (error instanceof SessionDeletedError) return null;
 				this.onError?.(error, {
 					action: "load.migrate_legacy",
 					detail: sessionId,
@@ -807,7 +829,7 @@ export class SessionStateStoreImpl
 	}
 
 	/**
-	 * Removes every `state.db` row of the sessions in one transaction and
+	 * Retires IDs and removes all content rows in one transaction, then
 	 * returns their indexed run-log paths. `guard` runs inside the transaction
 	 * before anything is removed; throwing from it rolls back and removes nothing.
 	 */
@@ -826,6 +848,10 @@ export class SessionStateStoreImpl
 					[sessionId],
 				))
 					relPaths.push(row.rel_path);
+				db.run(
+					"INSERT OR IGNORE INTO deleted_sessions (session_id) VALUES (?)",
+					[sessionId],
+				);
 				for (const table of SESSION_ROW_TABLES)
 					db.run(`DELETE FROM ${table} WHERE session_id = ?`, [sessionId]);
 			}
@@ -842,6 +868,8 @@ export class SessionStateStoreImpl
 		const db = await this.requireDb("runs.record", entry.session_id);
 		db.exec("BEGIN IMMEDIATE");
 		try {
+			if (isDeletedSession(db, entry.session_id))
+				throw new SessionDeletedError();
 			// The session's latest run so far must be indexed (or already
 			// checked). If a pre-index runtime wrote it, this new row would hide
 			// it from the latest-run check, so flag the session for one rescan.
@@ -1055,7 +1083,10 @@ export class SessionStateStoreImpl
 
 		const legacy = await this.listLegacySummaries();
 		for (const item of legacy) {
-			if (!summaries.has(item.session_id)) {
+			if (
+				!summaries.has(item.session_id) &&
+				!isDeletedSession(db, item.session_id)
+			) {
 				summaries.set(item.session_id, item);
 			}
 		}

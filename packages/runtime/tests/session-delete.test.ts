@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Agent } from "@codelia/core";
+import { RPC_ERROR_CODE } from "@codelia/protocol";
 import {
 	deleteStoredSessions,
 	planStoredSessionDelete,
@@ -14,11 +16,13 @@ import {
 } from "@codelia/storage";
 import { ClientConnection } from "../src/rpc/connection";
 import { createHistoryHandlers } from "../src/rpc/history";
+import { createRunHandlers } from "../src/rpc/run";
 import {
 	createSessionDeleteHandler,
 	type SessionDataDeleter,
 } from "../src/rpc/session-delete";
 import { withRpcConnection } from "../src/rpc/transport";
+import { RuntimeState } from "../src/runtime-state";
 import { TaskManager } from "../src/tasks";
 
 const roots: string[] = [];
@@ -254,4 +258,188 @@ test("delete removes the session, its children, history and task records and unb
 	);
 	expect(again.error.data.reason).toBe("session_not_found");
 	await sessions.close();
+});
+
+const silentRuntime = () =>
+	new RuntimeState(
+		new ClientConnection({
+			write: (_line, done) => {
+				done();
+				return true;
+			},
+		}),
+	);
+
+test("an idle runtime drops its Agent after another store deletes the session", async () => {
+	const { paths, sessions, handler } = await fixture();
+	const peer = new SessionStateStoreImpl({ paths });
+	try {
+		const state = silentRuntime();
+		let requests = 0;
+		let agentLookups = 0;
+		const run = createRunHandlers({
+			state,
+			sessionStateStore: peer,
+			getAgent: async () => {
+				agentLookups++;
+				state.agent ??= new Agent({
+					tools: [],
+					compaction: null,
+					llm: {
+						provider: "openai",
+						model: "fixture",
+						ainvoke: async () => {
+							requests++;
+							return { messages: [{ role: "assistant", content: "reply" }] };
+						},
+					},
+				});
+				return state.agent;
+			},
+			runEventStoreFactory: { create: () => ({ append: async () => {} }) },
+			appendSession: () => {},
+			log: () => {},
+		});
+		let held = false;
+		const heldAtFinish: boolean[] = [];
+		const heldAtSave: boolean[] = [];
+		const acquire = peer.acquireRunGuard.bind(peer);
+		peer.acquireRunGuard = async (id) => {
+			const release = await acquire(id);
+			if (!release) return null;
+			held = true;
+			return () => {
+				release();
+				held = false;
+			};
+		};
+		const save = peer.save.bind(peer);
+		peer.save = async (snapshot) => {
+			heldAtSave.push(held);
+			await save(snapshot);
+		};
+		const finish = state.finishRun.bind(state);
+		const start = (text: string) =>
+			capture(async () => {
+				const finished = Promise.withResolvers<void>();
+				state.finishRun = (runId) => {
+					heldAtFinish.push(held);
+					finish(runId);
+					finished.resolve();
+				};
+				await run.handleRunStart("start", { input: { type: "text", text } });
+				if (state.activeRunId) await finished.promise;
+			});
+		await start("original");
+		const id = state.sessionId as string;
+		await start("same session");
+		expect(heldAtFinish).toEqual([false, false]);
+		expect(heldAtSave.length).toBeGreaterThanOrEqual(2);
+		expect(heldAtSave.every(Boolean)).toBe(true);
+		expect((await sessions.load(id))?.messages).toHaveLength(4);
+		const [deleted] = await capture(() =>
+			handler("delete", { session_id: id, confirmed: true }),
+		);
+		expect(deleted.result.failed_file_count).toBe(0);
+		const replies = await start("must not be sent");
+		expect(replies).toHaveLength(1);
+		expect(replies[0].error.code).toBe(RPC_ERROR_CODE.SESSION_NOT_FOUND);
+		expect(requests).toBe(2);
+		expect(agentLookups).toBe(2);
+		expect(state.agent).toBeNull();
+		expect(state.sessionId).toBeNull();
+		expect(await sessions.load(id)).toBeNull();
+		await start("fresh");
+		expect(state.sessionId).not.toBe(id);
+		expect((await sessions.load(state.sessionId as string))?.messages).toEqual([
+			{ role: "user", content: "fresh" },
+			{ role: "assistant", content: "reply" },
+		]);
+	} finally {
+		await peer.close();
+		await sessions.close();
+	}
+});
+
+test("resuming blocks deletion during setup and releases the guard on failed admission", async () => {
+	const { paths, sessions, handler } = await fixture();
+	const peer = new SessionStateStoreImpl({ paths });
+	try {
+		await saveSession(sessions, "resume");
+		const state = silentRuntime();
+		state.sessionId = "resume";
+		let refusal: string | undefined;
+		const run = createRunHandlers({
+			state,
+			sessionStateStore: peer,
+			getAgent: async () => {
+				const [blocked] = await capture(() =>
+					handler("blocked", { session_id: "resume", confirmed: true }),
+				);
+				refusal = blocked.error.data.reason;
+				throw new Error("setup failed");
+			},
+			log: () => {},
+			appendSession: () => {},
+			runEventStoreFactory: { create: () => ({ append: async () => {} }) },
+		});
+		const [failed] = await capture(() =>
+			run.handleRunStart("start", { input: { type: "text", text: "next" } }),
+		);
+		expect(failed.error.message).toBe("setup failed");
+		expect(refusal).toBe("session_in_use");
+		const [ok] = await capture(() =>
+			handler("delete", { session_id: "resume", confirmed: true }),
+		);
+		expect(ok.result.deleted_session_ids).toEqual(["resume"]);
+		const [stale] = await capture(() =>
+			run.handleSessionOpen("reopen", { session_id: "resume" }),
+		);
+		expect(stale.error.code).toBe(RPC_ERROR_CODE.SESSION_NOT_FOUND);
+		expect(state.sessionId).toBeNull();
+	} finally {
+		await peer.close();
+		await sessions.close();
+	}
+});
+
+test("guard and deletion lookup failures each return a single bounded load error", async () => {
+	const { sessions } = await fixture();
+	try {
+		await saveSession(sessions, "saved");
+		const state = silentRuntime();
+		state.sessionId = "saved";
+		let attempted = false;
+		const run = createRunHandlers({
+			state,
+			sessionStateStore: sessions,
+			getAgent: async () => {
+				attempted = true;
+				throw new Error("unexpected agent lookup");
+			},
+			log: () => {},
+			appendSession: () => {},
+			runEventStoreFactory: { create: () => ({ append: async () => {} }) },
+		});
+		const fail = async (): Promise<never> => {
+			throw new Error("private store path");
+		};
+		sessions.acquireRunGuard = fail;
+		sessions.isDeleted = fail;
+		for (const action of [
+			() =>
+				run.handleRunStart("start", { input: { type: "text", text: "next" } }),
+			() => run.handleSessionOpen("open", { session_id: "saved" }),
+		]) {
+			const replies = await capture(action);
+			expect(replies).toHaveLength(1);
+			expect(replies[0].error.code).toBe(RPC_ERROR_CODE.SESSION_LOAD_FAILED);
+			expect(replies[0].error.message).not.toContain("private store path");
+			expect(state.sessionId).toBe("saved");
+			expect(state.activeRunId).toBeNull();
+		}
+		expect(attempted).toBe(false);
+	} finally {
+		await sessions.close();
+	}
 });

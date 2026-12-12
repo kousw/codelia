@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -14,6 +14,10 @@ import {
 	SessionStateStoreImpl,
 	SessionStoreWriterImpl,
 } from "../src";
+
+import { activeRunDirectory } from "../src/run-log-paths";
+import { acquireSessionRunGuard } from "../src/session-tombstones";
+import { openSqlite } from "../src/sqlite";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -284,4 +288,162 @@ test("deletes a legacy snapshot-only session", async () => {
 	expect(await exists(legacy)).toBe(false);
 	expect(await sessions.load("legacy")).toBeNull();
 	await sessions.close();
+});
+
+test("stale stores cannot recreate deleted roots, children, originals or side records", async () => {
+	const { paths, sessions } = await fixture();
+	const stale = new SessionStateStoreImpl({ paths });
+	try {
+		await saveSession(sessions, "root");
+		await saveSession(sessions, "child", "root");
+		const snapshot = await stale.load("root");
+		if (!snapshot) throw new Error("missing fixture session");
+		const plan = await planStoredSessionDelete(sessions, "root");
+		await deleteStoredSessions({
+			paths,
+			sessions,
+			sessionIds: plan.session_ids,
+		});
+		await sessions.close();
+		await expect(stale.save(snapshot)).rejects.toThrow("Session deleted");
+		await expect(
+			stale.appendMessages("child", snapshot.messages),
+		).rejects.toThrow("Session deleted");
+		await expect(
+			stale.confirmApprovalSteer("root", "run", "steer"),
+		).rejects.toThrow("Session deleted");
+		await expect(
+			stale.goals.update("root", (tx) => {
+				tx.entry = { goal: { goal_id: "goal" } } as never;
+			}),
+		).rejects.toThrow("Session deleted");
+		await expect(writeRun(paths, stale, "child")).rejects.toThrow(
+			"Session deleted",
+		);
+		for (const id of plan.session_ids) {
+			for (const file of stale.sessionFilePaths(id))
+				expect(await exists(file)).toBe(false);
+			expect(await stale.load(id)).toBeNull();
+			expect(await stale.listSessionRuns(id)).toEqual([]);
+		}
+		await stale.close();
+		await expect(stale.save(snapshot)).rejects.toThrow("Session deleted");
+		await saveSession(stale, "new");
+		expect((await stale.list()).map((s) => s.session_id)).toEqual(["new"]);
+	} finally {
+		await stale.close();
+		await sessions.close();
+	}
+});
+
+test("a leftover legacy snapshot and archive cannot be imported or read after deletion", async () => {
+	const { paths, sessions } = await fixture();
+	try {
+		await saveSession(sessions, "legacy");
+		const [archive, , legacy] = sessions.sessionFilePaths("legacy");
+		const prior = await sessions.load("legacy");
+		const original = await fs.readFile(archive);
+		await deleteStoredSessions({ paths, sessions, sessionIds: ["legacy"] });
+		// Simulate failed file cleanup after the row deletion has committed.
+		await fs.writeFile(legacy, JSON.stringify(prior));
+		await fs.writeFile(archive, original);
+		expect(await sessions.load("legacy")).toBeNull();
+		expect(await sessions.list()).toEqual([]);
+		expect(
+			(await sessions.searchMessages("legacy", { query: "hello" })).matches,
+		).toEqual([]);
+		expect(await sessions.readMessage("legacy", { id: "0" })).toBeNull();
+	} finally {
+		await sessions.close();
+	}
+});
+
+test("a later run-index backfill ignores retired IDs while indexing other sessions", async () => {
+	const { paths, sessions } = await fixture();
+	try {
+		await saveSession(sessions, "deleted");
+		await deleteStoredSessions({ paths, sessions, sessionIds: ["deleted"] });
+		const dir = path.join(paths.sessionsDir, "2026", "01", "01");
+		await fs.mkdir(dir, { recursive: true });
+		for (const id of ["deleted", "other"]) {
+			await fs.writeFile(
+				path.join(dir, `${id}.jsonl`),
+				JSON.stringify({
+					type: "header",
+					session_id: id,
+					run_id: id,
+				}) + "\n",
+			);
+		}
+		// A pre-index writer's unknown latest run forces a store-wide rescan.
+		await sessions.save({
+			session_id: "other",
+			run_id: "other",
+			schema_version: 1,
+			updated_at: new Date().toISOString(),
+			messages: [],
+		});
+		expect(await sessions.listSessionRuns("other")).toHaveLength(1);
+		expect(await sessions.listSessionRuns("deleted")).toEqual([]);
+	} finally {
+		await sessions.close();
+	}
+});
+
+test("a checkpoint lost to concurrent deletion is missing, but unexplained loss is an error", async () => {
+	const { paths, sessions } = await fixture();
+	const peer = new SessionStateStoreImpl({ paths });
+	try {
+		await saveSession(sessions, "lost");
+		await saveSession(sessions, "deleted");
+		const [, checkpoint] = sessions.sessionFilePaths("lost");
+		await fs.unlink(checkpoint);
+		await expect(sessions.load("lost")).rejects.toMatchObject({
+			code: "ENOENT",
+		});
+		// Pause the checkpoint read after the row lookup and let another store delete it.
+		const read = spyOn(fs, "readFile").mockImplementationOnce(async () => {
+			await deleteStoredSessions({
+				paths,
+				sessions: peer,
+				sessionIds: ["deleted"],
+			});
+			throw Object.assign(new Error("checkpoint removed"), { code: "ENOENT" });
+		});
+		try {
+			expect(await sessions.load("deleted")).toBeNull();
+			expect(await sessions.isDeleted("deleted")).toBe(true);
+		} finally {
+			read.mockRestore();
+		}
+	} finally {
+		await peer.close();
+		await sessions.close();
+	}
+});
+
+test("guard cleanup survives rollback failure and repeated release", async () => {
+	const { paths, sessions } = await fixture();
+	const db = await openSqlite(":memory:");
+	try {
+		await saveSession(sessions, "held");
+		const release = await sessions.acquireRunGuard("held");
+		if (!release) throw new Error("guard not acquired");
+		release();
+		release();
+		db.exec("CREATE TABLE deleted_sessions (session_id TEXT PRIMARY KEY)");
+		const failure = new Error("commit failed");
+		const exec = db.exec;
+		db.exec = (sql) => {
+			exec(sql);
+			if (sql === "COMMIT") throw failure;
+		};
+		await expect(
+			acquireSessionRunGuard(db, paths.sessionsDir, "held"),
+		).rejects.toBe(failure);
+		expect(await fs.readdir(activeRunDirectory(paths, "held"))).toEqual([]);
+	} finally {
+		db.close();
+		await sessions.close();
+	}
 });

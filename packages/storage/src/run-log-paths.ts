@@ -18,7 +18,7 @@ export const validateRunLogId = (id: string): string => {
 };
 
 export const activeRunDirectory = (
-	paths: StoragePaths,
+	paths: Pick<StoragePaths, "sessionsDir">,
 	sessionId: string,
 ): string =>
 	path.join(
