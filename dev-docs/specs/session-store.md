@@ -416,10 +416,19 @@ as a model-callable tool. Archive/pin retention never deletes these records.
   subagent) that names one of the sessions as parent, owner or child in the
   shared task registry (`session_in_use`); or a live run-log writer marker for one
   of the sessions in any process sharing the store (`session_in_use`, checked
-  inside the same `BEGIN IMMEDIATE` transaction that removes the rows). A runtime
-  in another process that merely has the session open while idle is not
-  detectable; its next save would recreate the session as a new entry.
-- **Removed**: every `state.db` row keyed by the session ids (`session_state`,
+  inside the same `BEGIN IMMEDIATE` transaction that removes the rows).
+  Resuming a session publishes a live marker under that same write lock
+  before Agent setup and holds it through the final checkpoint. An idle
+  runtime with a cached Agent does not prevent deletion.
+- **Retired IDs**: the deletion transaction records each root and delegated
+  ID in `state.db.deleted_sessions` permanently. This table contains only
+  opaque identifiers. A stale save or append fails before touching files.
+  Legacy snapshots and run-index backfills cannot restore deleted entries,
+  even if file cleanup fails. The next `run.start` or `session.open` for
+  a deleted binding clears the stale Agent and returns `SESSION_NOT_FOUND`
+  before inference. A subsequent fresh run gets a new ID. Unsaved sessions
+  without a deletion record retain their normal behavior.
+- **Removed**: all session content rows in `state.db` (`session_state`,
   `session_runs`, `session_run_checks`, `session_run_rescans`,
   `session_approval_steers`, `session_goals`, `goal_continuations`; one
   transaction, so the sessions leave `session.list` atomically), then

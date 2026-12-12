@@ -22,7 +22,7 @@ import {
 	type SessionOpenResult,
 } from "@codelia/protocol";
 import type { AgentEvent, GoalOffer } from "@codelia/shared-types";
-import type { SessionGoalStore } from "@codelia/storage";
+import { type SessionGoalStore, SessionStateStoreImpl } from "@codelia/storage";
 import { SERVER_NAME, SERVER_VERSION } from "../constants";
 import {
 	applySessionModelOverrideFromMeta,
@@ -417,11 +417,29 @@ export const createRunHandlers = ({
 		});
 	};
 
+	const rejectDeletedSession = (id: string, sessionId: string): void => {
+		if (sessionId === state.sessionId) clearBoundSession();
+		sendError(id, {
+			code: RPC_ERROR_CODE.SESSION_NOT_FOUND,
+			message: "Session deleted. Start a new session or open another one.",
+		});
+	};
+
 	const handleRunStart = (
 		id: string,
 		params: RunStartParams,
 		continuation?: unknown,
 	): Promise<void> => {
+		let releaseSession: (() => void) | undefined;
+		const releaseGuard = (release: (() => void) | undefined): void => {
+			try {
+				release?.();
+			} catch (error) {
+				// Admission or completion already has its own result. A leftover
+				// marker conservatively blocks deletion until process exit.
+				log(`Session run guard cleanup failed: ${String(error)}`);
+			}
+		};
 		let admittedRunId: string | null = null;
 		let responseSent = false;
 		let admittedGoal: GoalRun | undefined;
@@ -510,7 +528,6 @@ export const createRunHandlers = ({
 					});
 					return;
 				}
-				applySessionModelOverrideFromMeta(state, resumeState.meta);
 			} else if (state.sessionId) {
 				try {
 					resumeState = await sessionStateStore.load(state.sessionId);
@@ -521,10 +538,17 @@ export const createRunHandlers = ({
 					});
 					return;
 				}
-				if (resumeState) {
-					applySessionModelOverrideFromMeta(state, resumeState.meta);
-				}
 			}
+			if (!freshSession && sessionStateStore instanceof SessionStateStoreImpl) {
+				// An unsaved draft can also return null from load. Only a retired
+				// ID invalidates the bound Agent. Check again under the delete lock
+				// after loading, before any asynchronous Agent or attachment setup.
+				const release = await sessionStateStore.acquireRunGuard(sessionId);
+				if (!release) return rejectDeletedSession(id, sessionId);
+				releaseSession = release;
+			}
+			if (resumeState)
+				applySessionModelOverrideFromMeta(state, resumeState.meta);
 
 			const modelOverrideChanged =
 				JSON.stringify(state.sessionModelOverride) !==
@@ -1004,6 +1028,8 @@ export const createRunHandlers = ({
 			// Capture client mode at run start before a mid-run disconnect clears `lastClientInfo`.
 			const isHeadlessClient =
 				state.lastClientInfo?.name === "codelia-cli-prompt";
+			const releaseOnCompletion = releaseSession;
+			releaseSession = undefined;
 			runCompletion = (async () => {
 				let finalResponse: string | undefined;
 				let finalTerminationReason:
@@ -1491,11 +1517,13 @@ export const createRunHandlers = ({
 					state.finishRun(runId);
 					if (goal) goals?.ready(goal, runId);
 				}
-			})().catch(() => {
-				log("run completion cleanup failed");
-				if (activeRunAbort?.runId === runId) activeRunAbort = null;
-				state.finishRun(runId);
-			});
+			})()
+				.finally(() => releaseGuard(releaseOnCompletion))
+				.catch(() => {
+					log("run completion cleanup failed");
+					if (activeRunAbort?.runId === runId) activeRunAbort = null;
+					state.finishRun(runId);
+				});
 		};
 		// Admission shares the state lock with idle-only management writes.
 		return serializeAdmission(async () => {
@@ -1524,6 +1552,9 @@ export const createRunHandlers = ({
 					}
 				}
 				throw error;
+			} finally {
+				// Early returns and failed admission still own the guard.
+				releaseGuard(releaseSession);
 			}
 		});
 	};
@@ -1753,6 +1784,11 @@ export const createRunHandlers = ({
 				return;
 			}
 			if (sessionId === state.sessionId) {
+				if (
+					sessionStateStore instanceof SessionStateStoreImpl &&
+					(await sessionStateStore.isDeleted(sessionId))
+				)
+					return rejectDeletedSession(id, sessionId);
 				sendRequestResult("session.open", id, {
 					session_id: sessionId,
 				} satisfies SessionOpenResult);

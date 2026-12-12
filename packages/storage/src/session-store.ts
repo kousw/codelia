@@ -16,6 +16,7 @@ import {
 	validateRunLogId,
 } from "./run-log-paths";
 import { type SessionRunRecorder, toRunLogRelPath } from "./session-run-index";
+import { SessionDeletedError } from "./session-tombstones";
 import { toUsageRecord } from "./usage-log";
 
 export class SessionStoreWriterImpl implements SessionStore {
@@ -30,6 +31,7 @@ export class SessionStoreWriterImpl implements SessionStore {
 	private readonly requestModels = new Map<number, LlmUsageRecord["model"]>();
 	private activePath?: string;
 	private writeChain: Promise<void> = Promise.resolve();
+	private retired = false;
 	private readonly runIndex?: SessionRunRecorder;
 	private readonly onRunIndexError?: (error: unknown) => void;
 
@@ -109,6 +111,7 @@ export class SessionStoreWriterImpl implements SessionStore {
 				started_at: startedAt,
 			});
 		} catch (error) {
+			if (error instanceof SessionDeletedError) throw error;
 			// The latest-run check in listSessionRuns falls back to a rescan.
 			this.onRunIndexError?.(error);
 		}
@@ -135,6 +138,7 @@ export class SessionStoreWriterImpl implements SessionStore {
 		if (normal === undefined && dump === undefined && usage === undefined)
 			return this.writeChain;
 		const write = this.writeChain.then(async () => {
+			if (this.retired) throw new SessionDeletedError();
 			if (markerSessionId) {
 				await this.recordRun(markerSessionId, startedAt ?? this.startedAt);
 				const directory = activeRunDirectory(this.paths, markerSessionId);
@@ -165,7 +169,11 @@ export class SessionStoreWriterImpl implements SessionStore {
 				this.activePath = undefined;
 			}
 		});
-		this.writeChain = write.catch(() => {});
+		// Keep subsequent writes ordered after incidental I/O failures. A
+		// deleted session permanently disables even already queued records.
+		this.writeChain = write.catch((error) => {
+			if (error instanceof SessionDeletedError) this.retired = true;
+		});
 		return write;
 	}
 }

@@ -85,7 +85,7 @@ export async function planStoredSessionDelete(
 }
 
 /**
- * Permanently removes everything the local store keeps for the sessions:
+ * Permanently retires the session IDs and removes their stored content:
  * state.db rows (state, run index, goals, approval steers), original archive,
  * active checkpoint, legacy snapshot, run logs (plain/gzip), diagnostic dumps,
  * compact usage, stale live-writer markers, copied-file attachments and image
