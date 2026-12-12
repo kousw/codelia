@@ -9,6 +9,19 @@ import {
 	resolveStoragePaths,
 } from "../src";
 
+// Simulate an ENOENT observed before another writer created the directory.
+// The following lstat and every subsequent lookup use the actual filesystem.
+const withStaleDirectoryMiss = async (write: () => Promise<unknown>) => {
+	const lookup = spyOn(fs, "realpath").mockRejectedValueOnce(
+		Object.assign(new Error("missing directory"), { code: "ENOENT" }),
+	);
+	try {
+		await write();
+	} finally {
+		lookup.mockRestore();
+	}
+};
+
 describe("ProjectsPolicyStore", () => {
 	test("managed checkouts are disjoint and directory initialization leaves them absent", async () => {
 		const base = await fs.mkdtemp(
@@ -80,6 +93,69 @@ describe("ProjectsPolicyStore", () => {
 			await fs.rm(base, { recursive: true, force: true });
 		}
 	});
+
+	test.skipIf(typeof process.geteuid !== "function")(
+		"keeps both updates when another writer creates the policy directory during lookup",
+		async () => {
+			const base = await fs.realpath(
+				await fs.mkdtemp(path.join(os.tmpdir(), "codelia-project-create-")),
+			);
+			const paths = resolveStoragePaths({
+				rootOverride: path.join(base, "data"),
+			});
+			const workspace = path.join(base, "workspace");
+			const store = new ProjectsPolicyStore(paths);
+			try {
+				await new ProjectsPolicyStore(paths).writeProjectMode(
+					workspace,
+					"readonly",
+				);
+				await withStaleDirectoryMiss(() =>
+					store.updateRememberedTool(workspace, "read", true),
+				);
+				expect((await store.load())?.projects?.[workspace]).toEqual({
+					sandbox_mode: "readonly",
+					remembered_tool_allows: [{ tool: "read" }],
+				});
+			} finally {
+				await fs.rm(base, { recursive: true, force: true });
+			}
+		},
+	);
+
+	test.skipIf(typeof process.geteuid !== "function")(
+		"rejects a redirect or writable directory that appears during policy creation",
+		async () => {
+			const base = await fs.realpath(
+				await fs.mkdtemp(path.join(os.tmpdir(), "codelia-project-unsafe-")),
+			);
+			const paths = resolveStoragePaths({
+				rootOverride: path.join(base, "data"),
+			});
+			const store = new ProjectsPolicyStore(paths);
+			const workspace = path.join(base, "workspace");
+			const write = () =>
+				withStaleDirectoryMiss(() =>
+					store.writeProjectMode(workspace, "readonly"),
+				);
+			try {
+				const other = path.join(base, "other");
+				await fs.mkdir(other, { mode: 0o700 });
+				await fs.symlink(other, paths.root);
+				await expect(write()).rejects.toThrow("unsafe_projects_policy_path");
+				expect(await fs.readdir(other)).toEqual([]);
+				await fs.unlink(paths.root);
+				await fs.mkdir(paths.root);
+				await fs.chmod(paths.root, 0o770);
+				await expect(write()).rejects.toThrow(
+					"unsafe_projects_policy_directory",
+				);
+				expect(await fs.readdir(paths.root)).toEqual([]);
+			} finally {
+				await fs.rm(base, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test.skipIf(process.platform === "win32")(
 		"deleteProject leaves absent files alone and preserves unrelated policy during concurrent updates",

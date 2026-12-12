@@ -275,8 +275,15 @@ export class ProjectsPolicyStore {
 				break;
 			} catch (error) {
 				if (!missing(error) || ancestor === path.dirname(ancestor)) throw error;
-				if (await lstatIfPresent(ancestor))
-					throw new Error("unsafe_projects_policy_path");
+				const appeared = await lstatIfPresent(ancestor);
+				if (appeared) {
+					if (access !== "create" || !appeared.isDirectory())
+						throw new Error("unsafe_projects_policy_path");
+					// Another writer can create this directory between realpath and
+					// lstat, before the lock exists. Resolve it once for the usual checks.
+					canonical = await fs.realpath(ancestor);
+					break;
+				}
 				ancestor = path.dirname(ancestor);
 			}
 		}
