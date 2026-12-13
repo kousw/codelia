@@ -1,3 +1,4 @@
+import type { ToolResultDisplay } from "@codelia/shared-types";
 import type { JSONSchema7 } from "json-schema";
 import type { ContentPart } from "./content";
 
@@ -97,6 +98,10 @@ export type ToolResult = (
 ) & {
 	/** Optional transcript and diagnostics text for this result. */
 	display_content?: string;
+	/** Optional structured UI display payload (never sent to LLM). */
+	display?: ToolResultDisplay;
+	/** Optional UI-only error flag when tool returned normally without setting ToolMessage.is_error. */
+	display_is_error?: boolean;
 };
 
 export type ToolReturn = ToolResult | string | ContentPart[] | JsonValue;

@@ -4,6 +4,7 @@ import { defineTool } from "@codelia/core";
 import { z } from "zod";
 import { getSandboxContext, type SandboxContext } from "../sandbox/context";
 import { appendReadMetadata } from "./content-hash";
+import { clipLine, textResult } from "./display-helpers";
 
 const DEFAULT_READ_LIMIT = 2000;
 const MAX_LINE_LENGTH = 1_000;
@@ -76,7 +77,38 @@ export const createReadTool = (
 				.optional()
 				.describe("Max preview lines to read. Default 2000."),
 		}),
+		formatCallDisplay: (args) => {
+			const filePath =
+				typeof args.file_path === "string" ? args.file_path.trim() : "";
+			const offset = typeof args.offset === "number" ? args.offset : undefined;
+			const limit = typeof args.limit === "number" ? args.limit : undefined;
+			const rangeSuffix =
+				offset !== undefined && limit !== undefined
+					? ` (${offset + 1}-${offset + limit})`
+					: offset !== undefined
+						? ` (from ${offset + 1})`
+						: limit !== undefined
+							? ` (1-${limit})`
+							: "";
+			return {
+				label: "Read",
+				...(filePath
+					? {
+							summary: clipLine(`${filePath}${rangeSuffix}`, 200),
+							target: clipLine(filePath, 180),
+							target_kind: "file" as const,
+						}
+					: {}),
+				category: "read",
+			};
+		},
 		execute: async (input, ctx) => {
+			const errorResult = (message: string) =>
+				textResult(
+					message,
+					{ kind: "generic", summary: clipLine(message, 200) },
+					true,
+				);
 			let resolved: string;
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
 			try {
@@ -88,13 +120,13 @@ export const createReadTool = (
 			try {
 				const stat = await fs.stat(resolved);
 				if (stat.isDirectory()) {
-					return `Path is a directory: ${input.file_path}`;
+					return errorResult(`Path is a directory: ${input.file_path}`);
 				}
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-					return `File not found: ${input.file_path}`;
+					return errorResult(`File not found: ${input.file_path}`);
 				}
-				return `Error reading file: ${String(error)}`;
+				return errorResult(`Error reading file: ${String(error)}`);
 			}
 
 			try {
@@ -103,13 +135,18 @@ export const createReadTool = (
 					: await fs.readFile(resolved, "utf8");
 				const lines = content.split(/\r?\n/);
 				if (lines.length === 0) {
-					return "";
+					return textResult("", {
+						kind: "generic",
+						summary: "Read 0 lines",
+					});
 				}
 
 				const offset = input.offset ?? 0;
 				const limit = input.limit ?? DEFAULT_READ_LIMIT;
 				if (offset >= lines.length) {
-					return `Offset exceeds output length: ${input.file_path}`;
+					return errorResult(
+						`Offset exceeds output length: ${input.file_path}`,
+					);
 				}
 
 				const outputLines: string[] = [];
@@ -179,9 +216,17 @@ export const createReadTool = (
 					output += `\n\nFor full long-line content, use read_line({"file_path":${JSON.stringify(input.file_path)},"line_number":${firstClippedLineNumber},"char_offset":0,"char_limit":10000}).`;
 				}
 
-				return appendReadMetadata(output, content);
+				const summary =
+					outputLines.length === 0
+						? "Read 0 lines"
+						: `Read ${outputLines.length} line${outputLines.length === 1 ? "" : "s"} (${offset + 1}-${lastReadLine}${hasMoreLines || truncatedByBytes ? ` of ${lines.length}` : ""})`;
+				return textResult(appendReadMetadata(output, content), {
+					kind: "generic",
+					summary,
+					...(truncatedByBytes || hasMoreLines ? { truncated: true } : {}),
+				});
 			} catch (error) {
-				return `Error reading file: ${String(error)}`;
+				return errorResult(`Error reading file: ${String(error)}`);
 			}
 		},
 	});

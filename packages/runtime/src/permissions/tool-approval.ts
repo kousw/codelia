@@ -30,6 +30,7 @@ import {
 } from "../tools/apply-patch";
 import { isNativeTuiClientTool } from "../tools/client";
 import { propagateBuiltinToolConcurrency } from "../tools/concurrency";
+import { buildPermissionDeniedDisplay } from "../tools/display-helpers";
 import { serializeApprovalInput } from "./approval-input";
 import {
 	bindChildWorkspace,
@@ -670,8 +671,16 @@ export const createRuntimeToolApproval = ({
 			bound
 				? bound.registration.name !== name
 				: name !== "task_spawn" || !builtinNames.has(name)
-		)
-			return { decision: "deny" as const, reason: "unregistered_tool" };
+		) {
+			const decision = {
+				decision: "deny" as const,
+				reason: "unregistered_tool",
+			};
+			return {
+				...decision,
+				display: buildPermissionDeniedDisplay(name, decision),
+			};
+		}
 		try {
 			const decision = await dispatch(
 				bound?.registration ?? {
@@ -690,7 +699,14 @@ export const createRuntimeToolApproval = ({
 			}
 			return decision;
 		} catch (error) {
-			if (error instanceof ToolPermissionDenied) return error.decision;
+			if (error instanceof ToolPermissionDenied) {
+				return error.decision.display
+					? error.decision
+					: {
+							...error.decision,
+							display: buildPermissionDeniedDisplay(name, error.decision),
+						};
+			}
 			throw error;
 		}
 	};
@@ -956,9 +972,19 @@ export const createRuntimeToolApproval = ({
 						? appendHookFeedbackToToolResult(result, feedback)
 						: result;
 				} catch (error) {
+					const normalizedError =
+						error instanceof ToolPermissionDenied && !error.decision.display
+							? new ToolPermissionDenied({
+									...error.decision,
+									display: buildPermissionDeniedDisplay(
+										tool.name,
+										error.decision,
+									),
+								})
+							: error;
 					if (
-						error instanceof ToolPermissionDenied &&
-						error.decision.stop_turn &&
+						normalizedError instanceof ToolPermissionDenied &&
+						normalizedError.decision.stop_turn &&
 						!operatorId &&
 						parentRunId !== null &&
 						state.activeRunId === parentRunId
@@ -966,14 +992,14 @@ export const createRuntimeToolApproval = ({
 						state.stopTurnRunId = parentRunId;
 					}
 					const wrappedError = await runPostToolHookOnError({
-						error,
+						error: normalizedError,
 						executed,
 						operatorId,
 						signal: context.signal,
 						runPostHook,
 					});
 					if (wrappedError) throw wrappedError;
-					throw error;
+					throw normalizedError;
 				}
 			},
 		};

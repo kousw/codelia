@@ -10,6 +10,7 @@ import {
 	expectedContentHashSchema,
 } from "./content-hash";
 import { buildDiffPayload } from "./diff-payload";
+import { clipLine, jsonResult } from "./display-helpers";
 
 type EditMatchMode = "exact" | "line_trimmed" | "block_anchor" | "auto";
 type ResolvedEditMatchMode = Exclude<EditMatchMode, "auto">;
@@ -198,6 +199,20 @@ export const createEditTool = (
 				.describe("Preview diff only when true. Default false."),
 			expected_hash: expectedContentHashSchema,
 		}),
+		formatCallDisplay: (args) => {
+			const filePath =
+				typeof args.file_path === "string" ? args.file_path.trim() : "";
+			const badges = args.dry_run === true ? ["preview"] : undefined;
+			return {
+				label: "Edit",
+				...(filePath
+					? { summary: clipLine(filePath), target: clipLine(filePath) }
+					: {}),
+				target_kind: "file",
+				...(badges ? { badges } : {}),
+				category: "write",
+			};
+		},
 		execute: async (input, ctx) => {
 			let resolved: string;
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
@@ -208,13 +223,21 @@ export const createEditTool = (
 			}
 
 			if (input.old_string !== "" && input.old_string === input.new_string) {
-				return {
-					summary: `No changes needed in ${input.file_path} (old_string equals new_string)`,
-					replacements: 0,
-					match_mode: "exact" as const,
-					diff: "",
-					file_path: input.file_path,
-				};
+				const summary = `No changes needed in ${input.file_path} (old_string equals new_string)`;
+				return jsonResult(
+					{
+						summary,
+						replacements: 0,
+						match_mode: "exact" as const,
+						diff: "",
+						file_path: input.file_path,
+					},
+					{
+						kind: "diff",
+						summary: clipLine(summary),
+						file_path: input.file_path,
+					},
+				);
 			}
 
 			const replaceAll = input.replace_all ?? false;
@@ -300,23 +323,42 @@ export const createEditTool = (
 			});
 
 			if (dryRun) {
-				return {
-					summary: `Preview: ${replacements} replacement(s) in ${input.file_path}`,
-					replacements,
-					match_mode: modeUsed,
-					...diffPayload,
-					file_path: input.file_path,
-				};
+				const summary = `Preview: ${replacements} replacement(s) in ${input.file_path}`;
+				return jsonResult(
+					{
+						summary,
+						replacements,
+						match_mode: modeUsed,
+						...diffPayload,
+						file_path: input.file_path,
+					},
+					{
+						kind: "diff",
+						summary: clipLine(summary),
+						file_path: input.file_path,
+						...(diffPayload.diff ? { diff: diffPayload.diff } : {}),
+						...(diffPayload.diff_truncated ? { truncated: true } : {}),
+						dry_run: true,
+					},
+				);
 			}
 
 			if (content === nextContent) {
-				return {
-					summary: `No changes needed in ${input.file_path}`,
-					replacements,
-					match_mode: modeUsed,
-					...diffPayload,
-					file_path: input.file_path,
-				};
+				const summary = `No changes needed in ${input.file_path}`;
+				return jsonResult(
+					{
+						summary,
+						replacements,
+						match_mode: modeUsed,
+						...diffPayload,
+						file_path: input.file_path,
+					},
+					{
+						kind: "diff",
+						summary: clipLine(summary),
+						file_path: input.file_path,
+					},
+				);
 			}
 
 			try {
@@ -336,12 +378,22 @@ export const createEditTool = (
 				);
 			}
 
-			return {
-				summary: `Replaced ${replacements} occurrence(s) in ${input.file_path}`,
-				replacements,
-				match_mode: modeUsed,
-				...diffPayload,
-				file_path: input.file_path,
-			};
+			const summary = `Replaced ${replacements} occurrence(s) in ${input.file_path}`;
+			return jsonResult(
+				{
+					summary,
+					replacements,
+					match_mode: modeUsed,
+					...diffPayload,
+					file_path: input.file_path,
+				},
+				{
+					kind: "diff",
+					summary: clipLine(summary),
+					file_path: input.file_path,
+					...(diffPayload.diff ? { diff: diffPayload.diff } : {}),
+					...(diffPayload.diff_truncated ? { truncated: true } : {}),
+				},
+			);
 		},
 	});

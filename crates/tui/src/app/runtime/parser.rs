@@ -2,22 +2,17 @@ use crate::app::state::{LogKind, LogLine};
 use crate::protocol::{IncomingMessage, ServerNotification, ServerRequest};
 use serde_json::Value;
 
-mod agents;
 mod common;
 mod diff;
 mod errors;
 mod events;
-mod helpers;
 mod notifications;
-mod shell;
 mod subagents;
-mod todo;
+mod tool_render;
 mod types;
-mod web;
 
-use self::common::summary_line;
+use self::common::{parse_runtime_log_line, summary_line};
 pub(crate) use self::errors::RunErrorPresentation;
-use self::helpers::parse_runtime_log_line;
 pub(crate) use self::notifications::{
     format_metrics_diagnostic_lines, format_summary_diagnostic_lines,
 };
@@ -30,9 +25,9 @@ pub(crate) use self::types::{
 
 /// Wire decoding: catalogued methods decode through the generated protocol
 /// types and go to the presentation modules (`events`, `notifications`).
-/// Returns `None` for responses and for methods outside the catalog.
+/// Returns `None` for methods outside the catalog or non-RPC JSON values.
 fn typed_output(
-    value: &Value,
+    value: Value,
     history_pending: bool,
     active_run_id: Option<&str>,
 ) -> Option<RuntimeMsg> {
@@ -63,6 +58,15 @@ fn typed_output(
             }
         }
         IncomingMessage::Notification { method, params } => {
+            // Capture lightweight metadata before moving `params` into decoding
+            // so unreadable `agent.event` notifications can still report context.
+            let agent_event_meta = (method == "agent.event").then(|| {
+                (
+                    params["run_id"].as_str().map(str::to_owned),
+                    params["meta"]["replayed"].as_bool(),
+                    params["event"]["type"].as_str().map(str::to_owned),
+                )
+            });
             match ServerNotification::decode(&method, params) {
                 Ok(ServerNotification::AgentEvent(notify)) => Some(events::agent_event_output(
                     notify,
@@ -99,28 +103,36 @@ fn typed_output(
                 | Ok(ServerNotification::TaskProgress(_))
                 | Ok(ServerNotification::AuthLoginStatus(_)) => Some(RuntimeMsg::Ignored),
                 Ok(ServerNotification::Unknown { .. }) => None,
-                Err(error) if method == "agent.event" => Some(unreadable_agent_event(
-                    &value["params"],
-                    &error,
-                    history_pending,
-                    active_run_id,
-                )),
-                Err(error) => Some(RuntimeMsg::LogLines(protocol_mismatch_lines(&error))),
+                Err(error) => {
+                    if let Some((run_id, replayed, event_type)) = agent_event_meta {
+                        Some(unreadable_agent_event(
+                            run_id.as_deref(),
+                            replayed,
+                            event_type.as_deref(),
+                            &error,
+                            history_pending,
+                            active_run_id,
+                        ))
+                    } else {
+                        Some(RuntimeMsg::LogLines(protocol_mismatch_lines(&error)))
+                    }
+                }
             }
         }
-        IncomingMessage::Response { .. } => None,
+        IncomingMessage::Response { id, result, error } => {
+            Some(RuntimeMsg::RpcResponse(RpcResponse { id, result, error }))
+        }
     }
 }
 
 fn unreadable_agent_event(
-    params: &Value,
+    run_id: Option<&str>,
+    replayed: Option<bool>,
+    event_type: Option<&str>,
     error: &crate::protocol::DecodeError,
     history_pending: bool,
     active_run_id: Option<&str>,
 ) -> RuntimeMsg {
-    let run_id = params["run_id"].as_str();
-    let replayed = params["meta"]["replayed"].as_bool();
-    let event_type = params["event"]["type"].as_str();
     if is_replayed_event(replayed, run_id, history_pending, active_run_id) {
         return events::unreadable_history_event_output(event_type);
     }
@@ -180,17 +192,8 @@ pub(crate) fn parse_runtime_output_with_history(
         }
     };
 
-    if let Some(output) = typed_output(&value, history_pending, active_run_id) {
+    if let Some(output) = typed_output(value, history_pending, active_run_id) {
         return output;
-    }
-
-    if value.get("id").is_some() && (value.get("result").is_some() || value.get("error").is_some())
-    {
-        return RuntimeMsg::RpcResponse(RpcResponse {
-            id: value["id"].as_str().unwrap_or("").to_owned(),
-            result: value.get("result").cloned(),
-            error: value.get("error").cloned(),
-        });
     }
 
     RuntimeMsg::LogLines(vec![LogLine::new(LogKind::Runtime, trimmed.to_string())])
@@ -198,6 +201,8 @@ pub(crate) fn parse_runtime_output_with_history(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tool_render_tests;
 
 /// Test inputs in this crate often omit protocol fields the renderer never
 /// reads (`seq`, timestamps, ids). The parser decodes strictly, so tests

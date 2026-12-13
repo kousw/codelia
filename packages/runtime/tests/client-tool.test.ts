@@ -134,7 +134,38 @@ describe("client tool adapters", () => {
 				result: { ok: true, result: { type: "text", text: "seen" } },
 			} satisfies RpcResponse);
 
-			await expect(execution).resolves.toEqual({ type: "text", text: "seen" });
+			await expect(execution).resolves.toEqual({
+				type: "text",
+				text: "seen",
+				display: {
+					kind: "generic",
+					summary: "inspect_evidence done",
+					detail_lines: ["seen"],
+				},
+			});
+
+			const emptyExec = tool.executeRaw('{"target":"tab"}', {
+				deps: {},
+				resolve: async (key) => key.create(),
+			});
+			const emptyReq = await waitFor(
+				() => capture.messages.filter((m) => isRpcRequest(m)).length >= 2,
+			).then(() => {
+				const reqs = capture.messages.filter(isRpcRequest);
+				const last = reqs[reqs.length - 1];
+				if (!last) throw new Error("missing second request");
+				return last;
+			});
+			state.resolveUiResponse({
+				jsonrpc: "2.0",
+				id: emptyReq.id,
+				result: { ok: true },
+			} satisfies RpcResponse);
+			await expect(emptyExec).resolves.toEqual({
+				type: "json",
+				value: undefined,
+				display: { kind: "generic", summary: "inspect_evidence done" },
+			});
 		} finally {
 			capture.stop();
 		}

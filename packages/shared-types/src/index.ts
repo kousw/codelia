@@ -24,4 +24,5 @@ export * from "./run-error";
 export * from "./session";
 export * from "./skills";
 export * from "./task";
+export * from "./tool-display";
 export * from "./wire";

@@ -4,6 +4,7 @@ import { defineTool } from "@codelia/core";
 import { z } from "zod";
 import { getSandboxContext, type SandboxContext } from "../sandbox/context";
 import { appendReadMetadata } from "./content-hash";
+import { clipLine, textResult } from "./display-helpers";
 
 const DEFAULT_CHAR_LIMIT = 10_000;
 const MAX_CHAR_LIMIT = 100_000;
@@ -48,7 +49,30 @@ export const createReadLineTool = (
 					`Max graphemes to return. Default 10000, Max ${MAX_CHAR_LIMIT}.`,
 				),
 		}),
+		formatCallDisplay: (args) => {
+			const filePath =
+				typeof args.file_path === "string" ? args.file_path.trim() : "";
+			const line =
+				typeof args.line_number === "number" ? `:${args.line_number}` : "";
+			return {
+				label: "ReadLine",
+				...(filePath
+					? {
+							summary: clipLine(`${filePath}${line}`, 200),
+							target: clipLine(filePath, 180),
+							target_kind: "file" as const,
+						}
+					: {}),
+				category: "read",
+			};
+		},
 		execute: async (input, ctx) => {
+			const errorResult = (message: string) =>
+				textResult(
+					message,
+					{ kind: "generic", summary: clipLine(message, 200) },
+					true,
+				);
 			let resolved: string;
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
 			try {
@@ -60,13 +84,13 @@ export const createReadLineTool = (
 			try {
 				const stat = await fs.stat(resolved);
 				if (stat.isDirectory()) {
-					return `Path is a directory: ${input.file_path}`;
+					return errorResult(`Path is a directory: ${input.file_path}`);
 				}
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-					return `File not found: ${input.file_path}`;
+					return errorResult(`File not found: ${input.file_path}`);
 				}
-				return `Error reading file: ${String(error)}`;
+				return errorResult(`Error reading file: ${String(error)}`);
 			}
 
 			try {
@@ -76,7 +100,9 @@ export const createReadLineTool = (
 				const lines = content.split(/\r?\n/);
 				const lineIndex = input.line_number - 1;
 				if (lineIndex >= lines.length) {
-					return `Line number out of range: ${input.line_number} (total ${lines.length})`;
+					return errorResult(
+						`Line number out of range: ${input.line_number} (total ${lines.length})`,
+					);
 				}
 				const line = lines[lineIndex] ?? "";
 				const chars = splitGraphemes(line);
@@ -84,7 +110,9 @@ export const createReadLineTool = (
 				const charLimit = input.char_limit ?? DEFAULT_CHAR_LIMIT;
 
 				if (charOffset > chars.length) {
-					return `char_offset out of range: ${charOffset} (line length ${chars.length})`;
+					return errorResult(
+						`char_offset out of range: ${charOffset} (line length ${chars.length})`,
+					);
 				}
 
 				const segmentChars = chars.slice(charOffset, charOffset + charLimit);
@@ -102,9 +130,13 @@ export const createReadLineTool = (
 					output += `\n\nUse char_offset=${endOffset} to continue.`;
 					output += `\nread_line({"file_path":${JSON.stringify(input.file_path)},"line_number":${input.line_number},"char_offset":${endOffset},"char_limit":${charLimit}})`;
 				}
-				return appendReadMetadata(output, content);
+				return textResult(appendReadMetadata(output, content), {
+					kind: "generic",
+					summary: `Line ${input.line_number} (${segmentChars.length}/${chars.length} chars)`,
+					...(hasMore ? { truncated: true } : {}),
+				});
 			} catch (error) {
-				return `Error reading file: ${String(error)}`;
+				return errorResult(`Error reading file: ${String(error)}`);
 			}
 		},
 	});

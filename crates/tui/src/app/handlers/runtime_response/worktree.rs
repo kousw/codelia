@@ -158,13 +158,12 @@ fn refresh_list(app: &mut AppState, tx: &mut dyn RuntimeTx, refresh: bool) {
 fn decode<R: ClientRequest>(app: &mut AppState, response: RpcResponse) -> Option<R::Result> {
     if let Some(error) = response.error {
         let data = error
-            .get("data")
-            .cloned()
-            .and_then(|data| serde_json::from_value::<WorktreeErrorData>(data).ok());
-        let code = error.get("code").and_then(serde_json::Value::as_i64);
-        let message = match (data, code) {
+            .decode_data::<WorktreeErrorData>(R::METHOD)
+            .ok()
+            .flatten();
+        let message = match (data, error.code) {
             (Some(data), _) => error_message(data),
-            (None, Some(rpc_error_code::METHOD_NOT_FOUND)) => {
+            (None, rpc_error_code::METHOD_NOT_FOUND) => {
                 "Worktree management is unavailable in this runtime.".into()
             }
             _ => "The runtime rejected the worktree request.".into(),

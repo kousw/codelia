@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { ContentPart, Tool, ToolContext, ToolResult } from "@codelia/core";
 import type { JSONSchema7 } from "json-schema";
 import type { ResolvedMcpServerConfig } from "../config";
+import { clipLine, previewLines } from "../tools/display-helpers";
 import type { McpClient } from "./client";
 
 const MAX_SCHEMA_SIZE_BYTES = 64 * 1024;
@@ -438,7 +439,17 @@ export const executeMcpToolCall = async (params: {
 			errorText || `MCP tool call failed (${serverId}/${toolName})`,
 		);
 	}
-	return result;
+	const preview = previewLines(errorText, 4, 1024);
+	const lines = preview.text ? preview.text.split("\n") : [];
+	return {
+		...result,
+		display: {
+			kind: "generic",
+			summary: clipLine(`${serverId}/${toolName} completed`, 180),
+			...(lines.length > 0 ? { detail_lines: lines } : {}),
+			...(preview.truncated ? { truncated: true } : {}),
+		},
+	};
 };
 
 export const createMcpToolAdapter = (params: {
@@ -457,6 +468,7 @@ export const createMcpToolAdapter = (params: {
 			: "MCP tool";
 	const description = `${descriptionBase} (origin: MCP ${serverId}/${tool.name})`;
 	const parameters = normalizeSchema(tool.inputSchema);
+	const target = clipLine(`${serverId}/${tool.name}`, 160);
 
 	const adapted: Tool = {
 		name: mappedName,
@@ -467,6 +479,13 @@ export const createMcpToolAdapter = (params: {
 			parameters,
 			strict: false,
 		},
+		formatCallDisplay: () => ({
+			label: "MCP",
+			summary: target,
+			target_kind: "mcp",
+			target,
+			category: "mcp",
+		}),
 		executeRaw: async (rawArgsJson, ctx) => {
 			let args: unknown;
 			try {

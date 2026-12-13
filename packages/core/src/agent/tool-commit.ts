@@ -1,5 +1,6 @@
+import type { ToolCallDisplay, ToolResultDisplay } from "@codelia/shared-types";
 import { stringifyContent } from "../content/stringify";
-import type { ToolExecution } from "../tools/tool";
+import type { Tool, ToolExecution } from "../tools/tool";
 import type {
 	AgentEvent,
 	FinalResponseEvent,
@@ -52,11 +53,29 @@ const parseToolCallEventArgs = (rawArgs: string): Record<string, unknown> => {
 	return jsonArgs;
 };
 
+const safeFormatCallDisplay = (
+	tool: Tool | undefined,
+	args: Record<string, unknown>,
+): ToolCallDisplay | undefined => {
+	if (!tool?.formatCallDisplay) return undefined;
+	try {
+		return tool.formatCallDisplay(args);
+	} catch {
+		// Best-effort UI display formatting must never disrupt tool execution.
+		return undefined;
+	}
+};
+
 export const buildToolStartEvents = (
 	item: PlannedToolItem,
+	tools?: readonly Tool[],
 ): [StepStartEvent, ToolCallEvent] => {
 	const { toolCall, stepNumber } = item;
 	const jsonArgs = parseToolCallEventArgs(toolCall.function.arguments);
+	const tool = tools?.find(
+		(candidate) => candidate.name === toolCall.function.name,
+	);
+	const display = safeFormatCallDisplay(tool, jsonArgs);
 	return [
 		{
 			type: "step_start",
@@ -70,6 +89,7 @@ export const buildToolStartEvents = (
 			args: jsonArgs,
 			raw_args: toolCall.function.arguments,
 			tool_call_id: toolCall.id,
+			...(display ? { display } : {}),
 		},
 	];
 };
@@ -83,6 +103,10 @@ async function* persistAndEmitToolMessage(
 		approvalWaitMs?: number;
 	},
 	deps: ToolCommitDeps,
+	presentation?: {
+		display?: ToolResultDisplay;
+		displayIsError?: boolean;
+	},
 ): AsyncGenerator<AgentEvent, void> {
 	const { toolCall } = item;
 	await deps.recordOriginals(deps.session, [message]);
@@ -106,6 +130,8 @@ async function* persistAndEmitToolMessage(
 	}
 	deps.enqueueToolResult(processedMessage);
 
+	const uiIsError =
+		processedMessage.is_error === true || presentation?.displayIsError === true;
 	const toolResultEvent: ToolResultEvent = {
 		type: "tool_result",
 		tool: toolCall.function.name,
@@ -115,7 +141,8 @@ async function* persistAndEmitToolMessage(
 				mode: "display",
 			}),
 		tool_call_id: toolCall.id,
-		is_error: processedMessage.is_error,
+		is_error: uiIsError ? true : processedMessage.is_error,
+		...(presentation?.display ? { display: presentation.display } : {}),
 	};
 	yield toolResultEvent;
 
@@ -149,6 +176,10 @@ export async function* commitExecutionSuccess(
 			approvalWaitMs: execution.approvalWaitMs,
 		},
 		deps,
+		{
+			display: execution.display,
+			displayIsError: execution.displayIsError,
+		},
 	);
 	if (execution.done) {
 		deps.throwIfAborted(deps.signal);

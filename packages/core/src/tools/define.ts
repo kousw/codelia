@@ -113,6 +113,12 @@ export function defineTool<TInput, TResult extends ToolReturn>(
 		...(toolOptions.displayResult
 			? { displayResult: toolOptions.displayResult }
 			: {}),
+		...(toolOptions.formatCallDisplay
+			? { formatCallDisplay: toolOptions.formatCallDisplay }
+			: {}),
+		...(toolOptions.formatErrorDisplay
+			? { formatErrorDisplay: toolOptions.formatErrorDisplay }
+			: {}),
 		definition: {
 			name: toolOptions.name,
 			description: toolOptions.description,

@@ -239,7 +239,11 @@ fn run_start_error_requeues_dispatching_prompt() {
         RpcResponse {
             id: "id-1".to_string(),
             result: None,
-            error: Some(json!({"code": -32001, "message": "runtime busy"})),
+            error: Some(crate::protocol::RpcError {
+                code: -32001,
+                message: "runtime busy".into(),
+                data: None,
+            }),
         },
     );
 
@@ -284,7 +288,11 @@ fn run_start_error_pauses_prompt_after_max_attempts() {
         RpcResponse {
             id: "id-2".to_string(),
             result: None,
-            error: Some(json!({"code": -32001, "message": "runtime busy"})),
+            error: Some(crate::protocol::RpcError {
+                code: -32001,
+                message: "runtime busy".into(),
+                data: None,
+            }),
         },
     );
 

@@ -1,3 +1,4 @@
+import type { ToolResultDisplay } from "@codelia/shared-types";
 import type { ToolContext } from "../tools/context";
 import type { ToolCall } from "./llm";
 
@@ -7,6 +8,8 @@ export type ToolPermissionDecision = {
 	clarification?: { missing: ToolPermissionClarificationField | "unspecified" };
 	// When true, agent should stop the current turn and wait for next user input.
 	stop_turn?: boolean;
+	/** Optional structured UI display payload for denied tool results (never sent to LLM). */
+	display?: ToolResultDisplay;
 };
 
 export const toolPermissionClarificationFields = [

@@ -6,7 +6,7 @@
 - **Baseline**: Reviewed against `2c2abc11` (`v0.1.92` codebase + 2026-11-28 docs cleanup) and aligned with `d611d915` (`v0.1.93`, Electrobun spec removed, managed Git worktrees replacing legacy lane)
 - **Purpose**: Record verified architectural observations and optional refactoring candidates together with concrete decision criteria (what is worth doing now, what to fold into related feature work, and what to defer until explicit requirements or measurements justify it).
 - **Separation from bugs**: Verified bugs (19 items) from the same review were tracked separately as GitHub Issues [#34](https://github.com/kousw/codelia/issues/34)–[#38](https://github.com/kousw/codelia/issues/38) and are outside the optional scope of this document.
-- **Status update (2026-12-13)**: All five bug issues (`#34`–`#38`, including Tier A `send_tracked_rpc` in `#37`) have been resolved and closed (`#61`, `#63`, `#66`, `#68`, `#78`), and standalone `bun build --compile` distribution with unified `crates/helper` (`#48`, `#55`) is now implemented alongside npm distribution. Remaining Tier A candidates are `crates/protocol` hardening and breaking the 1-function `storage -> core` runtime edge.
+- **Status update (2026-12-13)**: All five bug issues (`#34`–`#38`, including Tier A `send_tracked_rpc` in `#37`) have been resolved and closed (`#61`, `#63`, `#66`, `#68`, `#78`), standalone `bun build --compile` distribution with unified `crates/helper` (`#48`, `#55`) is implemented alongside npm distribution, and Tier A `crates/protocol` hardening plus structured `tool_call.display` / `tool_result.display` unification (removing TUI tool-output reverse parsers) are now implemented. Remaining Tier A candidate is breaking the 1-function `storage -> core` runtime edge.
 
 ### Maintainer Stance (as of 2026-11-28)
 
@@ -91,7 +91,7 @@ When maintaining both TUI and GPUI in Rust:
 
 - **Belongs in `@codelia/runtime` (TypeScript server)**:
   - Single source of truth for LLM execution, tools, sandbox/permissions, auth, session persistence, and cumulative telemetry (required for UI crash isolation and remote runtime execution such as [`tui-remote-runtime-ssh.md`](../specs/tui-remote-runtime-ssh.md)).
-  - **Structured display payloads for new tools**: Currently TUI reverse-parses raw tool-result JSON strings in [`crates/tui/src/app/runtime/parser/shell.rs`](../../crates/tui/src/app/runtime/parser/shell.rs) and sibling modules. For new tools, emitting structured fields from runtime/protocol is preferable to growing client-side reverse parsers.
+  - **Structured display payloads**: Runtime tools emit typed `ToolCallDisplay` / `ToolResultDisplay` payloads and authoritative UI `is_error` flags via `@codelia/shared-types` -> `crates/protocol`; TUI renders directly from those enums in [`crates/tui/src/app/runtime/parser/tool_render.rs`](../../crates/tui/src/app/runtime/parser/tool_render.rs) with only a minimal fallback for legacy logs lacking `display`.
 - **Belongs in a shared Rust client layer (`crates/client-core` candidate)**:
   - Asynchronous client-only state machines that cannot live on the server: in-flight RPC tracking and session-switch generation guards (`PendingRpcs`), `ServerCapabilities` state, ephemeral streaming buffers (`text.delta` / `reasoning.delta`) replaced by authoritative final events, local submit/steer queues, and minimal legacy log decoding.
 - **Why keep pure state separate from stdio process I/O in Rust**:

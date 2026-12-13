@@ -197,7 +197,10 @@ async function* executeExclusiveItem(
 	item: PlannedToolItem,
 	input: ToolCallBatchInput,
 ): AsyncGenerator<AgentEvent, boolean> {
-	const [stepStartEvent, toolCallEvent] = buildToolStartEvents(item);
+	const [stepStartEvent, toolCallEvent] = buildToolStartEvents(
+		item,
+		input.tools,
+	);
 	yield stepStartEvent;
 	yield toolCallEvent;
 
@@ -369,7 +372,10 @@ async function* executeParallelSegment(
 				continue;
 			}
 
-			const [stepStartEvent, toolCallEvent] = buildToolStartEvents(slot.item);
+			const [stepStartEvent, toolCallEvent] = buildToolStartEvents(
+				slot.item,
+				input.tools,
+			);
 			yield stepStartEvent;
 			yield toolCallEvent;
 

@@ -714,11 +714,44 @@ ${cases
 	const clientParams: [string, string][] = [];
 	const clientResults: [string, string][] = [];
 	const serverResults: [string, string][] = [];
+	const capabilityFieldsOf = (defName: string): string[] | null => {
+		const schema = model.defs[defName];
+		if (schema?.type !== "object" || !schema.properties) return null;
+		const required = new Set(schema.required ?? []);
+		const fields: string[] = [];
+		for (const [field, prop] of Object.entries(schema.properties)) {
+			const base = nullableInner(prop) ?? prop;
+			if (base.type === "boolean" && !required.has(field)) {
+				fields.push(field);
+			}
+		}
+		return fields.sort(compareCodeUnits);
+	};
+
+	const serverCapFields = capabilityFieldsOf("ServerCapabilities");
+	const uiCapFields = capabilityFieldsOf("UiCapabilities");
+	const serverCapSet = serverCapFields ? new Set(serverCapFields) : null;
+	const uiCapSet = uiCapFields ? new Set(uiCapFields) : null;
+
 	const capabilityOf = (value: string | undefined) =>
 		value ? `Some(${JSON.stringify(value)})` : "None";
 	for (const [method, entry] of methods as [string, MethodEntry][]) {
 		const variant = pascal(method);
 		const params = typeFor(entry.params, method);
+		if (
+			entry.capability &&
+			serverCapSet &&
+			!serverCapSet.has(entry.capability)
+		) {
+			errors.push(
+				`${method}: unknown ServerCapabilities boolean field ${JSON.stringify(entry.capability)}`,
+			);
+		}
+		if (entry.uiCapability && uiCapSet && !uiCapSet.has(entry.uiCapability)) {
+			errors.push(
+				`${method}: unknown UiCapabilities boolean field ${JSON.stringify(entry.uiCapability)}`,
+			);
+		}
 		if (entry.from === "ui" && entry.kind === "request") {
 			const result = typeFor(entry.result, method);
 			markers.push(`    /// \`${method}\` request (UI -> runtime).
@@ -797,6 +830,53 @@ ${entries.map(([method, type]) => `            ${JSON.stringify(method)} => roun
 		.map(([key, value]) => `    pub const ${key}: i64 = ${value};`)
 		.join("\n");
 
+	const capabilityImpls: string[] = [];
+	const emitCapabilityImpl = (
+		structName: string,
+		traitName: string,
+		constName: string,
+		fields: string[] | null,
+	) => {
+		if (!fields) return;
+		const arms = fields
+			.map((field) => {
+				const snake = field.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+				const ident = RUST_KEYWORDS.has(snake) ? `r#${snake}` : snake;
+				return `            ${JSON.stringify(field)} => self.${ident} == Some(true),`;
+			})
+			.join("\n");
+		capabilityImpls.push(`impl ${structName} {
+    /// Returns true when the catalogued boolean capability flag \`name\` is enabled.
+    pub fn has_capability(&self, name: &str) -> bool {
+        match name {
+${arms}
+            _ => false,
+        }
+    }
+
+    /// Returns true when the peer declared the capability required by \`R\`,
+    /// or when \`R\` requires no capability gate.
+    pub fn supports<R: ${traitName}>(&self) -> bool {
+        match R::${constName} {
+            None => true,
+            Some(name) => self.has_capability(name),
+        }
+    }
+}`);
+	};
+	emitCapabilityImpl(
+		"ServerCapabilities",
+		"ClientRequest",
+		"CAPABILITY",
+		serverCapFields,
+	);
+	emitCapabilityImpl(
+		"UiCapabilities",
+		"ServerRequestReply",
+		"UI_CAPABILITY",
+		uiCapFields,
+	);
+
 	const methodLayer = `/// Request sent by this client (UI -> runtime).
 pub trait ClientRequest {
     const METHOD: &'static str;
@@ -818,7 +898,7 @@ pub trait ServerRequestReply {
     /// UI capability the runtime checks before sending, if any.
     const UI_CAPABILITY: Option<&'static str>;
     type Result: Serialize;
-}
+}${capabilityImpls.length ? `\n\n${capabilityImpls.join("\n\n")}` : ""}
 
 /// Method markers generated from the catalog.
 pub mod methods {

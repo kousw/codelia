@@ -208,6 +208,7 @@ export type ToolCallEvent = {
   args: Record<string, unknown>;
   tool_call_id: string;
   display_name?: string;
+  display?: ToolCallDisplay;
 };
 
 export type ToolResultEvent = {
@@ -215,13 +216,16 @@ export type ToolResultEvent = {
   tool: string;
   result: string;
   tool_call_id: string;
+  /** UI-facing error flag (`ToolMessage.is_error || ToolResult.display_is_error`). */
   is_error?: boolean;
+  display?: ToolResultDisplay;
   screenshot_base64?: string | null;
 };
 
 export type StepCompleteEvent = {
   type: 'step_complete';
   step_id: string;
+  /** Reflects `ToolMessage.is_error` (LLM-facing execution error), distinct from UI-only `ToolResult.display_is_error`. */
   status: 'completed' | 'error';
   duration_ms: number;
 };

@@ -3,7 +3,6 @@ use super::runtime::{send_goal_continue, send_request, GoalNotification, RpcResp
 use super::state::LogKind;
 use super::util::sanitize_paste;
 use super::{AppState, PendingRpc, PendingRpcSlot};
-use serde_json::Value;
 use std::time::{Duration, Instant};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -460,11 +459,12 @@ pub(crate) fn handle_response(app: &mut AppState, response: &RpcResponse) -> boo
     true
 }
 
-fn error_message(error: &Value) -> &str {
-    error
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("Goal request failed.")
+fn error_message(error: &crate::protocol::RpcError) -> &str {
+    if error.message.is_empty() {
+        "Goal request failed."
+    } else {
+        error.message.as_str()
+    }
 }
 
 fn stop_checking(app: &mut AppState) {

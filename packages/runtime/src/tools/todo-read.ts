@@ -2,6 +2,7 @@ import type { DependencyKey, Tool } from "@codelia/core";
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
 import { getSandboxContext, type SandboxContext } from "../sandbox/context";
+import { textResult } from "./display-helpers";
 import {
 	getToolSessionContext,
 	type ToolSessionContext,
@@ -28,6 +29,11 @@ export const createTodoReadTool = (
 		description:
 			"Read the in-session todo plan with execution order and next step.",
 		input: z.object({}),
+		formatCallDisplay: () => ({
+			label: "TODO",
+			summary: "Read plan",
+			category: "todo",
+		}),
 		execute: async (_input, ctx) => {
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
 			const sessionContext = sessionContextKey
@@ -38,7 +44,15 @@ export const createTodoReadTool = (
 					? sessionContext.sessionId
 					: sandbox.sessionId;
 			const todos = getTodosForSession(todoSessionId);
-			if (!todos.length) return "Todo list is empty";
+			if (!todos.length) {
+				return textResult("Todo list is empty", {
+					kind: "todo",
+					summary: "Todo list is empty",
+					operation: "read",
+					items: [],
+					stats: { pending: 0, in_progress: 0, completed: 0 },
+				});
+			}
 			const displayedTodos = [...todos];
 			const lines: string[] = ["Todo plan:"];
 			for (const [index, todo] of displayedTodos.entries()) {
@@ -61,11 +75,32 @@ export const createTodoReadTool = (
 				lines.push("Next: none");
 			}
 			const inProgressCount = countInProgressTodos(displayedTodos);
-			if (inProgressCount > 1) {
-				lines.push(
-					`Warning: ${inProgressCount} items are in_progress (expected at most 1).`,
-				);
+			const warning =
+				inProgressCount > 1
+					? `${inProgressCount} items are in_progress (expected at most 1).`
+					: undefined;
+			if (warning) {
+				lines.push(`Warning: ${warning}`);
 			}
-			return lines.join("\n");
+			const summary = `${stats.pending} pending, ${stats.inProgress} in progress, ${stats.completed} completed`;
+			return textResult(lines.join("\n"), {
+				kind: "todo",
+				summary,
+				operation: "read",
+				items: displayedTodos.map((todo) => ({
+					id: todo.id,
+					content: todo.content,
+					...(todo.activeForm ? { active_form: todo.activeForm } : {}),
+					status: todo.status,
+					priority: todo.priority,
+				})),
+				stats: {
+					pending: stats.pending,
+					in_progress: stats.inProgress,
+					completed: stats.completed,
+				},
+				...(nextTodo ? { next_id: nextTodo.id } : {}),
+				...(warning ? { warning } : {}),
+			});
 		},
 	});

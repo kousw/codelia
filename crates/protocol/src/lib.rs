@@ -14,7 +14,7 @@ pub use generated::*;
 
 use serde::de::{value::MapAccessDeserializer, DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::fmt;
 
 /// Optional field whose absence and `null` mean different things.
@@ -251,6 +251,55 @@ pub fn redact_values(message: &str) -> String {
     }
 }
 
+/// JSON-RPC 2.0 error object returned in a response envelope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct RpcError {
+    #[serde(deserialize_with = "deserialize_int")]
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl<'de> ObjectDecode<'de> for RpcError {
+    fn decode_map<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RpcError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        <Self as ObjectDecode<'de>>::deserialize_object(deserializer)
+    }
+}
+
+impl Serialize for RpcError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl RpcError {
+    /// Decodes structured `data` into the catalogued error-data type when present.
+    pub fn decode_data<T: DeserializeOwned>(&self, method: &str) -> Result<Option<T>, DecodeError> {
+        self.data
+            .as_ref()
+            .map(|data| DecodeError::decode(method, data.clone()))
+            .transpose()
+    }
+}
+
+impl fmt::Display for RpcError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.message.trim().is_empty() {
+            write!(formatter, "code {}", self.code)
+        } else {
+            write!(formatter, "{} (code {})", self.message, self.code)
+        }
+    }
+}
+
 /// One JSON-RPC message from the runtime, classified by its keys.
 #[derive(Clone, Debug, PartialEq)]
 pub enum IncomingMessage {
@@ -266,27 +315,53 @@ pub enum IncomingMessage {
     Response {
         id: String,
         result: Option<Value>,
-        error: Option<Value>,
+        error: Option<RpcError>,
     },
 }
 
 impl IncomingMessage {
     /// `id` + `method` is a request, `method` alone a notification, and `id`
     /// with `result` or `error` a response. Anything else is not a message.
-    pub fn classify(value: &Value) -> Option<Self> {
-        let object = value.as_object()?;
-        let id = object.get("id").and_then(Value::as_str).map(str::to_owned);
-        if let Some(method) = object.get("method").and_then(Value::as_str) {
-            let params = object.get("params").cloned().unwrap_or(Value::Null);
-            let method = method.to_owned();
+    pub fn classify(value: Value) -> Option<Self> {
+        let Value::Object(mut object) = value else {
+            return None;
+        };
+        let id = match object.remove("id") {
+            Some(Value::String(id)) => Some(id),
+            _ => None,
+        };
+        if let Some(Value::String(method)) = object.remove("method") {
+            let params = object.remove("params").unwrap_or(Value::Null);
             return Some(match id {
                 Some(id) => Self::Request { id, method, params },
                 None => Self::Notification { method, params },
             });
         }
         let id = id?;
-        let result = object.get("result").cloned();
-        let error = object.get("error").cloned();
+        let result = object.remove("result");
+        let error = match object.remove("error") {
+            None | Some(Value::Null) => None,
+            Some(raw) => {
+                // Only preserve an explicit integer code when the wire error is a JSON object
+                // (never from positional arrays or non-object payloads).
+                let fallback_code = raw
+                    .as_object()
+                    .and_then(|map| map.get("code"))
+                    .and_then(|value| serde_json::from_value::<WireInt>(value.clone()).ok())
+                    .map(|safe| safe.0)
+                    .unwrap_or(rpc_error_code::RUNTIME_INTERNAL);
+                Some(
+                    serde_json::from_value::<RpcError>(raw).unwrap_or_else(|err| RpcError {
+                        code: fallback_code,
+                        message: format!(
+                            "malformed rpc error: {}",
+                            redact_values(&err.to_string())
+                        ),
+                        data: None,
+                    }),
+                )
+            }
+        };
         if result.is_none() && error.is_none() {
             return None;
         }
@@ -294,37 +369,90 @@ impl IncomingMessage {
     }
 }
 
-fn line(value: Value) -> String {
-    value.to_string() + "\n"
+#[derive(Serialize)]
+struct RequestEnvelope<'a, P: Serialize> {
+    jsonrpc: &'static str,
+    id: &'a str,
+    method: &'static str,
+    params: &'a P,
 }
 
-fn to_value<T: Serialize>(value: &T) -> Value {
+#[derive(Serialize)]
+struct NotificationEnvelope<'a, P: Serialize> {
+    jsonrpc: &'static str,
+    method: &'static str,
+    params: &'a P,
+}
+
+#[derive(Serialize)]
+struct ReplyEnvelope<'a, T: Serialize> {
+    jsonrpc: &'static str,
+    id: &'a str,
+    result: &'a T,
+}
+
+#[derive(Serialize)]
+struct ErrorPayload<'a> {
+    code: i64,
+    message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<&'a Value>,
+}
+
+#[derive(Serialize)]
+struct ErrorReplyEnvelope<'a> {
+    jsonrpc: &'static str,
+    id: &'a str,
+    error: ErrorPayload<'a>,
+}
+
+fn to_json_line<T: Serialize>(envelope: &T) -> String {
     // Generated wire types only contain JSON-representable data.
-    serde_json::to_value(value).unwrap_or(Value::Null)
+    let mut out = serde_json::to_string(envelope)
+        .expect("protocol wire envelope serialization is infallible");
+    out.push('\n');
+    out
 }
 
 /// Serialized request line for a catalogued UI -> runtime request.
 pub fn request_line<R: ClientRequest>(id: &str, params: &R::Params) -> String {
-    line(json!({"jsonrpc": "2.0", "id": id, "method": R::METHOD, "params": to_value(params)}))
+    to_json_line(&RequestEnvelope {
+        jsonrpc: "2.0",
+        id,
+        method: R::METHOD,
+        params,
+    })
 }
 
 /// Serialized notification line for a catalogued UI -> runtime notification.
 pub fn notification_line<N: ClientNotification>(params: &N::Params) -> String {
-    line(json!({"jsonrpc": "2.0", "method": N::METHOD, "params": to_value(params)}))
+    to_json_line(&NotificationEnvelope {
+        jsonrpc: "2.0",
+        method: N::METHOD,
+        params,
+    })
 }
 
 /// Serialized reply line for a runtime -> UI request.
 pub fn reply_line<R: ServerRequestReply>(id: &str, result: &R::Result) -> String {
-    line(json!({"jsonrpc": "2.0", "id": id, "result": to_value(result)}))
+    to_json_line(&ReplyEnvelope {
+        jsonrpc: "2.0",
+        id,
+        result,
+    })
 }
 
 /// Serialized JSON-RPC error reply for a runtime -> UI request.
 pub fn error_reply_line(id: &str, code: i64, message: &str, data: Option<Value>) -> String {
-    let mut error = json!({"code": code, "message": message});
-    if let Some(data) = data {
-        error["data"] = data;
-    }
-    line(json!({"jsonrpc": "2.0", "id": id, "error": error}))
+    to_json_line(&ErrorReplyEnvelope {
+        jsonrpc: "2.0",
+        id,
+        error: ErrorPayload {
+            code,
+            message,
+            data: data.as_ref(),
+        },
+    })
 }
 
 /// Decodes the result of a UI -> runtime request with its catalogued type.

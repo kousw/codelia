@@ -10,6 +10,7 @@ type JsonValue = Extract<ToolResult, { type: "json" }>["value"];
 import { z } from "zod";
 import type { ResolvedMcpToolDiscoveryConfig } from "../config";
 import { registerToolConcurrency } from "../tools/concurrency";
+import { clipLine } from "../tools/display-helpers";
 import {
 	computeMcpToolSchemaFingerprint,
 	type McpCatalogServerSnapshot,
@@ -81,9 +82,33 @@ export const createMcpToolSearchTool = (deps: {
 					"Include normalized JSON input_schema for each match. Default true.",
 				),
 		}),
+		formatCallDisplay: (args) => {
+			const query =
+				typeof args.query === "string" && args.query.trim()
+					? args.query.trim()
+					: undefined;
+			const server =
+				typeof args.server === "string" && args.server.trim()
+					? args.server.trim()
+					: undefined;
+			const detail =
+				server && query
+					? `${server}: ${query}`
+					: server
+						? `server=${server}`
+						: (query ?? "all MCP tools");
+			return {
+				label: "ToolSearch",
+				summary: clipLine(detail, 160),
+				target_kind: "query",
+				target: clipLine(detail, 160),
+				category: "mcp",
+			};
+		},
 		execute: async (input): Promise<ToolResult> => {
 			const snapshot = deps.getCatalogSnapshot();
 			const result = searchMcpCatalog(snapshot, input, deps.config);
+			const count = result.results.length;
 			return {
 				type: "json",
 				value: {
@@ -98,6 +123,10 @@ export const createMcpToolSearchTool = (deps: {
 							: {}),
 					})),
 				} as unknown as JsonValue,
+				display: {
+					kind: "generic",
+					summary: `Found ${count} MCP tool${count === 1 ? "" : "s"}`,
+				},
 			};
 		},
 	});
@@ -139,26 +168,50 @@ export const createMcpCallTool = (deps: {
 				.optional()
 				.describe("Arguments object matching the tool's input_schema."),
 		}),
+		formatCallDisplay: (args) => {
+			const server =
+				typeof args.server === "string" && args.server.trim()
+					? args.server.trim()
+					: "?";
+			const targetTool =
+				typeof args.tool === "string" && args.tool.trim()
+					? args.tool.trim()
+					: "?";
+			const target = clipLine(`${server}/${targetTool}`, 160);
+			return {
+				label: "MCP",
+				summary: target,
+				target_kind: "mcp",
+				target,
+				category: "mcp",
+			};
+		},
 		execute: async (input, ctx): Promise<ToolResult> => {
 			const serverId = input.server.trim();
 			const toolName = input.tool.trim();
 			let lookup = deps.findTool(serverId, toolName);
 			if (!lookup) {
+				const error = `Unknown MCP server: ${serverId}. Use tool_search to inspect available servers and tools.`;
 				return {
 					type: "json",
 					value: {
 						ok: false,
-						error: `Unknown MCP server: ${serverId}. Use tool_search to inspect available servers and tools.`,
+						error,
 					},
+					display: { kind: "generic", summary: clipLine(error, 200) },
+					display_is_error: true,
 				};
 			}
 			if (!lookup.server.enabled) {
+				const error = `MCP server '${serverId}' is disabled.`;
 				return {
 					type: "json",
 					value: {
 						ok: false,
-						error: `MCP server '${serverId}' is disabled.`,
+						error,
 					},
+					display: { kind: "generic", summary: clipLine(error, 200) },
+					display_is_error: true,
 				};
 			}
 			if (
@@ -171,15 +224,18 @@ export const createMcpCallTool = (deps: {
 				lookup = deps.findTool(serverId, toolName);
 			}
 			if (!lookup?.tool) {
+				const error =
+					lookup && lookup.server.state !== "ready"
+						? `MCP server '${serverId}' is not ready (state=${lookup.server.state}) and tool '${toolName}' is unavailable.`
+						: `Unknown MCP tool '${toolName}' on server '${serverId}'. Use tool_search with server="${serverId}" to find valid tool names.`;
 				return {
 					type: "json",
 					value: {
 						ok: false,
-						error:
-							lookup && lookup.server.state !== "ready"
-								? `MCP server '${serverId}' is not ready (state=${lookup.server.state}) and tool '${toolName}' is unavailable.`
-								: `Unknown MCP tool '${toolName}' on server '${serverId}'. Use tool_search with server="${serverId}" to find valid tool names.`,
+						error,
 					},
+					display: { kind: "generic", summary: clipLine(error, 200) },
+					display_is_error: true,
 				};
 			}
 
@@ -189,14 +245,27 @@ export const createMcpCallTool = (deps: {
 				args,
 			);
 			if (!validation.ok) {
+				const error = `Invalid arguments for MCP ${serverId}/${toolName}`;
 				return {
 					type: "json",
 					value: {
 						ok: false,
-						error: `Invalid arguments for MCP ${serverId}/${toolName}`,
+						error,
 						validation_errors: validation.errors,
 						expected_schema: lookup.tool.inputSchema as unknown as JsonValue,
 					},
+					display: {
+						kind: "generic",
+						summary: clipLine(error, 200),
+						...(validation.errors.length > 0
+							? {
+									detail_lines: validation.errors
+										.slice(0, 4)
+										.map((line) => clipLine(line, 200)),
+								}
+							: {}),
+					},
+					display_is_error: true,
 				};
 			}
 

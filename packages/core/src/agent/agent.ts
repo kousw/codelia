@@ -903,6 +903,7 @@ export class Agent {
 					raw_args: rawArgs,
 					tool_call_id: hostedCall.id,
 					display_name: hostedCall.displayName,
+					display: hostedCall.callDisplay,
 				};
 				yield toolCallEvent;
 				const toolResultEvent: ToolResultEvent = {
@@ -911,6 +912,7 @@ export class Agent {
 					result: hostedCall.result,
 					tool_call_id: hostedCall.id,
 					...(hostedCall.isError ? { is_error: true } : {}),
+					display: hostedCall.resultDisplay,
 				};
 				yield toolResultEvent;
 				const stepCompleteEvent: StepCompleteEvent = {

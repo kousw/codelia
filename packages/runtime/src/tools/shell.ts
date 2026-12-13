@@ -5,8 +5,10 @@ import type {
 	Tool,
 	ToolContext,
 	ToolOutputCacheStore,
+	ToolResult,
 } from "@codelia/core";
 import { defineTool } from "@codelia/core";
+import type { ToolResultDisplayShell } from "@codelia/shared-types";
 import { type TaskRecord, ToolOutputCacheStoreImpl } from "@codelia/storage";
 import { z } from "zod";
 import { debugLog } from "../logger";
@@ -23,10 +25,23 @@ import {
 	summarizeCommand,
 } from "./bash-utils";
 import { registerParsedToolConcurrency } from "./concurrency";
+import { jsonResult } from "./display-helpers";
 import {
 	getToolSessionContext,
 	type ToolSessionContext,
 } from "./session-context";
+import {
+	buildShellCancelDisplay,
+	buildShellListDisplay,
+	buildShellLogsDisplay,
+	buildShellStatusDisplay,
+	buildShellStdinWriteDisplay,
+	buildShellTerminalDisplay,
+	formatShellKeyCallDisplay,
+	formatShellListCallDisplay,
+	formatShellLogsCallDisplay,
+	formatShellRunCallDisplay,
+} from "./shell-display";
 
 const LIVE_LOG_TAIL_BYTES = 64 * 1024;
 
@@ -536,6 +551,62 @@ const shellCancelPayload = (task: TaskRecord): JsonObject => ({
 	...(task.failure_message ? { failure_message: task.failure_message } : {}),
 });
 
+const shellStatusResult = (
+	task: TaskRecord,
+	operation: ToolResultDisplayShell["operation"],
+	options: {
+		detachedWait?: boolean;
+		stillRunning?: boolean;
+		aborted?: boolean;
+	} = {},
+): ToolResult => {
+	const payload = shellStatusPayload(task, options);
+	const { display, isError } = buildShellStatusDisplay(
+		task,
+		getShellTaskKey(task),
+		operation,
+		options,
+	);
+	return jsonResult(payload, display, isError);
+};
+
+const shellTerminalResult = (
+	task: TaskRecord,
+	operation: ToolResultDisplayShell["operation"],
+	options: {
+		includeStderrOnSuccess?: boolean;
+		confinedMode?: "readonly" | "workspace-write";
+		configuredNetworkAllowDomains?: readonly string[];
+	} = {},
+): ToolResult => {
+	const payload = shellTerminalPayload(task, options);
+	const stdout = trimNonEmpty(task.result?.stdout);
+	const stderr = trimNonEmpty(task.result?.stderr);
+	const compactSuccess =
+		!resolveIncludeStderrOnSuccess(options.includeStderrOnSuccess) &&
+		shellTerminalUsesCompactSuccessStreams(task);
+	const { display, isError } = buildShellTerminalDisplay(
+		task,
+		getShellTaskKey(task),
+		operation,
+		{
+			stdout,
+			stderr,
+			includeStderr: !compactSuccess,
+		},
+	);
+	return jsonResult(payload, display, isError);
+};
+
+const shellCancelResult = (task: TaskRecord): ToolResult => {
+	const payload = shellCancelPayload(task);
+	const { display, isError } = buildShellCancelDisplay(
+		task,
+		getShellTaskKey(task),
+	);
+	return jsonResult(payload, display, isError);
+};
+
 const toShellListEntry = (task: TaskRecord): JsonObject => ({
 	key: getShellTaskKey(task),
 	...(task.label ? { label: task.label } : {}),
@@ -856,7 +927,8 @@ export const createShellTool = (
 		description:
 			"Run a shell command under the selected sandbox mode as a managed child process. It waits with stdin closed by default; use network_allow_domains for scoped HTTP/HTTPS access without dropping the sandbox, pty=true for TTY-dependent commands, and detached_wait=true with stdin_mode=pipe when follow-up shell_stdin_write calls are needed.",
 		input: shellRunSchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: formatShellRunCallDisplay,
+		execute: async (input, ctx): Promise<ToolResult> => {
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
 			const sessionContext = options.sessionContextKey
 				? await getToolSessionContext(ctx, options.sessionContextKey)
@@ -933,7 +1005,7 @@ export const createShellTool = (
 								}),
 						);
 						if (detachedWait) {
-							return shellStatusPayload(task, { detachedWait: true });
+							return shellStatusResult(task, "run", { detachedWait: true });
 						}
 						const settled = await waitForForegroundRun(
 							shared.tasks,
@@ -943,7 +1015,7 @@ export const createShellTool = (
 						debugLog(
 							`shell.done task_id=${task.task_id} state=${settled.state} duration_ms=${settled.result?.duration_ms ?? -1}`,
 						);
-						return shellTerminalPayload(settled, {
+						return shellTerminalResult(settled, "run", {
 							includeStderrOnSuccess: input.include_stderr_on_success,
 							confinedMode:
 								options.canEscalate !== false &&
@@ -1031,7 +1103,13 @@ export const createShellStdinWriteTool = (
 		description:
 			"Write up to 64 KiB of UTF-8 text to a live shell task started with detached_wait=true and stdin_mode=pipe; use shell_logs or shell_wait afterward.",
 		input: shellStdinWriteSchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: (args) =>
+			formatShellKeyCallDisplay(
+				"ShellStdin",
+				args,
+				args.close === true ? "(close)" : undefined,
+			),
+		execute: async (input, ctx): Promise<ToolResult> => {
 			try {
 				const sessionId = await resolveShellOwner(options, ctx);
 				const task = await resolveShellTask(shared.tasks, input, sessionId);
@@ -1041,12 +1119,22 @@ export const createShellStdinWriteTool = (
 					close: input.close ?? false,
 					sessionId: sessionId ?? undefined,
 				});
-				return {
-					key: getShellTaskKey(written.task),
+				const key = getShellTaskKey(written.task);
+				const payload: JsonObject = {
+					key,
 					state: written.task.state,
 					bytes_written: written.result.bytes_written,
 					stdin_closed: written.result.stdin_closed,
 				};
+				return jsonResult(
+					payload,
+					buildShellStdinWriteDisplay(
+						written.task,
+						key,
+						written.result.bytes_written,
+						written.result.stdin_closed,
+					),
+				);
 			} catch (error) {
 				throw formatTaskError(error);
 			}
@@ -1061,10 +1149,11 @@ export const createShellListTool = (options: ShellToolDeps = {}): Tool => {
 		description:
 			"List retained shell tasks with compact summaries, defaulting to active tasks.",
 		input: shellListSchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: formatShellListCallDisplay,
+		execute: async (input, ctx): Promise<ToolResult> => {
 			try {
 				const limit = input.limit ?? SHELL_LIST_DEFAULT_LIMIT;
-				const tasks = (
+				const filtered = (
 					await shared.tasks.list({
 						sessionId: await resolveShellOwner(options, ctx),
 					})
@@ -1078,16 +1167,24 @@ export const createShellListTool = (options: ShellToolDeps = {}): Tool => {
 							return true;
 						}
 						return task.state === "queued" || task.state === "running";
-					})
-					.slice(0, limit)
-					.map((task) => toShellListEntry(task));
-				return {
+					});
+				const sliced = filtered.slice(0, limit);
+				const tasks = sliced.map((task) => toShellListEntry(task));
+				const payload: JsonObject = {
 					tasks,
 					returned: tasks.length,
 					limit,
 					state: input.state ?? null,
 					include_terminal: input.include_terminal ?? false,
 				};
+				return jsonResult(
+					payload,
+					buildShellListDisplay(
+						sliced,
+						getShellTaskKey,
+						filtered.length > sliced.length,
+					),
+				);
 			} catch (error) {
 				throw formatTaskError(error);
 			}
@@ -1101,14 +1198,15 @@ export const createShellStatusTool = (options: ShellToolDeps = {}): Tool => {
 		name: "shell_status",
 		description: "Get the current state for a shell task as compact JSON.",
 		input: shellTaskKeySchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: (args) => formatShellKeyCallDisplay("ShellStatus", args),
+		execute: async (input, ctx): Promise<ToolResult> => {
 			try {
 				const task = await resolveShellTask(
 					shared.tasks,
 					input,
 					await resolveShellOwner(options, ctx),
 				);
-				return shellStatusPayload(task);
+				return shellStatusResult(task, "status");
 			} catch (error) {
 				throw formatTaskError(error);
 			}
@@ -1123,20 +1221,38 @@ export const createShellLogsTool = (options: ShellToolDeps = {}): Tool => {
 		description:
 			"Read recent stdout or stderr for a running or finished shell task. Use this when a compact shell terminal result omitted a stream, such as `stderr` on success.",
 		input: shellLogsSchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: formatShellLogsCallDisplay,
+		execute: async (input, ctx): Promise<ToolResult> => {
 			try {
 				const task = await resolveShellTask(
 					shared.tasks,
 					input,
 					await resolveShellOwner(options, ctx),
 				);
-				return await resolveShellLogs({
+				const stream = input.stream ?? "stdout";
+				const payload = await resolveShellLogs({
 					tasks: shared.tasks,
 					outputCacheStore: shared.outputCacheStore,
 					task,
-					stream: input.stream ?? "stdout",
+					stream,
 					tailLines: input.tail_lines,
 				});
+				const source =
+					payload.live === true
+						? "live"
+						: typeof payload.cache_id === "string"
+							? "cached"
+							: "retained";
+				return jsonResult(
+					payload,
+					buildShellLogsDisplay({
+						key: getShellTaskKey(task),
+						stream,
+						source,
+						content: typeof payload.content === "string" ? payload.content : "",
+						sourceTruncated: payload.truncated === true,
+					}),
+				);
 			} catch (error) {
 				throw formatTaskError(error);
 			}
@@ -1151,7 +1267,8 @@ export const createShellWaitTool = (options: ShellToolDeps = {}): Tool => {
 		description:
 			"Wait within a bounded window for a shell task, returning compact running status or its terminal stdout/stderr result.",
 		input: shellWaitSchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: (args) => formatShellKeyCallDisplay("ShellWait", args),
+		execute: async (input, ctx): Promise<ToolResult> => {
 			try {
 				const waitInput = input as ShellWaitInput;
 				const task = await resolveShellTask(
@@ -1170,12 +1287,12 @@ export const createShellWaitTool = (options: ShellToolDeps = {}): Tool => {
 					},
 				);
 				if (result.stillRunning || result.aborted) {
-					return shellStatusPayload(result.task, {
+					return shellStatusResult(result.task, "wait", {
 						aborted: result.aborted,
 						stillRunning: result.stillRunning,
 					});
 				}
-				return shellTerminalPayload(result.task, {
+				return shellTerminalResult(result.task, "wait", {
 					includeStderrOnSuccess: waitInput.include_stderr_on_success,
 				});
 			} catch (error) {
@@ -1192,7 +1309,8 @@ export const createShellResultTool = (options: ShellToolDeps = {}): Tool => {
 		description:
 			"Read a shell task's retained terminal stdout/stderr result, or its current status if still running.",
 		input: shellResultSchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: (args) => formatShellKeyCallDisplay("ShellResult", args),
+		execute: async (input, ctx): Promise<ToolResult> => {
 			try {
 				const resultInput = input as ShellResultInput;
 				const task = await resolveShellTask(
@@ -1201,10 +1319,10 @@ export const createShellResultTool = (options: ShellToolDeps = {}): Tool => {
 					await resolveShellOwner(options, ctx),
 				);
 				return isTerminalTaskState(task.state)
-					? shellTerminalPayload(task, {
+					? shellTerminalResult(task, "result", {
 							includeStderrOnSuccess: resultInput.include_stderr_on_success,
 						})
-					: shellStatusPayload(task);
+					: shellStatusResult(task, "result");
 			} catch (error) {
 				throw formatTaskError(error);
 			}
@@ -1219,7 +1337,8 @@ export const createShellCancelTool = (options: ShellToolDeps = {}): Tool => {
 		description:
 			"Cancel a running shell task and return compact JSON for the cancelled state.",
 		input: shellTaskKeySchema,
-		execute: async (input, ctx): Promise<JsonObject> => {
+		formatCallDisplay: (args) => formatShellKeyCallDisplay("ShellCancel", args),
+		execute: async (input, ctx): Promise<ToolResult> => {
 			try {
 				const task = await resolveShellTask(
 					shared.tasks,
@@ -1229,7 +1348,7 @@ export const createShellCancelTool = (options: ShellToolDeps = {}): Tool => {
 				const cancelled = await shared.tasks.cancel(task.task_id, {
 					reason: "cancelled",
 				});
-				return shellCancelPayload(cancelled);
+				return shellCancelResult(cancelled);
 			} catch (error) {
 				throw formatTaskError(error);
 			}

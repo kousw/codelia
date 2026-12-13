@@ -2,7 +2,7 @@ use super::errors::RunErrorPresentation;
 use crate::app::state::stream_preview::StreamUpdate;
 use crate::app::state::LogLine;
 use crate::protocol::{
-    CompactionCompleteEvent, GoalOffer, GoalSnapshot, RunMetricsNotify, RunSummaryNotify,
+    CompactionCompleteEvent, GoalOffer, GoalSnapshot, RpcError, RunMetricsNotify, RunSummaryNotify,
     StepCompleteEvent,
 };
 use serde_json::Value;
@@ -147,7 +147,7 @@ pub struct ToolCallResultUpdate {
     pub tool_call_id: String,
     pub tool: String,
     pub is_error: bool,
-    pub preserve_call_summary: bool,
+    pub replace_call_summary: bool,
     pub fallback_summary: LogLine,
     pub edit_diff_fingerprint: Option<String>,
 }
@@ -166,7 +166,7 @@ pub struct PermissionReadyUpdate {
 pub struct RpcResponse {
     pub id: String,
     pub result: Option<Value>,
-    pub error: Option<Value>,
+    pub error: Option<RpcError>,
 }
 
 pub struct UiConfirmRequest {

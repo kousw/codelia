@@ -1,7 +1,13 @@
-import type { DependencyKey, Tool, ToolContext } from "@codelia/core";
+import type {
+	DependencyKey,
+	Tool,
+	ToolContext,
+	ToolResult,
+} from "@codelia/core";
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
 import { getSandboxContext, type SandboxContext } from "../sandbox/context";
+import { clipLine, textResult } from "./display-helpers";
 import {
 	getToolSessionContext,
 	type ToolSessionContext,
@@ -202,13 +208,24 @@ const applyTodoMutation = (
 		| { mode: "patch"; updates: ReadonlyArray<TodoPatchItemInput> }
 		| { mode: "clear" },
 	outputMode: "new" | "append" | "patch" | "clear",
-): string => {
+): ToolResult => {
 	const currentTodos = getTodosForSession(sessionId);
 	let nextTodos: TodoItem[] = [];
 
 	if (input.mode === "patch") {
 		const patched = withPatchApplied(currentTodos, input.updates);
-		if (patched.error) return patched.error;
+		if (patched.error) {
+			return textResult(
+				patched.error,
+				{
+					kind: "todo",
+					summary: "Patch failed",
+					operation: outputMode,
+					error_detail: clipLine(patched.error, 240),
+				},
+				true,
+			);
+		}
 		nextTodos = patched.todos;
 	} else if (input.mode === "append") {
 		nextTodos = normalizeTodoItems([...currentTodos, ...input.todos]);
@@ -223,7 +240,17 @@ const applyTodoMutation = (
 		const inProgressIds = nextTodos
 			.filter((todo) => todo.status === "in_progress")
 			.map((todo) => todo.id);
-		return `Invalid todo state: ${inProgressCount} items are in_progress (${inProgressIds.join(", ")}). Keep at most one item in_progress so tasks can be handled one-by-one.`;
+		const errorText = `Invalid todo state: ${inProgressCount} items are in_progress (${inProgressIds.join(", ")}). Keep at most one item in_progress so tasks can be handled one-by-one.`;
+		return textResult(
+			errorText,
+			{
+				kind: "todo",
+				summary: "Invalid todo state",
+				operation: outputMode,
+				error_detail: clipLine(errorText, 240),
+			},
+			true,
+		);
 	}
 
 	if (nextTodos.length === 0) {
@@ -231,14 +258,65 @@ const applyTodoMutation = (
 	} else {
 		setTodosForSession(sessionId, nextTodos);
 	}
-	return formatSuccess(outputMode, nextTodos);
+	const stats = getTodoStats(nextTodos);
+	const nextTodo = pickNextTodo(nextTodos);
+	const summary =
+		outputMode === "clear"
+			? "Cleared todo list"
+			: `Updated (${outputMode}): ${stats.pending} pending, ${stats.inProgress} in progress, ${stats.completed} completed`;
+	return textResult(formatSuccess(outputMode, nextTodos), {
+		kind: "todo",
+		summary,
+		operation: outputMode,
+		items: nextTodos.map((todo) => ({
+			id: todo.id,
+			content: todo.content,
+			...(todo.activeForm ? { active_form: todo.activeForm } : {}),
+			status: todo.status,
+			priority: todo.priority,
+		})),
+		stats: {
+			pending: stats.pending,
+			in_progress: stats.inProgress,
+			completed: stats.completed,
+		},
+		...(nextTodo ? { next_id: nextTodo.id } : {}),
+	});
+};
+
+const formatTodoMutationCallDisplay = (
+	operation: "new" | "append" | "patch" | "clear",
+	args: Record<string, unknown>,
+) => {
+	const count =
+		operation === "patch"
+			? Array.isArray(args.updates)
+				? args.updates.length
+				: 0
+			: Array.isArray(args.todos)
+				? args.todos.length
+				: 0;
+	const summary =
+		operation === "patch"
+			? `Patch ${count} task(s)`
+			: operation === "append"
+				? `Append ${count} task(s)`
+				: operation === "clear"
+					? "Clear tasks"
+					: `Set ${count} task(s)`;
+	return {
+		label: "TODO",
+		summary,
+		category: "todo" as const,
+	};
 };
 
 const createTodoMutationTool = <TInput>(
 	name: string,
+	operation: "new" | "append" | "patch" | "clear",
 	description: string,
 	input: z.ZodType<TInput>,
-	executeMutation: (sessionId: string, input: TInput) => string,
+	executeMutation: (sessionId: string, input: TInput) => ToolResult,
 	sandboxKey: DependencyKey<SandboxContext>,
 	sessionContextKey?: DependencyKey<ToolSessionContext>,
 ): Tool =>
@@ -246,6 +324,19 @@ const createTodoMutationTool = <TInput>(
 		name,
 		description,
 		input,
+		formatCallDisplay: (args) => formatTodoMutationCallDisplay(operation, args),
+		formatErrorDisplay: (error) => {
+			const message = error instanceof Error ? error.message : String(error);
+			const isValidationError =
+				message.startsWith("Invalid tool arguments") ||
+				message.startsWith("Tool input validation failed");
+			return {
+				kind: "todo",
+				summary: isValidationError ? "Invalid todo input" : "Todo error",
+				operation,
+				error_detail: clipLine(message, 240),
+			};
+		},
 		execute: async (parsedInput, ctx) => {
 			const sessionId = await resolveTodoSessionId(
 				ctx,
@@ -262,6 +353,7 @@ export const createTodoNewTool = (
 ): Tool =>
 	createTodoMutationTool(
 		"todo_new",
+		"new",
 		"Start or replace the in-session todo plan with a full task list.",
 		todoNewInputSchema,
 		(sessionId, input) =>
@@ -276,6 +368,7 @@ export const createTodoAppendTool = (
 ): Tool =>
 	createTodoMutationTool(
 		"todo_append",
+		"append",
 		"Append newly discovered tasks to the in-session todo plan.",
 		todoAppendInputSchema,
 		(sessionId, input) =>
@@ -294,6 +387,7 @@ export const createTodoPatchTool = (
 ): Tool =>
 	createTodoMutationTool(
 		"todo_patch",
+		"patch",
 		"Update or remove todo items in the in-session plan by stable ID.",
 		todoPatchInputSchema,
 		(sessionId, input) =>
@@ -312,6 +406,7 @@ export const createTodoClearTool = (
 ): Tool =>
 	createTodoMutationTool(
 		"todo_clear",
+		"clear",
 		"Clear the in-session todo plan.",
 		todoClearInputSchema,
 		(sessionId) => applyTodoMutation(sessionId, { mode: "clear" }, "clear"),

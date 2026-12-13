@@ -93,7 +93,9 @@ export type {
 	StepStartEvent,
 	TextDeltaEvent,
 	TextEvent,
+	ToolCallDisplay,
 	ToolCallEvent,
+	ToolResultDisplay,
 	ToolResultEvent,
 } from "./types/events";
 export type { AttachmentRefPart, ContentPart } from "./types/llm/content";

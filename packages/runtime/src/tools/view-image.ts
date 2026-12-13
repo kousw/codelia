@@ -4,6 +4,13 @@ import type { DependencyKey, Tool } from "@codelia/core";
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
 import { getSandboxContext, type SandboxContext } from "../sandbox/context";
+import {
+	clipLine,
+	compactDisplayUrl,
+	formatByteSize,
+	partsResult,
+	textResult,
+} from "./display-helpers";
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MAX_MAX_BYTES = 10 * 1024 * 1024;
@@ -77,18 +84,56 @@ export const createViewImageTool = (
 				(input) => input.url === undefined || input.max_bytes === undefined,
 				"max_bytes is only supported for local files",
 			),
+		formatCallDisplay: (args) => {
+			if (typeof args.url === "string" && args.url.trim()) {
+				const target = compactDisplayUrl(args.url);
+				return {
+					label: "ViewImage",
+					summary: target,
+					target,
+					target_kind: "url",
+					category: "image",
+				};
+			}
+			const filePath =
+				typeof args.file_path === "string" ? args.file_path.trim() : "";
+			return {
+				label: "ViewImage",
+				...(filePath
+					? {
+							summary: clipLine(filePath, 160),
+							target: clipLine(filePath, 160),
+							target_kind: "file" as const,
+						}
+					: {}),
+				category: "image",
+			};
+		},
 		execute: async (input, ctx) => {
+			const errorResult = (message: string) =>
+				textResult(
+					message,
+					{ kind: "generic", summary: clipLine(message, 200) },
+					true,
+				);
 			if (input.url !== undefined) {
-				return [
+				const displayUrl = compactDisplayUrl(input.url);
+				return partsResult(
+					[
+						{
+							type: "text",
+							text: "Image URL supplied for provider inspection (not fetched locally).\n",
+						},
+						{
+							type: "image_url",
+							image_url: { url: input.url, detail: input.detail ?? "auto" },
+						},
+					],
 					{
-						type: "text",
-						text: "Image URL supplied for provider inspection (not fetched locally).\n",
+						kind: "generic",
+						summary: `Image URL attached: ${displayUrl}`,
 					},
-					{
-						type: "image_url",
-						image_url: { url: input.url, detail: input.detail ?? "auto" },
-					},
-				];
+				);
 			}
 			if (input.file_path === undefined) {
 				throw new Error("Provide exactly one of file_path or url");
@@ -103,43 +148,51 @@ export const createViewImageTool = (
 
 			const mediaType = resolveImageMime(input.file_path);
 			if (!mediaType) {
-				return `Unsupported image type: ${input.file_path}`;
+				return errorResult(`Unsupported image type: ${input.file_path}`);
 			}
 
 			try {
 				const stat = await fs.stat(resolved);
 				if (stat.isDirectory()) {
-					return `Path is a directory: ${input.file_path}`;
+					return errorResult(`Path is a directory: ${input.file_path}`);
 				}
 				const maxBytes = input.max_bytes ?? DEFAULT_MAX_BYTES;
 				if (stat.size > maxBytes) {
-					return `Image too large: ${input.file_path} (${stat.size} bytes > ${maxBytes} bytes)`;
+					return errorResult(
+						`Image too large: ${input.file_path} (${stat.size} bytes > ${maxBytes} bytes)`,
+					);
 				}
 				const buffer = sandbox.hasResourceProtection
 					? await sandbox.readSelectedFile(input.file_path)
 					: await fs.readFile(resolved);
 				if (buffer.length > maxBytes)
-					return `Image too large: ${input.file_path}`;
+					return errorResult(`Image too large: ${input.file_path}`);
 				const dataUrl = `data:${mediaType};base64,${buffer.toString("base64")}`;
-				return [
-					{
-						type: "text",
-						text: `Image loaded: ${input.file_path}\n`,
-					},
-					{
-						type: "image_url",
-						image_url: {
-							url: dataUrl,
-							media_type: mediaType,
-							detail: input.detail ?? "auto",
+				return partsResult(
+					[
+						{
+							type: "text",
+							text: `Image loaded: ${input.file_path}\n`,
 						},
+						{
+							type: "image_url",
+							image_url: {
+								url: dataUrl,
+								media_type: mediaType,
+								detail: input.detail ?? "auto",
+							},
+						},
+					],
+					{
+						kind: "generic",
+						summary: `Image loaded: ${clipLine(input.file_path, 140)} (${formatByteSize(buffer.length)})`,
 					},
-				];
+				);
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-					return `File not found: ${input.file_path}`;
+					return errorResult(`File not found: ${input.file_path}`);
 				}
-				return `Error loading image: ${String(error)}`;
+				return errorResult(`Error loading image: ${String(error)}`);
 			}
 		},
 	});

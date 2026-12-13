@@ -8,6 +8,14 @@ import { defineTool } from "@codelia/core";
 import { z } from "zod";
 import { createImageSourceAgent } from "../image-generation/source-proxy";
 import { isPublicImageAddress } from "../image-generation/source-reader";
+import {
+	clipLine,
+	compactDisplayUrl,
+	formatByteSize,
+	formatDurationMs,
+	jsonResult,
+	textResult,
+} from "./display-helpers";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 30_000;
@@ -773,7 +781,30 @@ export const createWebfetchTool = (deps: WebfetchDeps = {}): Tool =>
 					`Max response bytes to keep. Default ${DEFAULT_MAX_BYTES}, Max ${MAX_MAX_BYTES}.`,
 				),
 		}),
+		formatCallDisplay: (args) => {
+			const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+			const target = rawUrl ? compactDisplayUrl(rawUrl) : "(no url)";
+			return {
+				label: "WebFetch",
+				summary: target,
+				target_kind: "url",
+				target,
+				category: "web",
+			};
+		},
 		execute: async (input, ctx) => {
+			const safeInputUrl = compactDisplayUrl(input.url) || "(invalid url)";
+			const errorResult = (message: string, displaySummary?: string) =>
+				textResult(
+					message,
+					{
+						kind: "webfetch",
+						summary: clipLine(displaySummary ?? message, 200),
+						url: safeInputUrl,
+					},
+					true,
+				);
+
 			if (ctx.signal?.aborted) {
 				throw createAbortError();
 			}
@@ -781,11 +812,21 @@ export const createWebfetchTool = (deps: WebfetchDeps = {}): Tool =>
 			try {
 				url = new URL(input.url);
 			} catch {
-				return `Invalid URL: ${input.url}`;
+				return errorResult(
+					`Invalid URL: ${input.url}`,
+					safeInputUrl === "(invalid url)"
+						? "Invalid URL"
+						: `Invalid URL: ${safeInputUrl}`,
+				);
 			}
 			const initialBlock = validateStaticPublicUrl(url);
 			if (initialBlock) {
-				return initialBlock;
+				return errorResult(
+					initialBlock,
+					initialBlock.startsWith("Unsupported URL protocol:")
+						? "Unsupported URL protocol"
+						: initialBlock,
+				);
 			}
 
 			const timeoutMs = input.timeout_ms ?? DEFAULT_TIMEOUT_MS;
@@ -842,32 +883,53 @@ export const createWebfetchTool = (deps: WebfetchDeps = {}): Tool =>
 					}
 					await response.dispose();
 					if (hop === MAX_REDIRECT_HOPS) {
-						return `Too many redirects fetching URL: ${input.url}`;
+						return errorResult(
+							`Too many redirects fetching URL: ${input.url}`,
+							`Too many redirects: ${safeInputUrl}`,
+						);
 					}
 					let nextUrl: URL;
 					try {
 						nextUrl = new URL(location, currentUrl);
 					} catch {
-						return `Invalid redirect URL: ${location}`;
+						const safeLocation = compactDisplayUrl(location) || "(invalid url)";
+						return errorResult(
+							`Invalid redirect URL: ${location}`,
+							safeLocation === "(invalid url)" ||
+								safeLocation === "(unsupported url)"
+								? "Invalid redirect URL"
+								: `Invalid redirect URL: ${safeLocation}`,
+						);
 					}
 					const redirectBlock = validateStaticPublicUrl(nextUrl);
 					if (redirectBlock) {
-						return redirectBlock;
+						return errorResult(
+							redirectBlock,
+							redirectBlock.startsWith("Unsupported URL protocol:")
+								? "Unsupported redirect URL protocol"
+								: redirectBlock,
+						);
 					}
 					currentUrl = nextUrl;
 				}
 				if (!response) {
-					return `Error fetching URL [network_error]: empty response`;
+					return errorResult(
+						`Error fetching URL [network_error]: empty response`,
+					);
 				}
 				const contentType = response.getHeader("content-type") ?? "";
 				const normalizedContentType = contentType.toLowerCase();
 				if (contentType && !isTextualContentType(normalizedContentType)) {
 					await response.dispose();
-					return `Unsupported content-type for webfetch: ${contentType.split(";")[0]}`;
+					return errorResult(
+						`Unsupported content-type for webfetch: ${contentType.split(";")[0]}`,
+					);
 				}
 				const body = await response.readBody(maxBytes);
 				if (!contentType && looksBinaryBuffer(body.buffer)) {
-					return "Unsupported content-type for webfetch: binary response";
+					return errorResult(
+						"Unsupported content-type for webfetch: binary response",
+					);
 				}
 				const rawText = decodeBuffer(body.buffer, contentType);
 				const isHtml = looksLikeHtml(normalizedContentType, rawText);
@@ -883,29 +945,53 @@ export const createWebfetchTool = (deps: WebfetchDeps = {}): Tool =>
 					content = normalizeWhitespace(rawText);
 				}
 				const durationMs = Math.max(0, Date.now() - startedAt);
+				const finalUrl = response.url || currentUrl.toString();
+				const title = isHtml ? (extractTitle(rawText) ?? null) : null;
+				const displayUrl = compactDisplayUrl(finalUrl);
+				const metaParts = [
+					String(response.status),
+					formatByteSize(body.byteSize),
+					formatDurationMs(durationMs),
+					...(body.truncated ? ["truncated"] : []),
+				];
 
-				return {
-					url: input.url,
-					final_url: response.url || currentUrl.toString(),
-					status: response.status,
-					ok: response.ok,
-					content_type: contentType || null,
-					output_format: outputFormat,
-					title: isHtml ? (extractTitle(rawText) ?? null) : null,
-					content,
-					truncated: body.truncated,
-					byte_size: body.byteSize,
-					duration_ms: durationMs,
-				};
+				return jsonResult(
+					{
+						url: input.url,
+						final_url: finalUrl,
+						status: response.status,
+						ok: response.ok,
+						content_type: contentType || null,
+						output_format: outputFormat,
+						title,
+						content,
+						truncated: body.truncated,
+						byte_size: body.byteSize,
+						duration_ms: durationMs,
+					},
+					{
+						kind: "webfetch",
+						summary: clipLine(`${displayUrl} (${metaParts.join(", ")})`, 200),
+						url: displayUrl,
+						status: response.status,
+						byte_size: body.byteSize,
+						duration_ms: durationMs,
+						...(body.truncated ? { truncated: true } : {}),
+						...(title ? { title: clipLine(title, 120) } : {}),
+					},
+					!response.ok,
+				);
 			} catch (error) {
 				if (error instanceof WebfetchBlockedDestinationError) {
-					return error.message;
+					return errorResult(error.message);
 				}
 				if (!timedOut && ctx.signal?.aborted) {
 					throw createAbortError();
 				}
 				const classified = classifyFetchError(error, timeoutMs);
-				return `Error fetching URL [${classified.kind}]: ${classified.detail}`;
+				return errorResult(
+					`Error fetching URL [${classified.kind}]: ${classified.detail}`,
+				);
 			} finally {
 				clearTimeout(timeout);
 				ctx.signal?.removeEventListener("abort", onCallerAbort);

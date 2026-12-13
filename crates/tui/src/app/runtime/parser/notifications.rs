@@ -1,8 +1,8 @@
 //! Presentation of the catalogued runtime -> UI requests and notifications
 //! other than `agent.event`. Inputs are generated protocol types; wire decoding
 //! happens in `typed_output` (`parser.rs`).
+use super::common::summary_and_detail_line;
 use super::common::{format_percent, format_u64_with_commas};
-use super::helpers::summary_and_detail_line;
 use super::types::{
     GoalNotification, RunControlMsg, RuntimeMsg, ServerUiMsg, UiConfirmRequest, UiPickItem,
     UiPickRequest, UiPromptRequest,

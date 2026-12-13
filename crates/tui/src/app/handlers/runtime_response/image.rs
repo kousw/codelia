@@ -262,7 +262,11 @@ mod tests {
                 &mut app,
                 RpcResponse {
                     id: "request".into(),
-                    error: Some(json!({"code": -32603, "message": "fixture artifact error"})),
+                    error: Some(crate::protocol::RpcError {
+                        code: -32603,
+                        message: "fixture artifact error".into(),
+                        data: None,
+                    }),
                     result: None,
                 },
             );

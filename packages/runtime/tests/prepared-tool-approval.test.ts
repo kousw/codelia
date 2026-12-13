@@ -497,7 +497,7 @@ test("native TUI helper registration skips approval while generic client hints d
 			});
 			return true;
 		}) as typeof process.stdout.write;
-		await expect(adapt().executeRaw("{}", context)).resolves.toEqual({
+		await expect(adapt().executeRaw("{}", context)).resolves.toMatchObject({
 			type: "text",
 			text: "shown",
 		});

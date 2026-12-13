@@ -5,6 +5,7 @@ import {
 	ImageRefPartSchema,
 } from "./content";
 import { ProviderNameSchema } from "./provider";
+import { ToolCallDisplaySchema, ToolResultDisplaySchema } from "./tool-display";
 import { nullish, tagged, wireInt } from "./wire";
 
 export const TextEventSchema = z
@@ -141,6 +142,8 @@ export const ToolCallEventSchema = z
 		raw_args: z.string().optional(),
 		tool_call_id: z.string(),
 		display_name: z.string().optional(),
+		/** Structured UI display metadata; absent on legacy history logs. */
+		display: ToolCallDisplaySchema.optional(),
 	})
 	.meta({ id: "ToolCallEvent" });
 export type ToolCallEvent = z.infer<typeof ToolCallEventSchema>;
@@ -149,11 +152,13 @@ export const ToolResultEventSchema = z
 	.object({
 		type: z.literal("tool_result"),
 		tool: z.string(),
-		/** Display text; clients parse it per tool. */
+		/** Raw/fallback result text; clients prefer `display` when present. */
 		result: z.string(),
 		tool_call_id: z.string(),
 		is_error: z.boolean().optional(),
 		screenshot_base64: nullish(z.string()),
+		/** Structured UI display payload; absent on legacy history logs. */
+		display: ToolResultDisplaySchema.optional(),
 	})
 	.meta({ id: "ToolResultEvent" });
 export type ToolResultEvent = z.infer<typeof ToolResultEventSchema>;

@@ -9,7 +9,6 @@ use crate::app::{
 use crate::protocol::{
     decode_result, methods, rpc_error_code, SessionListResult, SessionListScope,
 };
-use serde_json::Value;
 
 pub(super) fn handle_session_list_response(
     app: &mut AppState,
@@ -34,12 +33,12 @@ pub(super) fn handle_session_open_response(
     tx: &mut dyn RuntimeTx,
 ) {
     if let Some(error) = response.error {
-        if error.get("code").and_then(Value::as_i64) == Some(rpc_error_code::SESSION_NOT_FOUND) {
+        if error.code == rpc_error_code::SESSION_NOT_FOUND {
             crate::app::handlers::command::recovery::session_open_missing(app);
             return;
         }
         // Older runtimes bind on the first run.start instead; nothing to report.
-        if error.get("code").and_then(Value::as_i64) != Some(rpc_error_code::METHOD_NOT_FOUND) {
+        if error.code != rpc_error_code::METHOD_NOT_FOUND {
             push_rpc_error(app, "session.open", &error);
         }
         return;
@@ -199,7 +198,7 @@ mod tests {
         RpcResponse {
             id: "open".to_string(),
             result,
-            error,
+            error: error.map(|value| serde_json::from_value(value).expect("rpc error")),
         }
     }
 

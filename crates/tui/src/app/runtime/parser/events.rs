@@ -2,22 +2,23 @@
 //!
 //! Wire decoding happens in `crate::protocol`; these functions only map typed
 //! values to transcript lines and state updates.
+use super::common::{
+    is_legacy_permission_raw_args_message, permission_preflight_ready_lines,
+    summary_and_detail_line,
+};
 use super::diff::{normalize_diff_fingerprint, permission_preview_lines};
 use super::errors;
-use super::helpers::{
-    is_legacy_permission_raw_args_message, looks_like_error, permission_preflight_ready_lines,
-    summarize_tool_call, summary_and_detail_line, tool_result_lines,
-};
+use super::tool_render::{render_tool_call, render_tool_result};
 use super::{
-    is_replayed_event, shell, subagents, summary_line, AgentMsg, ClientToolCancel, ClientToolMsg,
+    is_replayed_event, subagents, summary_line, AgentMsg, ClientToolCancel, ClientToolMsg,
     ClientToolRequest, CompactionPhase, PermissionPreviewUpdate, PermissionReadyUpdate,
     ReplayProgressEvent, RunControlMsg, RuntimeMsg, ToolCallResultUpdate,
 };
-use crate::app::state::{LogKind, LogLine, LogSpan, LogTone};
+use crate::app::state::{LogKind, LogLine};
 use crate::app::transcript::render_body;
 use crate::protocol::{
     AgentEvent, AgentEventNotify, ClientToolCallRequestParams, ClientToolCancelParams,
-    LlmStatusEvent, RunMetricsNotify, RunStatusNotify,
+    LlmStatusEvent, RunMetricsNotify, RunStatusNotify, ToolResultDisplay,
 };
 use serde_json::Value;
 
@@ -201,34 +202,19 @@ pub(super) fn agent_event_output(
         }
         AgentEvent::ToolCall(event) => {
             let tool = event.tool.as_str();
-            // Completion text is rendered by the authoritative final event.
-            if tool == "done" {
+            if event.display.as_ref().and_then(|d| d.silent) == Some(true) || tool == "done" {
                 return RuntimeMsg::Ignored;
             }
-            let args = Value::Object(event.args);
             if tool == "tui_show_progress" {
                 return replay_progress_output(replayed.then(|| ReplayProgressEvent::Call {
                     run_id: run_id.to_string(),
                     tool_call_id: event.tool_call_id,
-                    args,
+                    args: Value::Object(event.args),
                 }));
             }
-            let summary = summarize_tool_call(tool, &args);
-            let mut spans = vec![LogSpan::new(
-                LogKind::ToolCall,
-                LogTone::Summary,
-                summary.label,
-            )];
-            if !summary.detail.is_empty() {
-                spans.push(LogSpan::new(LogKind::ToolCall, LogTone::Summary, " "));
-                spans.push(LogSpan::new(
-                    LogKind::Assistant,
-                    LogTone::Summary,
-                    summary.detail,
-                ));
-            }
+            let call_line = render_tool_call(tool, event.display.as_ref());
             RuntimeMsg::Agent(AgentMsg::ToolCallStart {
-                lines: vec![LogLine::new_with_spans(spans)],
+                lines: vec![call_line],
                 tool_call_id: event.tool_call_id,
                 tool: event.tool,
             })
@@ -237,17 +223,20 @@ pub(super) fn agent_event_output(
             let tool = event.tool.as_str();
             let content = event.result.as_str();
             let is_error = event.is_error.unwrap_or(false);
-            let is_error_result = is_error || looks_like_error(tool, content, is_error);
             let replay_progress =
                 (tool == "tui_show_progress" && replayed).then(|| ReplayProgressEvent::Result {
                     run_id: run_id.to_string(),
                     tool_call_id: event.tool_call_id.clone(),
-                    is_error: is_error_result,
+                    is_error,
                 });
-            if matches!(tool, "tui_show_progress" | "done") && !is_error_result {
+            let is_silent = matches!(
+                event.display.as_ref(),
+                Some(ToolResultDisplay::Generic(generic)) if generic.silent == Some(true)
+            );
+            if (is_silent || matches!(tool, "tui_show_progress" | "done")) && !is_error {
                 return replay_progress_output(replay_progress);
             }
-            let mut rendered = tool_result_lines(tool, content, is_error);
+            let mut rendered = render_tool_result(tool, event.display.as_ref(), content, is_error);
             let mut lines = rendered.lines;
             let fallback_summary = lines
                 .first()
@@ -256,8 +245,8 @@ pub(super) fn agent_event_output(
             let tool_call_result = ToolCallResultUpdate {
                 tool_call_id: event.tool_call_id.clone(),
                 tool: tool.to_string(),
-                is_error: is_error_result,
-                preserve_call_summary: shell::preserve_denied_call_summary(tool, content),
+                is_error,
+                replace_call_summary: rendered.replace_call_summary,
                 fallback_summary,
                 edit_diff_fingerprint: rendered.edit_diff_fingerprint.take(),
             };

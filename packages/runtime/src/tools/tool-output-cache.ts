@@ -1,6 +1,7 @@
 import type { Tool, ToolOutputCacheStore } from "@codelia/core";
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
+import { clipLine, textResult } from "./display-helpers";
 
 export const createToolOutputCacheTool = (store: ToolOutputCacheStore): Tool =>
 	defineTool({
@@ -21,17 +22,42 @@ export const createToolOutputCacheTool = (store: ToolOutputCacheStore): Tool =>
 				.optional()
 				.describe("Optional max number of lines to return."),
 		}),
+		formatCallDisplay: (args) => {
+			const refId = typeof args.ref_id === "string" ? args.ref_id.trim() : "";
+			return {
+				label: "ToolOutputCache",
+				...(refId
+					? {
+							summary: clipLine(refId, 120),
+							target: clipLine(refId, 120),
+							target_kind: "artifact" as const,
+						}
+					: {}),
+				category: "read",
+			};
+		},
 		execute: async (input) => {
 			if (!store.read) {
-				return "tool_output_cache is unavailable.";
+				const msg = "tool_output_cache is unavailable.";
+				return textResult(msg, { kind: "generic", summary: msg }, true);
 			}
 			try {
-				return await store.read(input.ref_id, {
+				const content = await store.read(input.ref_id, {
 					offset: input.offset,
 					limit: input.limit,
 				});
+				const lines = content ? content.split(/\r?\n/).length : 0;
+				return textResult(content, {
+					kind: "generic",
+					summary: `Read ${lines} cached line${lines === 1 ? "" : "s"}`,
+				});
 			} catch (error) {
-				return `Error reading tool output cache: ${String(error)}`;
+				const msg = `Error reading tool output cache: ${String(error)}`;
+				return textResult(
+					msg,
+					{ kind: "generic", summary: clipLine(msg, 200) },
+					true,
+				);
 			}
 		},
 	});
@@ -63,18 +89,44 @@ export const createToolOutputCacheLineTool = (
 				.optional()
 				.describe("Max chars to return."),
 		}),
+		formatCallDisplay: (args) => {
+			const refId = typeof args.ref_id === "string" ? args.ref_id.trim() : "";
+			const line =
+				typeof args.line_number === "number" ? `:${args.line_number}` : "";
+			return {
+				label: "ToolOutputCacheLine",
+				...(refId
+					? {
+							summary: clipLine(`${refId}${line}`, 120),
+							target: clipLine(refId, 120),
+							target_kind: "artifact" as const,
+						}
+					: {}),
+				category: "read",
+			};
+		},
 		execute: async (input) => {
 			if (!store.readLine) {
-				return "tool_output_cache_line is unavailable.";
+				const msg = "tool_output_cache_line is unavailable.";
+				return textResult(msg, { kind: "generic", summary: msg }, true);
 			}
 			try {
-				return await store.readLine(input.ref_id, {
+				const content = await store.readLine(input.ref_id, {
 					line_number: input.line_number,
 					char_offset: input.char_offset,
 					char_limit: input.char_limit,
 				});
+				return textResult(content, {
+					kind: "generic",
+					summary: `Read cached line ${input.line_number}`,
+				});
 			} catch (error) {
-				return `Error reading cache line: ${String(error)}`;
+				const msg = `Error reading cache line: ${String(error)}`;
+				return textResult(
+					msg,
+					{ kind: "generic", summary: clipLine(msg, 200) },
+					true,
+				);
 			}
 		},
 	});
@@ -111,20 +163,49 @@ export const createToolOutputCacheGrepTool = (
 				.optional()
 				.describe("Maximum number of matches to return."),
 		}),
+		formatCallDisplay: (args) => {
+			const pattern =
+				typeof args.pattern === "string" ? args.pattern.trim() : "";
+			return {
+				label: "ToolOutputCacheGrep",
+				...(pattern
+					? {
+							summary: clipLine(pattern, 160),
+							target: clipLine(pattern, 160),
+							target_kind: "query" as const,
+						}
+					: {}),
+				category: "read",
+			};
+		},
 		execute: async (input) => {
 			if (!store.grep) {
-				return "tool_output_cache_grep is unavailable.";
+				const msg = "tool_output_cache_grep is unavailable.";
+				return textResult(msg, { kind: "generic", summary: msg }, true);
 			}
 			try {
-				return await store.grep(input.ref_id, {
+				const content = await store.grep(input.ref_id, {
 					pattern: input.pattern,
 					regex: input.regex,
 					before: input.before,
 					after: input.after,
 					max_matches: input.max_matches,
 				});
+				const trimmed = content.trim();
+				const summary = trimmed.startsWith("No matches")
+					? `No matches for "${clipLine(input.pattern, 80)}"`
+					: `Searched cached output for "${clipLine(input.pattern, 80)}"`;
+				return textResult(content, {
+					kind: "generic",
+					summary,
+				});
 			} catch (error) {
-				return `Error searching tool output cache: ${String(error)}`;
+				const msg = `Error searching tool output cache: ${String(error)}`;
+				return textResult(
+					msg,
+					{ kind: "generic", summary: clipLine(msg, 200) },
+					true,
+				);
 			}
 		},
 	});

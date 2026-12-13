@@ -15,6 +15,7 @@ import {
 	ImageModelViewUnavailableError,
 } from "@codelia/storage";
 import { z } from "zod";
+import { clipLine, partsResult, textResult } from "../tools/display-helpers";
 import { prepareImageGeneration } from "./adapter";
 import { type ImageFetch, ImageGenerationError } from "./http";
 import {
@@ -114,26 +115,55 @@ export function createImageTools(input: {
 						"Use original pixels for this inspection instead of the generated-image JPEG view.",
 					),
 			}),
+			formatCallDisplay: (args) => {
+				const id =
+					typeof args.artifact_id === "string" ? args.artifact_id.trim() : "";
+				return {
+					label: "ImageInspect",
+					...(id
+						? {
+								summary: clipLine(id, 120),
+								target: clipLine(id, 120),
+								target_kind: "artifact" as const,
+							}
+						: {}),
+					...(args.original === true ? { badges: ["original"] } : {}),
+					category: "image",
+				};
+			},
 			execute: async ({ artifact_id, original }) => {
 				const { metadata } = await input.store.read(artifact_id);
+				const summary = `Inspected ${artifact_id} (${metadata.width}x${metadata.height})`;
 				if (exceedsModelInputDimensions(metadata))
-					return outputOnlyParts(metadata);
+					return partsResult(outputOnlyParts(metadata), {
+						kind: "generic",
+						summary: `${summary} (metadata only)`,
+					});
 				try {
-					return imageParts(
-						metadata,
-						await input.store.modelReference(artifact_id, original),
+					return partsResult(
+						imageParts(
+							metadata,
+							await input.store.modelReference(artifact_id, original),
+						),
+						{ kind: "generic", summary },
 					);
 				} catch (error) {
 					if (!(error instanceof ImageModelViewUnavailableError)) throw error;
 					if (metadata.byte_size > MODEL_INPUT_MAX_BYTES)
-						return outputOnlyParts(metadata);
-					return [
-						...imageParts(metadata, originalReference(metadata)),
-						{
-							type: "text",
-							text: "Warning: The JPEG model view helper is unavailable. This inspection uses the original pixels. Use image_inspect with original=true to request the original directly.",
-						},
-					];
+						return partsResult(outputOnlyParts(metadata), {
+							kind: "generic",
+							summary: `${summary} (metadata only)`,
+						});
+					return partsResult(
+						[
+							...imageParts(metadata, originalReference(metadata)),
+							{
+								type: "text",
+								text: "Warning: The JPEG model view helper is unavailable. This inspection uses the original pixels. Use image_inspect with original=true to request the original directly.",
+							},
+						],
+						{ kind: "generic", summary: `${summary} (original pixels)` },
+					);
 				}
 			},
 		}),
@@ -155,6 +185,21 @@ export function createImageTools(input: {
 							"New .png, .jpg, or .jpeg file matching the artifact format inside the runtime workspace; parent directory must already exist.",
 						),
 				}),
+				formatCallDisplay: (args) => {
+					const outputPath =
+						typeof args.output_path === "string" ? args.output_path.trim() : "";
+					return {
+						label: "ImageExport",
+						...(outputPath
+							? {
+									summary: clipLine(outputPath, 160),
+									target: clipLine(outputPath, 160),
+									target_kind: "file" as const,
+								}
+							: {}),
+						category: "image",
+					};
+				},
 				execute: async (args, ctx) => {
 					const raw = JSON.stringify(args);
 					const decision = await input.authorize(
@@ -177,7 +222,19 @@ export function createImageTools(input: {
 						throw new ImageGenerationError(
 							"Only PNG/JPEG originals can be exported. No conversion was performed.",
 						);
-					return `Image exported (runtime host path): ${await exportImage(args.output_path, bytes, metadata.media_type, ctx)}\nOriginal artifact unchanged: ${args.artifact_id}`;
+					const exportedPath = await exportImage(
+						args.output_path,
+						bytes,
+						metadata.media_type,
+						ctx,
+					);
+					return textResult(
+						`Image exported (runtime host path): ${exportedPath}\nOriginal artifact unchanged: ${args.artifact_id}`,
+						{
+							kind: "generic",
+							summary: `Exported image to ${clipLine(exportedPath, 160)}`,
+						},
+					);
 				},
 			}),
 		);
@@ -241,6 +298,15 @@ export function createImageTools(input: {
 						(args.reference_artifact_ids?.length ?? 0) > 0,
 					"mask requires at least one base image in images or reference_artifact_ids",
 				),
+			formatCallDisplay: (args) => {
+				const prompt =
+					typeof args.prompt === "string" ? args.prompt.trim() : "";
+				return {
+					label: "ImageGenerate",
+					...(prompt ? { summary: clipLine(prompt, 160) } : {}),
+					category: "image",
+				};
+			},
 			execute: async (args, ctx) => {
 				if (busy)
 					throw new ImageGenerationError(
@@ -355,7 +421,10 @@ export function createImageTools(input: {
 							}
 						}
 					}
-					return parts;
+					return partsResult(parts, {
+						kind: "generic",
+						summary: `Generated ${outputs.length} image${outputs.length === 1 ? "" : "s"}`,
+					});
 				} catch (error) {
 					if (
 						error instanceof ToolPermissionDenied ||

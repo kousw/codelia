@@ -335,6 +335,24 @@ export const coreSamples: Sample[] = [
 			}),
 		),
 		typed(
+			"tool call with structured display",
+			event({
+				type: "tool_call",
+				tool: "shell",
+				args: { command: "cargo test", detached_wait: true },
+				raw_args: '{"command":"cargo test","detached_wait":true}',
+				tool_call_id: "call-2",
+				display: {
+					label: "Shell",
+					summary: "cargo test",
+					target_kind: "command",
+					target: "cargo test",
+					badges: ["detached wait"],
+					category: "shell",
+				},
+			}),
+		),
+		typed(
 			"tool result",
 			event({
 				type: "tool_result",
@@ -344,6 +362,105 @@ export const coreSamples: Sample[] = [
 				is_error: false,
 				screenshot_base64: "AAAA",
 			}),
+		),
+		typed(
+			"tool result with shell display",
+			event({
+				type: "tool_result",
+				tool: "shell",
+				result: '{"state":"completed","exit_code":0}',
+				tool_call_id: "call-2",
+				is_error: false,
+				display: {
+					kind: "shell",
+					summary: "Shell: cargo test (42 ms)",
+					operation: "run",
+					key: "shell-1234",
+					command: "cargo test",
+					state: "completed",
+					exit_code: 0,
+					duration_ms: 42,
+					stdout_preview: "test result: ok.",
+				},
+			}),
+		),
+		typed(
+			"tool result with diff display",
+			event({
+				type: "tool_result",
+				tool: "edit",
+				result: '{"summary":"Replaced 1 occurrence(s)"}',
+				tool_call_id: "call-3",
+				display: {
+					kind: "diff",
+					summary: "Replaced 1 occurrence(s) in src/main.rs",
+					file_path: "src/main.rs",
+					language: "rust",
+					diff: "--- src/main.rs\n+++ src/main.rs\n@@ -1,1 +1,1 @@\n-old\n+new",
+					truncated: false,
+				},
+			}),
+		),
+		typed(
+			"tool result with todo display",
+			event({
+				type: "tool_result",
+				tool: "todo_read",
+				result: "Todo plan:",
+				tool_call_id: "call-4",
+				display: {
+					kind: "todo",
+					summary: "TODO: 1 pending, 1 in progress, 0 completed",
+					operation: "read",
+					items: [
+						{
+							id: "t1",
+							content: "Build protocol",
+							status: "in_progress",
+							priority: 1,
+						},
+						{
+							id: "t2",
+							content: "Switch TUI",
+							status: "pending",
+							priority: 2,
+						},
+					],
+					stats: { pending: 1, in_progress: 1, completed: 0 },
+					next_id: "t1",
+				},
+			}),
+		),
+		typed(
+			"tool result with permission denied display",
+			event({
+				type: "tool_result",
+				tool: "shell",
+				result: "Permission denied: blocked",
+				tool_call_id: "call-5",
+				is_error: true,
+				display: {
+					kind: "permission_denied",
+					summary: "Shell: permission denied",
+					reason: "blocked",
+					category: "denied",
+					preserve_call_summary: true,
+				},
+			}),
+		),
+		invalid(
+			"tool result with unknown display kind",
+			event({
+				type: "tool_result",
+				tool: "future_tool",
+				result: "ok",
+				tool_call_id: "call-6",
+				display: {
+					kind: "future_widget",
+					summary: "Future widget",
+				},
+			}),
+			"unknown",
 		),
 		{
 			...typed(

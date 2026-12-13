@@ -143,28 +143,6 @@ pub(super) fn resolve_tool_component_key(app: &AppState, tool_call_id: &str) -> 
         .map(|(key, _)| key.clone())
 }
 
-fn tool_result_replacement_mode(tool: &str) -> ToolResultReplacementMode {
-    match tool {
-        "shell"
-        | "shell_status"
-        | "shell_logs"
-        | "shell_wait"
-        | "shell_result"
-        | "shell_cancel"
-        | "webfetch"
-        | "task_spawn"
-        | "task_wait"
-        | "task_status"
-        | "task_result"
-        | "task_cancel"
-        | "task_list"
-        | "task_cancel_all"
-        | "task_send_message"
-        | "task_receive_messages" => ToolResultReplacementMode::UseFallbackSummary,
-        _ => ToolResultReplacementMode::KeepExistingSummary,
-    }
-}
-
 pub(super) fn tool_call_start(app: &AppState, tool_call_id: &str) -> PendingComponentStart {
     (
         tool_component_key(&current_run_scope(app), tool_call_id),
@@ -202,14 +180,14 @@ pub(super) fn tool_call_result(
         tool_call_id,
         tool,
         is_error,
-        preserve_call_summary,
+        replace_call_summary,
         fallback_summary,
         edit_diff_fingerprint,
     } = update;
-    let replacement_mode = if preserve_call_summary {
-        ToolResultReplacementMode::KeepExistingSummary
+    let replacement_mode = if replace_call_summary {
+        ToolResultReplacementMode::UseFallbackSummary
     } else {
-        tool_result_replacement_mode(&tool)
+        ToolResultReplacementMode::KeepExistingSummary
     };
     app.permission_ready_tool_call_ids.remove(&tool_call_id);
     let preview = app.permission_preview_by_tool_call.remove(&tool_call_id);

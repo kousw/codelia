@@ -264,16 +264,16 @@ pub(crate) fn handle_run_start_response(app: &mut AppState, response: RpcRespons
     if let Some(error) = response.error {
         app.update_run_status("error".to_string());
         app.runtime_info.active_run_id = None;
-        let reason = error
-            .get("message")
-            .and_then(|value| value.as_str())
-            .unwrap_or("run.start rpc error");
-        let code = error.get("code").and_then(Value::as_i64);
-        if code == Some(rpc_error_code::SESSION_NOT_FOUND) {
+        let reason = if error.message.is_empty() {
+            "run.start rpc error"
+        } else {
+            error.message.as_str()
+        };
+        if error.code == rpc_error_code::SESSION_NOT_FOUND {
             crate::app::handlers::command::recovery::session_missing(app);
             return false;
         }
-        let retry_safe = code == Some(rpc_error_code::RUNTIME_BUSY);
+        let retry_safe = error.code == rpc_error_code::RUNTIME_BUSY;
         requeue_dispatching_prompt(app, reason, retry_safe);
         push_rpc_error(app, "run.start", &error);
         return false;
@@ -353,12 +353,11 @@ pub(crate) fn handle_run_steer_response(
 
     if let Some(error) = response.error {
         let mut steer = app.in_flight_steers.remove(pos).expect("checked index");
-        let code = error.get("code").and_then(Value::as_i64);
         if steer.submission.queue_id.is_empty() {
             steer.submission.queue_id = app.allocate_prompt_queue_id();
         }
         let queue_id = steer.submission.queue_id.clone();
-        if code == Some(rpc_error_code::RUN_NOT_FOUND) {
+        if error.code == rpc_error_code::RUN_NOT_FOUND {
             crate::app::insert_pending_prompt_ordered(
                 &mut app.pending_prompt_queue,
                 steer.submission,
@@ -688,7 +687,11 @@ mod tests {
             RpcResponse {
                 id: "rpc-1".to_string(),
                 result: None,
-                error: Some(json!({"code": -32002, "message": "active run not found"})),
+                error: Some(crate::protocol::RpcError {
+                    code: -32002,
+                    message: "active run not found".into(),
+                    data: None,
+                }),
             },
         );
 
@@ -733,7 +736,11 @@ mod tests {
             RpcResponse {
                 id: "rpc-2".to_string(),
                 result: None,
-                error: Some(json!({"code": -32602, "message": "invalid"})),
+                error: Some(crate::protocol::RpcError {
+                    code: -32602,
+                    message: "invalid".into(),
+                    data: None,
+                }),
             },
         );
 

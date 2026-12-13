@@ -13,6 +13,8 @@ export type {
 	StepStartEvent,
 	TextDeltaEvent,
 	TextEvent,
+	ToolCallDisplay,
 	ToolCallEvent,
+	ToolResultDisplay,
 	ToolResultEvent,
 } from "@codelia/shared-types";

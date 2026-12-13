@@ -1,5 +1,6 @@
 import { defineTool, type SessionStateStore, type Tool } from "@codelia/core";
 import { z } from "zod";
+import { clipLine, jsonResult } from "./display-helpers";
 
 export function createConversationTools(
 	store: SessionStateStore | undefined,
@@ -26,10 +27,35 @@ export function createConversationTools(
 					.optional(),
 				limit: z.number().int().min(1).max(20).optional(),
 			}),
-			execute: async (input) => ({
-				historical: true,
-				...(await searchMessages(session(), input)),
-			}),
+			formatCallDisplay: (args) => {
+				const query = typeof args.query === "string" ? args.query.trim() : "";
+				return {
+					label: "ConversationSearch",
+					...(query
+						? {
+								summary: clipLine(query, 160),
+								target: clipLine(query, 160),
+								target_kind: "query" as const,
+							}
+						: {}),
+					category: "read",
+				};
+			},
+			execute: async (input) => {
+				const result = await searchMessages(session(), input);
+				const count = Array.isArray(result.matches) ? result.matches.length : 0;
+				return jsonResult(
+					{
+						historical: true,
+						...result,
+					},
+					{
+						kind: "generic",
+						summary: `Found ${count} message match${count === 1 ? "" : "es"}`,
+						...(result.next_cursor ? { truncated: true } : {}),
+					},
+				);
+			},
 		}),
 		defineTool({
 			name: "conversation_read",
@@ -40,10 +66,34 @@ export function createConversationTools(
 				offset: z.number().int().min(0).optional(),
 				limit: z.number().int().min(1).max(8000).optional(),
 			}),
-			execute: async (input) => ({
-				historical: true,
-				message: await readMessage(session(), input),
-			}),
+			formatCallDisplay: (args) => {
+				const id = typeof args.id === "string" ? args.id.trim() : "";
+				return {
+					label: "ConversationRead",
+					...(id
+						? {
+								summary: clipLine(id, 80),
+								target: clipLine(id, 80),
+								target_kind: "artifact" as const,
+							}
+						: {}),
+					category: "read",
+				};
+			},
+			execute: async (input) => {
+				const message = await readMessage(session(), input);
+				return jsonResult(
+					{
+						historical: true,
+						message,
+					},
+					{
+						kind: "generic",
+						summary: `Read historical message ${input.id}`,
+						...(message?.next_offset !== undefined ? { truncated: true } : {}),
+					},
+				);
+			},
 		}),
 	];
 }

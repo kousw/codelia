@@ -106,3 +106,47 @@ test("reports the method result path for a wireCount in an inline array", () => 
 		"read.result → Result.counts[]: wireCount() is encode-only",
 	]);
 });
+
+test("generates ServerCapabilities::supports and validates method capability names", () => {
+	const model = createModel(
+		{
+			ServerCapabilities: {
+				type: "object",
+				properties: {
+					supports_demo: { type: "boolean" },
+					max_depth: { type: "integer" },
+				},
+			},
+			Params: object({}),
+			Result: object({}),
+		},
+		{
+			"demo.get": {
+				kind: "request",
+				from: "ui",
+				params: ref("Params"),
+				result: ref("Result"),
+				capability: "supports_demo",
+			},
+			"bad.get": {
+				kind: "request",
+				from: "ui",
+				params: ref("Params"),
+				result: ref("Result"),
+				capability: "supports_missing",
+			},
+		},
+	);
+	const output = emit(model);
+	expect(output.code).toContain("impl ServerCapabilities {");
+	expect(output.code).toContain(
+		"pub fn supports<R: ClientRequest>(&self) -> bool",
+	);
+	expect(output.code).toContain(
+		'"supports_demo" => self.supports_demo == Some(true),',
+	);
+	expect(output.code).not.toContain('"max_depth"');
+	expect(output.errors).toEqual([
+		'bad.get: unknown ServerCapabilities boolean field "supports_missing"',
+	]);
+});

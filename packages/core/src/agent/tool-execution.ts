@@ -25,7 +25,7 @@ const toolResultToContent = (result: ToolResult): string | ContentPart[] => {
 	if (result.type === "text") return result.text;
 	if (result.type === "parts") return result.parts;
 	try {
-		return JSON.stringify(result.value);
+		return JSON.stringify(result.value) ?? "";
 	} catch {
 		return String(result.value);
 	}
@@ -50,6 +50,13 @@ const createToolContext = (signal?: AbortSignal): ToolContext => {
 	};
 };
 
+const clipDisplayText = (text: string, maxChars = 240): string => {
+	const normalized = text.replace(/\s+/g, " ").trim();
+	const chars = Array.from(normalized);
+	if (chars.length <= maxChars) return normalized;
+	return `${chars.slice(0, maxChars - 3).join("")}...`;
+};
+
 const permissionDeniedResult = (
 	toolCall: ToolCall,
 	decision: ToolPermissionDecision,
@@ -62,6 +69,19 @@ const permissionDeniedResult = (
 				message: decision.reason,
 			})
 		: `Permission denied${decision.reason ? `: ${decision.reason}` : ""}`;
+	const display =
+		decision.display ??
+		({
+			kind: "permission_denied",
+			summary: decision.clarification
+				? "Clarification required"
+				: "Permission denied",
+			...(decision.reason
+				? { reason: clipDisplayText(decision.reason, 240) }
+				: {}),
+			category: decision.clarification ? "clarification_required" : "denied",
+			preserve_call_summary: true,
+		} as const);
 	return {
 		message: {
 			role: "tool",
@@ -70,6 +90,7 @@ const permissionDeniedResult = (
 			content: deniedContent,
 			is_error: true,
 		} satisfies ToolMessage,
+		display,
 		...(decision.stop_turn
 			? {
 					done: true,
@@ -78,6 +99,20 @@ const permissionDeniedResult = (
 				}
 			: {}),
 	} satisfies ToolExecution;
+};
+
+const safeFormatErrorDisplay = (
+	tool: Tool,
+	error: unknown,
+	rawArgsJson: string,
+) => {
+	if (!tool.formatErrorDisplay) return undefined;
+	try {
+		return tool.formatErrorDisplay(error, rawArgsJson);
+	} catch {
+		// Best-effort UI display formatting must never mask the tool error itself.
+		return undefined;
+	}
 };
 
 export const executeToolCall = async ({
@@ -89,14 +124,19 @@ export const executeToolCall = async ({
 	const toolName = toolCall.function.name;
 	const tool = tools.find((candidate) => candidate.name === toolName);
 	if (!tool) {
+		const message = `Error: Unknown tool '${toolName}'`;
 		return {
 			message: {
 				role: "tool",
 				tool_call_id: toolCall.id,
 				tool_name: toolName,
-				content: `Error: Unknown tool '${toolName}'`,
+				content: message,
 				is_error: true,
 			} satisfies ToolMessage,
+			display: {
+				kind: "generic",
+				summary: clipDisplayText(`Unknown tool '${toolName}'`),
+			},
 		} satisfies ToolExecution;
 	}
 
@@ -138,16 +178,22 @@ export const executeToolCall = async ({
 				0,
 				Math.round(performance.now() - approvalStartedAt),
 			);
+			const permissionError =
+				error instanceof Error ? error.message : String(error);
 			return {
 				message: {
 					role: "tool",
 					tool_call_id: toolCall.id,
 					tool_name: toolName,
-					content: `Permission check failed: ${
-						error instanceof Error ? error.message : String(error)
-					}`,
+					content: `Permission check failed: ${permissionError}`,
 					is_error: true,
 				} satisfies ToolMessage,
+				display: {
+					kind: "generic",
+					summary: clipDisplayText(
+						`Permission check failed: ${permissionError}`,
+					),
+				},
 				approvalWaitMs,
 				execDurationMs: 0,
 			} satisfies ToolExecution;
@@ -191,6 +237,8 @@ export const executeToolCall = async ({
 				content: toolResultToContent(result),
 				...(displayContent ? { display_content: displayContent } : {}),
 			} satisfies ToolMessage,
+			...(result.display ? { display: result.display } : {}),
+			...(result.display_is_error ? { displayIsError: true } : {}),
 			...(approvalWaitMs !== undefined ? { approvalWaitMs } : {}),
 			execDurationMs,
 		} satisfies ToolExecution;
@@ -231,14 +279,24 @@ export const executeToolCall = async ({
 				execDurationMs,
 			} satisfies ToolExecution;
 		}
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		const errorDisplay = safeFormatErrorDisplay(
+			tool,
+			error,
+			toolCall.function.arguments,
+		) ?? {
+			kind: "generic" as const,
+			summary: clipDisplayText(errorMessage),
+		};
 		return {
 			message: {
 				role: "tool",
 				tool_call_id: toolCall.id,
 				tool_name: toolName,
-				content: `Error: ${error instanceof Error ? error.message : String(error)}`,
+				content: `Error: ${errorMessage}`,
 				is_error: true,
 			} satisfies ToolMessage,
+			display: errorDisplay,
 			...(approvalWaitMs !== undefined ? { approvalWaitMs } : {}),
 			execDurationMs,
 		} satisfies ToolExecution;

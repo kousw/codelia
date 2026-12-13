@@ -3,6 +3,7 @@ import { ATTACHMENT_ID_PATTERN } from "@codelia/shared-types";
 import { z } from "zod";
 import type { AttachmentTransferService } from "../attachments/service";
 import { registerParsedToolConcurrency } from "./concurrency";
+import { clipLine, formatByteSize, jsonResult } from "./display-helpers";
 
 export const ATTACHMENT_READ_TOOL_NAME = "attachment_read";
 const MAX_TEXT_BYTES = 1024;
@@ -38,6 +39,23 @@ export function createAttachmentReadTool(
 						"UTF-8 returns up to 1024 bytes of complete characters. Hex returns up to 2048 raw bytes and can inspect any file.",
 					),
 			}),
+			formatCallDisplay: (args) => {
+				const id =
+					typeof args.attachment_id === "string"
+						? args.attachment_id.trim()
+						: "";
+				return {
+					label: "AttachmentRead",
+					...(id
+						? {
+								summary: clipLine(id, 120),
+								target: clipLine(id, 120),
+								target_kind: "artifact" as const,
+							}
+						: {}),
+					category: "read",
+				};
+			},
 			execute: async ({ attachment_id, offset, mode }, { signal }) => {
 				signal?.throwIfAborted();
 				const sessionId = getSessionId();
@@ -78,14 +96,21 @@ export function createAttachmentReadTool(
 					}
 					byteSize = Buffer.byteLength(data, "utf8");
 				}
-				return {
-					attachment_id,
-					offset,
-					mode,
-					data,
-					eof: !hasMore,
-					...(hasMore ? { next_offset: offset + byteSize } : {}),
-				};
+				return jsonResult(
+					{
+						attachment_id,
+						offset,
+						mode,
+						data,
+						eof: !hasMore,
+						...(hasMore ? { next_offset: offset + byteSize } : {}),
+					},
+					{
+						kind: "generic",
+						summary: `Read attachment excerpt (${formatByteSize(byteSize)}${hasMore ? ", more available" : ", eof"})`,
+						...(hasMore ? { truncated: true } : {}),
+					},
+				);
 			},
 		}),
 		() => "shared",

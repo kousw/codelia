@@ -10,6 +10,7 @@ import {
 import { resolveShellConfig } from "../config";
 import type { HookToolKind, ToolLifecycleHooks } from "../hooks";
 import type { RuntimeState } from "../runtime-state";
+import { buildPermissionDeniedDisplay } from "../tools/display-helpers";
 import { shellPolicySnapshot, shellPolicyVersion } from "./policy-index";
 import { matchesExplicitShellDeny } from "./shell-approval";
 import {
@@ -79,6 +80,10 @@ export const appendHookFeedbackToToolResult = (
 		type: "text",
 		text: serialized ? `${serialized}\n\n${feedback}` : feedback,
 		...(display_content !== undefined ? { display_content } : {}),
+		...(result.display !== undefined ? { display: result.display } : {}),
+		...(result.display_is_error !== undefined
+			? { display_is_error: result.display_is_error }
+			: {}),
 	};
 };
 
@@ -179,9 +184,13 @@ export const runPreToolHookGate = async ({
 	}
 
 	if (explicitlyDenied) {
-		throw new ToolPermissionDenied({
-			decision: "deny",
+		const decision = {
+			decision: "deny" as const,
 			reason: "legacy_deny_rule",
+		};
+		throw new ToolPermissionDenied({
+			...decision,
+			display: buildPermissionDeniedDisplay(toolName, decision),
 		});
 	}
 
@@ -207,10 +216,14 @@ export const runPreToolHookGate = async ({
 		) {
 			state.stopTurnRunId = parentRunId;
 		}
-		throw new ToolPermissionDenied({
-			decision: "deny",
+		const decision = {
+			decision: "deny" as const,
 			reason: pre.reason ?? "[hook:PreToolUse] Blocked by hook",
 			...(pre.stopTurn ? { stop_turn: true } : {}),
+		};
+		throw new ToolPermissionDenied({
+			...decision,
+			display: buildPermissionDeniedDisplay(toolName, decision),
 		});
 	}
 

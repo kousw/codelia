@@ -1,6 +1,6 @@
 use crate::app::state::{LogKind, LogLine, LogSpan, LogTone};
 use crate::app::AppState;
-use serde_json::Value;
+use crate::protocol::RpcError;
 use std::time::Duration;
 
 const BANG_PREVIEW_MAX_LINES_PER_STREAM: usize = 8;
@@ -26,41 +26,25 @@ pub(super) fn truncate_text(text: &str, max: usize) -> String {
     format!("{truncated}...")
 }
 
-fn rpc_error_message(error: &Value) -> String {
-    if let Some(message) = error
-        .get("message")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+fn rpc_error_message(error: &RpcError) -> String {
+    let message = error.message.trim();
+    if !message.is_empty() {
         return message.to_string();
     }
-    if let Some(message) = error
-        .as_str()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return message.to_string();
-    }
-    truncate_text(&error.to_string(), 180)
+    truncate_text(
+        &serde_json::to_string(error).unwrap_or_else(|_| format!("code {}", error.code)),
+        180,
+    )
 }
 
-fn rpc_error_detail(error: &Value) -> String {
-    match error {
-        Value::Object(_) | Value::Array(_) => {
-            serde_json::to_string_pretty(error).unwrap_or_else(|_| error.to_string())
-        }
-        Value::String(text) => text.clone(),
-        _ => error.to_string(),
-    }
+fn rpc_error_detail(error: &RpcError) -> String {
+    serde_json::to_string_pretty(error)
+        .unwrap_or_else(|_| format!("{} (code {})", error.message, error.code))
 }
 
-pub(super) fn push_rpc_error(app: &mut AppState, scope: &str, error: &Value) {
+pub(super) fn push_rpc_error(app: &mut AppState, scope: &str, error: &RpcError) {
     let message = rpc_error_message(error);
-    let summary = match error.get("code").and_then(|value| value.as_i64()) {
-        Some(code) => format!("{scope} error: {message} (code {code})"),
-        None => format!("{scope} error: {message}"),
-    };
+    let summary = format!("{scope} error: {message} (code {})", error.code);
     app.push_error_report(summary, rpc_error_detail(error));
 }
 

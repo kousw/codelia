@@ -4,6 +4,7 @@ import type { JSONSchema7 } from "json-schema";
 import { requestClientToolCall } from "../rpc/client-tool-requests";
 import type { RuntimeState } from "../runtime-state";
 import { ATTACHMENT_READ_TOOL_NAME } from "./attachment-read";
+import { clipLine, previewLines } from "./display-helpers";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const nativeTuiNames = new Set([
@@ -20,22 +21,65 @@ export const isNativeTuiClientTool = (tool: Tool): boolean =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-const normalizeClientToolResult = (value: unknown): ToolResult => {
+const summarizeClientResult = (
+	toolName: string,
+	result: ToolResult,
+): ToolResult => {
+	try {
+		const rawText =
+			result.type === "text"
+				? result.text
+				: result.type === "json"
+					? (JSON.stringify(result.value) ?? "")
+					: result.parts
+							.filter((part) => part.type === "text")
+							.map((part) => part.text)
+							.join("\n");
+		const preview = previewLines(rawText, 3, 512);
+		const lines = preview.text ? preview.text.split("\n") : [];
+		return {
+			...result,
+			display: {
+				kind: "generic",
+				summary: clipLine(`${toolName} done`, 160),
+				...(lines.length > 0 ? { detail_lines: lines } : {}),
+				...(preview.truncated ? { truncated: true } : {}),
+			},
+		};
+	} catch {
+		// Best-effort display metadata must never turn a succeeded client tool call into an error.
+		return result;
+	}
+};
+
+const normalizeClientToolResult = (
+	toolName: string,
+	value: unknown,
+): ToolResult => {
 	if (typeof value === "string") {
-		return { type: "text", text: value };
+		return summarizeClientResult(toolName, { type: "text", text: value });
 	}
 	if (isRecord(value)) {
 		if (value.type === "text" && typeof value.text === "string") {
-			return { type: "text", text: value.text };
+			return summarizeClientResult(toolName, {
+				type: "text",
+				text: value.text,
+			});
 		}
 		if (value.type === "parts" && Array.isArray(value.parts)) {
-			return { type: "parts", parts: value.parts as ContentPart[] };
+			return summarizeClientResult(toolName, {
+				type: "parts",
+				parts: value.parts as ContentPart[],
+			});
 		}
 		if (value.type === "json" && "value" in value) {
-			return { type: "json", value: value.value };
+			return summarizeClientResult(toolName, {
+				type: "json",
+				value: value.value,
+			});
 		}
 	}
-	return { type: "json", value };
+	return summarizeClientResult(toolName, { type: "json", value });
 };
 
 const validateClientToolDefinition = (
@@ -105,6 +149,21 @@ export const createClientToolAdapters = ({
 				parameters: clientTool.parameters as JSONSchema7,
 				strict: clientTool.strict ?? false,
 			},
+			formatCallDisplay: (args) => {
+				const entries = Object.entries(args)
+					.slice(0, 3)
+					.map(
+						([key, val]) =>
+							`${key}=${typeof val === "string" ? val : JSON.stringify(val)}`,
+					);
+				return {
+					label: clientTool.name,
+					...(entries.length > 0
+						? { summary: clipLine(entries.join(", "), 160) }
+						: {}),
+					category: "other",
+				};
+			},
 			executeRaw: async (rawArgsJson) => {
 				let args: Record<string, unknown>;
 				try {
@@ -128,7 +187,7 @@ export const createClientToolAdapters = ({
 				if (!response.ok) {
 					throw new Error(response.error);
 				}
-				return normalizeClientToolResult(response.result);
+				return normalizeClientToolResult(clientTool.name, response.result);
 			},
 		} satisfies Tool;
 		if (nativeTui && nativeTuiNames.has(clientTool.name))

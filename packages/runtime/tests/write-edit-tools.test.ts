@@ -175,11 +175,12 @@ describe("write/edit tools", () => {
 				}),
 				context,
 			);
-			expect(stale).toEqual({
+			expect(stale).toMatchObject({
 				type: "text",
 				text: expect.stringContaining(
 					"read it again and retry with the new content_sha256",
 				),
+				display_is_error: true,
 			});
 			expect(await fs.readFile(targetFile, "utf8")).toBe("after");
 
@@ -191,11 +192,12 @@ describe("write/edit tools", () => {
 				}),
 				context,
 			);
-			expect(missing).toEqual({
+			expect(missing).toMatchObject({
 				type: "text",
 				text: expect.stringContaining(
 					"Expected hash provided but file not found: missing.txt",
 				),
+				display_is_error: true,
 			});
 			await expect(
 				fs.stat(path.join(tempRoot, "missing.txt")),

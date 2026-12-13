@@ -10,6 +10,7 @@ import {
 	expectedContentHashSchema,
 } from "./content-hash";
 import { buildDiffPayload } from "./diff-payload";
+import { clipLine, jsonResult, textResult } from "./display-helpers";
 
 export const createWriteTool = (
 	sandboxKey: DependencyKey<SandboxContext>,
@@ -30,6 +31,18 @@ export const createWriteTool = (
 				.describe("Full replacement UTF-8 text content to write."),
 			expected_hash: expectedContentHashSchema,
 		}),
+		formatCallDisplay: (args) => {
+			const filePath =
+				typeof args.file_path === "string" ? args.file_path.trim() : "";
+			return {
+				label: "Write",
+				...(filePath
+					? { summary: clipLine(filePath), target: clipLine(filePath) }
+					: {}),
+				target_kind: "file",
+				category: "write",
+			};
+		},
 		execute: async (input, ctx) => {
 			let resolved: string;
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
@@ -77,13 +90,29 @@ export const createWriteTool = (
 					emptyDiff: `--- ${input.file_path}\n+++ ${input.file_path}\n@@ -0,0 +0,0 @@`,
 					debugContext: `file=${input.file_path}`,
 				});
-				return {
-					summary: `Wrote ${Buffer.byteLength(input.content, "utf8")} bytes to ${input.file_path}`,
+				const summary = `Wrote ${Buffer.byteLength(input.content, "utf8")} bytes to ${input.file_path}`;
+				const payload = {
+					summary,
 					...diffPayload,
 					file_path: input.file_path,
 				};
+				return jsonResult(payload, {
+					kind: "diff",
+					summary: clipLine(summary),
+					file_path: input.file_path,
+					...(diffPayload.diff ? { diff: diffPayload.diff } : {}),
+					...(diffPayload.diff_truncated ? { truncated: true } : {}),
+				});
 			} catch (error) {
-				return `Error writing file: ${String(error)}`;
+				const message = `Error writing file: ${String(error)}`;
+				return textResult(
+					message,
+					{
+						kind: "generic",
+						summary: clipLine(message),
+					},
+					true,
+				);
 			}
 		},
 	});

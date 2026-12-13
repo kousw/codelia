@@ -104,6 +104,9 @@ fn notification_is_unknown(notification: &ServerNotification) -> bool {
             AgentEvent::LlmRetry(event) => {
                 matches!(event.failure_kind, LlmRetryEventFailureKind::Unknown(_))
             }
+            AgentEvent::ToolResult(event) => {
+                matches!(event.display, Some(ToolResultDisplay::Unknown(_)))
+            }
             _ => false,
         },
         _ => false,
@@ -330,24 +333,79 @@ fn request_lines_carry_the_catalogued_method() {
 #[test]
 fn classify_distinguishes_requests_notifications_and_responses() {
     assert!(matches!(
-        IncomingMessage::classify(
-            &json!({"jsonrpc": "2.0", "id": "1", "method": "client.tool.call", "params": {}})
-        ),
+        IncomingMessage::classify(json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "client.tool.call",
+            "params": {}
+        })),
         Some(IncomingMessage::Request { .. })
     ));
     assert!(matches!(
-        IncomingMessage::classify(&json!({"jsonrpc": "2.0", "method": "run.status", "params": {}})),
+        IncomingMessage::classify(json!({"jsonrpc": "2.0", "method": "run.status", "params": {}})),
         Some(IncomingMessage::Notification { .. })
     ));
-    assert!(matches!(
-        IncomingMessage::classify(&json!({"jsonrpc": "2.0", "id": "1", "error": {"code": -32602}})),
+    assert_eq!(
+        IncomingMessage::classify(json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "error": {"code": -32602, "message": "Invalid params", "data": {"reason": "bad"}}
+        })),
         Some(IncomingMessage::Response {
+            id: "1".into(),
             result: None,
-            error: Some(_),
-            ..
+            error: Some(RpcError {
+                code: rpc_error_code::INVALID_PARAMS,
+                message: "Invalid params".into(),
+                data: Some(json!({"reason": "bad"})),
+            }),
         })
-    ));
-    assert_eq!(IncomingMessage::classify(&json!({"id": "1"})), None);
+    );
+    // Malformed error objects still resolve the pending response id with a redacted fallback.
+    let Some(IncomingMessage::Response {
+        id,
+        result: None,
+        error: Some(malformed),
+    }) = IncomingMessage::classify(json!({
+        "jsonrpc": "2.0",
+        "id": "2",
+        "error": {"code": -32602}
+    }))
+    else {
+        panic!("expected response for malformed error");
+    };
+    assert_eq!(id, "2");
+    assert_eq!(malformed.code, rpc_error_code::INVALID_PARAMS);
+    assert!(malformed.message.starts_with("malformed rpc error:"));
+    assert_eq!(IncomingMessage::classify(json!({"id": "1"})), None);
+}
+
+#[test]
+fn server_capabilities_supports_checks_catalog_method_gates() {
+    let mut caps = ServerCapabilities::default();
+    // Ungated requests are always supported.
+    assert!(caps.supports::<methods::Initialize>());
+    assert!(caps.supports::<methods::RunStart>());
+    // Gated requests require their declared capability flag.
+    assert!(!caps.supports::<methods::ThemeSet>());
+    caps.supports_theme_set = Some(true);
+    assert!(caps.supports::<methods::ThemeSet>());
+    caps.supports_theme_set = Some(false);
+    assert!(!caps.supports::<methods::ThemeSet>());
+}
+
+#[test]
+fn rpc_error_decode_data_decodes_catalog_error_payloads() {
+    let error = RpcError {
+        code: rpc_error_code::RUNTIME_INTERNAL,
+        message: "busy".into(),
+        data: Some(json!({ "reason": "runtime_busy" })),
+    };
+    let data: Option<SandboxSetErrorData> = error.decode_data("sandbox.set").unwrap();
+    assert_eq!(
+        data.map(|d| d.reason),
+        Some(SandboxSetErrorDataReason::RuntimeBusy)
+    );
 }
 
 #[test]
@@ -359,7 +417,7 @@ fn shared_steer_trace_decodes_through_the_typed_path() {
     for line in trace.lines() {
         let value: Value = serde_json::from_str(line).unwrap();
         let Some(IncomingMessage::Notification { method, params }) =
-            IncomingMessage::classify(&value)
+            IncomingMessage::classify(value)
         else {
             panic!("notification");
         };
@@ -398,6 +456,33 @@ fn positional_arrays_fail_at_top_level_and_nested_object_positions() {
         "protocol_version": "0", "server": ["runtime", "1"]
     }))
     .is_err());
+    assert!(serde_json::from_value::<RpcError>(json!([-32001, "busy"])).is_err());
+    let Some(IncomingMessage::Response {
+        error: Some(err), ..
+    }) = IncomingMessage::classify(json!({"id": "r1", "error": [-32001, "busy"]}))
+    else {
+        panic!("expected malformed error fallback");
+    };
+    assert_eq!(err.code, rpc_error_code::RUNTIME_INTERNAL);
+
+    let Some(IncomingMessage::Response {
+        result: Some(res),
+        error: None,
+        ..
+    }) = IncomingMessage::classify(json!({"id": "r2", "result": {"ok": true}, "error": null}))
+    else {
+        panic!("expected null error to be treated as absent");
+    };
+    assert_eq!(res, json!({"ok": true}));
+
+    let Some(IncomingMessage::Response {
+        error: Some(partial),
+        ..
+    }) = IncomingMessage::classify(json!({"id": "r3", "error": {"code": -32602}}))
+    else {
+        panic!("expected malformed object error fallback");
+    };
+    assert_eq!(partial.code, rpc_error_code::INVALID_PARAMS);
 }
 
 #[test]

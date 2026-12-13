@@ -254,11 +254,12 @@ fn run(app: &mut AppState, tx: &mut dyn RuntimeTx, source: &str) -> bool {
     true
 }
 
-fn log_error(app: &mut AppState, error: Value) {
-    let detail = error
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("Runtime request failed.");
+fn log_error(app: &mut AppState, error: crate::protocol::RpcError) {
+    let detail = if error.message.is_empty() {
+        "Runtime request failed."
+    } else {
+        error.message.as_str()
+    };
     app.push_error_report(COMMAND, detail.to_string());
 }
 

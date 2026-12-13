@@ -16,6 +16,7 @@ import {
 } from "../sandbox/context";
 import { createUnifiedDiff } from "../utils/diff";
 import { buildDiffPayload } from "./diff-payload";
+import { clipLine, jsonResult, previewLines } from "./display-helpers";
 
 type ParsedPatch =
 	| { type: "add"; filePath: string; lines: string[] }
@@ -913,6 +914,43 @@ export const createApplyPatchTool = (
 				.optional()
 				.describe("Preview the patch without writing files. Default false."),
 		}),
+		formatCallDisplay: (args) => {
+			const patch = typeof args.patch === "string" ? args.patch : "";
+			const fileCount = patch
+				.split(/\r?\n/)
+				.filter(
+					(line) =>
+						line.startsWith("*** Update File: ") ||
+						line.startsWith("*** Add File: ") ||
+						line.startsWith("*** Delete File: "),
+				).length;
+			const badges = args.dry_run === true ? ["preview"] : undefined;
+			return {
+				label: "ApplyPatch",
+				summary:
+					fileCount > 0
+						? `${fileCount} file${fileCount === 1 ? "" : "s"}`
+						: "patch",
+				...(badges ? { badges } : {}),
+				category: "write",
+			};
+		},
+		formatErrorDisplay: (error) => {
+			const message = error instanceof Error ? error.message : String(error);
+			const preview = previewLines(message, 16, 4 * 1024);
+			const lines = preview.text ? preview.text.split("\n") : [];
+			const summary = lines[0] ? clipLine(lines[0], 200) : "Patch failed";
+			const detailLines = lines
+				.slice(1)
+				.map((line) => clipLine(line, 200))
+				.filter((line) => line.length > 0);
+			return {
+				kind: "generic",
+				summary,
+				...(detailLines.length > 0 ? { detail_lines: detailLines } : {}),
+				...(preview.truncated ? { truncated: true } : {}),
+			};
+		},
 		execute: async (input, ctx) => {
 			const dryRun = input.dry_run ?? false;
 			const sandbox = await getSandboxContext(ctx, sandboxKey);
@@ -944,12 +982,29 @@ export const createApplyPatchTool = (
 				diff: fullDiff,
 				outputCacheStore,
 			});
-			return {
-				summary: summary.summary,
-				file_count: prepared.length,
-				files: summary.files,
-				...diffPayload,
-			};
+			return jsonResult(
+				{
+					summary: summary.summary,
+					file_count: prepared.length,
+					files: summary.files,
+					...diffPayload,
+				},
+				{
+					kind: "diff",
+					summary: clipLine(summary.summary),
+					...(summary.files.length === 1
+						? { file_path: summary.files[0].file_path }
+						: {}),
+					...(diffPayload.diff ? { diff: diffPayload.diff } : {}),
+					...(diffPayload.diff_truncated ? { truncated: true } : {}),
+					...(dryRun ? { dry_run: true } : {}),
+					files: summary.files.map((file) => ({
+						action: file.action,
+						file_path: file.file_path,
+						...(file.move_to ? { move_to: file.move_to } : {}),
+					})),
+				},
+			);
 		},
 	});
 	applyPatchTools.add(tool);

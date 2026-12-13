@@ -9,6 +9,11 @@ export const createDoneTool = (): Tool =>
 		input: z.object({
 			message: z.string().describe("Final user-facing completion message."),
 		}),
+		formatCallDisplay: () => ({
+			label: "Done",
+			silent: true,
+			category: "other",
+		}),
 		execute: async (input) => {
 			throw new TaskComplete(input.message);
 		},

@@ -281,13 +281,12 @@ pub(crate) fn handle_response(
     };
     if let Some(error) = &response.error {
         cancel(tx, p.upload_id());
-        pause(
-            app,
-            p.seq(),
-            error["message"]
-                .as_str()
-                .unwrap_or("attachment transfer rejected"),
-        );
+        let msg = if error.message.is_empty() {
+            "attachment transfer rejected"
+        } else {
+            error.message.as_str()
+        };
+        pause(app, p.seq(), msg);
         return;
     }
     let item = &mut app.pending_prompt_queue[pos];

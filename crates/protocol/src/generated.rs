@@ -8032,6 +8032,84 @@ impl From<ThemeSetResultScope> for String {
     }
 }
 
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolCallCategory {
+    Read,
+    Write,
+    Shell,
+    Todo,
+    Subagent,
+    Web,
+    Mcp,
+    Skill,
+    Image,
+    Other,
+    Unknown(String),
+}
+impl ToolCallCategory {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Shell => "shell",
+            Self::Todo => "todo",
+            Self::Subagent => "subagent",
+            Self::Web => "web",
+            Self::Mcp => "mcp",
+            Self::Skill => "skill",
+            Self::Image => "image",
+            Self::Other => "other",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolCallCategory {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "read" => Self::Read,
+            "write" => Self::Write,
+            "shell" => Self::Shell,
+            "todo" => Self::Todo,
+            "subagent" => Self::Subagent,
+            "web" => Self::Web,
+            "mcp" => Self::Mcp,
+            "skill" => Self::Skill,
+            "image" => Self::Image,
+            "other" => Self::Other,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolCallCategory> for String {
+    fn from(value: ToolCallCategory) -> Self {
+        match value {
+            ToolCallCategory::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolCallDisplay {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub target_kind: Option<ToolCallTargetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub badges: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub category: Option<ToolCallCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub silent: Option<bool>,
+}
+impl_object_serde!(ToolCallDisplay);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct ToolCallEvent {
@@ -8042,6 +8120,8 @@ pub struct ToolCallEvent {
     pub tool_call_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub display: Option<ToolCallDisplay>,
 }
 impl_object_serde!(ToolCallEvent);
 
@@ -8062,6 +8142,874 @@ pub struct ToolCallResult {
 }
 impl_object_serde!(ToolCallResult);
 
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolCallTargetKind {
+    Command,
+    File,
+    Url,
+    Query,
+    Task,
+    Mcp,
+    Skill,
+    Artifact,
+    Other,
+    Unknown(String),
+}
+impl ToolCallTargetKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Command => "command",
+            Self::File => "file",
+            Self::Url => "url",
+            Self::Query => "query",
+            Self::Task => "task",
+            Self::Mcp => "mcp",
+            Self::Skill => "skill",
+            Self::Artifact => "artifact",
+            Self::Other => "other",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolCallTargetKind {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "command" => Self::Command,
+            "file" => Self::File,
+            "url" => Self::Url,
+            "query" => Self::Query,
+            "task" => Self::Task,
+            "mcp" => Self::Mcp,
+            "skill" => Self::Skill,
+            "artifact" => Self::Artifact,
+            "other" => Self::Other,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolCallTargetKind> for String {
+    fn from(value: ToolCallTargetKind) -> Self {
+        match value {
+            ToolCallTargetKind::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolDisplayAgentsFile {
+    pub path: String,
+    pub reason: String,
+}
+impl_object_serde!(ToolDisplayAgentsFile);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolDisplayPatchFile {
+    pub action: ToolDisplayPatchFileAction,
+    pub file_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub move_to: Option<String>,
+}
+impl_object_serde!(ToolDisplayPatchFile);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolDisplayPatchFileAction {
+    Add,
+    Delete,
+    Update,
+    Move,
+    Unknown(String),
+}
+impl ToolDisplayPatchFileAction {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Add => "add",
+            Self::Delete => "delete",
+            Self::Update => "update",
+            Self::Move => "move",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolDisplayPatchFileAction {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "add" => Self::Add,
+            "delete" => Self::Delete,
+            "update" => Self::Update,
+            "move" => Self::Move,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolDisplayPatchFileAction> for String {
+    fn from(value: ToolDisplayPatchFileAction) -> Self {
+        match value {
+            ToolDisplayPatchFileAction::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolDisplayShellTaskItem {
+    pub key: String,
+    pub state: ToolDisplayTaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub failure_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub cancellation_reason: Option<String>,
+}
+impl_object_serde!(ToolDisplayShellTaskItem);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolDisplaySubagentItem {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub name: Option<String>,
+    pub state: ToolDisplayTaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub termination_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub failure_message: Option<String>,
+    pub is_error: bool,
+}
+impl_object_serde!(ToolDisplaySubagentItem);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolDisplaySubagentMessage {
+    pub message_id: String,
+    pub sender: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub sender_name: Option<String>,
+    pub recipient: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub recipient_name: Option<String>,
+    pub content_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub truncated: Option<bool>,
+}
+impl_object_serde!(ToolDisplaySubagentMessage);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolDisplayTaskState {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    Unknown(String),
+}
+impl ToolDisplayTaskState {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolDisplayTaskState {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "queued" => Self::Queued,
+            "running" => Self::Running,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolDisplayTaskState> for String {
+    fn from(value: ToolDisplayTaskState) -> Self {
+        match value {
+            ToolDisplayTaskState::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolDisplayTodoItem {
+    pub id: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub active_form: Option<String>,
+    pub status: ToolDisplayTodoStatus,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub priority: i64,
+}
+impl_object_serde!(ToolDisplayTodoItem);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolDisplayTodoStats {
+    #[serde(deserialize_with = "deserialize_int")]
+    pub pending: i64,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub in_progress: i64,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub completed: i64,
+}
+impl_object_serde!(ToolDisplayTodoStats);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolDisplayTodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Unknown(String),
+}
+impl ToolDisplayTodoStatus {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolDisplayTodoStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "pending" => Self::Pending,
+            "in_progress" => Self::InProgress,
+            "completed" => Self::Completed,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolDisplayTodoStatus> for String {
+    fn from(value: ToolDisplayTodoStatus) -> Self {
+        match value {
+            ToolDisplayTodoStatus::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Structured UI presentation payload for a tool_result event. Absent on legacy history logs.
+/// Tagged on the string `kind`. A known tag decodes strictly; an unknown
+/// string decodes as `Unknown` with the raw value. A missing or non-string
+/// tag is an error.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind")]
+pub enum ToolResultDisplay {
+    #[serde(rename = "shell")]
+    Shell(ToolResultDisplayShell),
+    #[serde(rename = "shell_logs")]
+    ShellLogs(ToolResultDisplayShellLogs),
+    #[serde(rename = "shell_list")]
+    ShellList(ToolResultDisplayShellList),
+    #[serde(rename = "permission_denied")]
+    PermissionDenied(ToolResultDisplayPermissionDenied),
+    #[serde(rename = "diff")]
+    Diff(ToolResultDisplayDiff),
+    #[serde(rename = "todo")]
+    Todo(ToolResultDisplayTodo),
+    #[serde(rename = "subagent")]
+    Subagent(ToolResultDisplaySubagent),
+    #[serde(rename = "subagent_list")]
+    SubagentList(ToolResultDisplaySubagentList),
+    #[serde(rename = "subagent_messages")]
+    SubagentMessages(ToolResultDisplaySubagentMessages),
+    #[serde(rename = "web_search")]
+    WebSearch(ToolResultDisplayWebSearch),
+    #[serde(rename = "webfetch")]
+    Webfetch(ToolResultDisplayWebfetch),
+    #[serde(rename = "agents_resolve")]
+    AgentsResolve(ToolResultDisplayAgentsResolve),
+    #[serde(rename = "generic")]
+    Generic(ToolResultDisplayGeneric),
+    #[serde(untagged)]
+    Unknown(serde_json::Value),
+}
+impl<'de> Deserialize<'de> for ToolResultDisplay {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let tag = match value.get("kind") {
+            Some(serde_json::Value::String(tag)) => tag.clone(),
+            _ => return Err(D::Error::custom("missing or non-string tag `kind`")),
+        };
+        Ok(match tag.as_str() {
+            "shell" => Self::Shell(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "shell", error))
+                })?,
+            ),
+            "shell_logs" => Self::ShellLogs(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "shell_logs", error))
+                })?,
+            ),
+            "shell_list" => Self::ShellList(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "shell_list", error))
+                })?,
+            ),
+            "permission_denied" => Self::PermissionDenied(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "permission_denied", error))
+                })?,
+            ),
+            "diff" => Self::Diff(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "diff", error))
+                })?,
+            ),
+            "todo" => Self::Todo(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "todo", error))
+                })?,
+            ),
+            "subagent" => Self::Subagent(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "subagent", error))
+                })?,
+            ),
+            "subagent_list" => Self::SubagentList(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "subagent_list", error))
+                })?,
+            ),
+            "subagent_messages" => Self::SubagentMessages(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "subagent_messages", error))
+                })?,
+            ),
+            "web_search" => Self::WebSearch(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "web_search", error))
+                })?,
+            ),
+            "webfetch" => Self::Webfetch(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "webfetch", error))
+                })?,
+            ),
+            "agents_resolve" => Self::AgentsResolve(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "agents_resolve", error))
+                })?,
+            ),
+            "generic" => Self::Generic(
+                serde_json::from_value(value).map_err(|error| {
+                    D::Error::custom(format_args!("{} {:?}: {}", "kind", "generic", error))
+                })?,
+            ),
+            _ => Self::Unknown(value),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayAgentsResolve {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub target_path: Option<String>,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub count: i64,
+    pub files: Vec<ToolDisplayAgentsFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub error_message: Option<String>,
+}
+impl_object_serde!(ToolResultDisplayAgentsResolve);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayDiff {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub dry_run: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub files: Option<Vec<ToolDisplayPatchFile>>,
+}
+impl_object_serde!(ToolResultDisplayDiff);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayGeneric {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub detail_lines: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub silent: Option<bool>,
+}
+impl_object_serde!(ToolResultDisplayGeneric);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayPermissionDenied {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub reason: Option<String>,
+    pub category: ToolResultDisplayPermissionDeniedCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub preserve_call_summary: Option<bool>,
+}
+impl_object_serde!(ToolResultDisplayPermissionDenied);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolResultDisplayPermissionDeniedCategory {
+    Denied,
+    ReviewHeld,
+    ClarificationRequired,
+    Unknown(String),
+}
+impl ToolResultDisplayPermissionDeniedCategory {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Denied => "denied",
+            Self::ReviewHeld => "review_held",
+            Self::ClarificationRequired => "clarification_required",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolResultDisplayPermissionDeniedCategory {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "denied" => Self::Denied,
+            "review_held" => Self::ReviewHeld,
+            "clarification_required" => Self::ClarificationRequired,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolResultDisplayPermissionDeniedCategory> for String {
+    fn from(value: ToolResultDisplayPermissionDeniedCategory) -> Self {
+        match value {
+            ToolResultDisplayPermissionDeniedCategory::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayShell {
+    pub summary: String,
+    pub operation: ToolResultDisplayShellOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub state: Option<ToolDisplayTaskState>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub exit_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub detached_wait: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub still_running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub aborted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub failure_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub cancellation_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub stdout_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub stderr_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub stdout_truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub stderr_truncated: Option<bool>,
+}
+impl_object_serde!(ToolResultDisplayShell);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayShellList {
+    pub summary: String,
+    #[serde(deserialize_with = "deserialize_int")]
+    pub running_count: i64,
+    pub tasks: Vec<ToolDisplayShellTaskItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub truncated: Option<bool>,
+}
+impl_object_serde!(ToolResultDisplayShellList);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayShellLogs {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub key: Option<String>,
+    pub stream: ToolResultDisplayShellLogsStream,
+    pub source: ToolResultDisplayShellLogsSource,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub content_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub truncated: Option<bool>,
+}
+impl_object_serde!(ToolResultDisplayShellLogs);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolResultDisplayShellLogsSource {
+    Live,
+    Cached,
+    Retained,
+    Unknown(String),
+}
+impl ToolResultDisplayShellLogsSource {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Live => "live",
+            Self::Cached => "cached",
+            Self::Retained => "retained",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolResultDisplayShellLogsSource {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "live" => Self::Live,
+            "cached" => Self::Cached,
+            "retained" => Self::Retained,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolResultDisplayShellLogsSource> for String {
+    fn from(value: ToolResultDisplayShellLogsSource) -> Self {
+        match value {
+            ToolResultDisplayShellLogsSource::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolResultDisplayShellLogsStream {
+    Stdout,
+    Stderr,
+    Unknown(String),
+}
+impl ToolResultDisplayShellLogsStream {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolResultDisplayShellLogsStream {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "stdout" => Self::Stdout,
+            "stderr" => Self::Stderr,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolResultDisplayShellLogsStream> for String {
+    fn from(value: ToolResultDisplayShellLogsStream) -> Self {
+        match value {
+            ToolResultDisplayShellLogsStream::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolResultDisplayShellOperation {
+    Run,
+    Status,
+    Wait,
+    Result,
+    Cancel,
+    StdinWrite,
+    Unknown(String),
+}
+impl ToolResultDisplayShellOperation {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Run => "run",
+            Self::Status => "status",
+            Self::Wait => "wait",
+            Self::Result => "result",
+            Self::Cancel => "cancel",
+            Self::StdinWrite => "stdin_write",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolResultDisplayShellOperation {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "run" => Self::Run,
+            "status" => Self::Status,
+            "wait" => Self::Wait,
+            "result" => Self::Result,
+            "cancel" => Self::Cancel,
+            "stdin_write" => Self::StdinWrite,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolResultDisplayShellOperation> for String {
+    fn from(value: ToolResultDisplayShellOperation) -> Self {
+        match value {
+            ToolResultDisplayShellOperation::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplaySubagent {
+    pub summary: String,
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub name: Option<String>,
+    pub state: ToolDisplayTaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub termination_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub failure_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub result_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub result_truncated: Option<bool>,
+}
+impl_object_serde!(ToolResultDisplaySubagent);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplaySubagentList {
+    pub summary: String,
+    pub tasks: Vec<ToolDisplaySubagentItem>,
+}
+impl_object_serde!(ToolResultDisplaySubagentList);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplaySubagentMessages {
+    pub summary: String,
+    pub direction: ToolResultDisplaySubagentMessagesDirection,
+    pub messages: Vec<ToolDisplaySubagentMessage>,
+}
+impl_object_serde!(ToolResultDisplaySubagentMessages);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolResultDisplaySubagentMessagesDirection {
+    Sent,
+    Received,
+    Unknown(String),
+}
+impl ToolResultDisplaySubagentMessagesDirection {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Sent => "sent",
+            Self::Received => "received",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolResultDisplaySubagentMessagesDirection {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "sent" => Self::Sent,
+            "received" => Self::Received,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolResultDisplaySubagentMessagesDirection> for String {
+    fn from(value: ToolResultDisplaySubagentMessagesDirection) -> Self {
+        match value {
+            ToolResultDisplaySubagentMessagesDirection::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayTodo {
+    pub summary: String,
+    pub operation: ToolResultDisplayTodoOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub items: Option<Vec<ToolDisplayTodoItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub stats: Option<ToolDisplayTodoStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub next_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub error_detail: Option<String>,
+}
+impl_object_serde!(ToolResultDisplayTodo);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolResultDisplayTodoOperation {
+    Read,
+    New,
+    Append,
+    Patch,
+    Clear,
+    Unknown(String),
+}
+impl ToolResultDisplayTodoOperation {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Read => "read",
+            Self::New => "new",
+            Self::Append => "append",
+            Self::Patch => "patch",
+            Self::Clear => "clear",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolResultDisplayTodoOperation {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "read" => Self::Read,
+            "new" => Self::New,
+            "append" => Self::Append,
+            "patch" => Self::Patch,
+            "clear" => Self::Clear,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolResultDisplayTodoOperation> for String {
+    fn from(value: ToolResultDisplayTodoOperation) -> Self {
+        match value {
+            ToolResultDisplayTodoOperation::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayWebSearch {
+    pub summary: String,
+    pub search_kind: ToolResultDisplayWebSearchSearchKind,
+    pub queries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub sources_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub status: Option<String>,
+}
+impl_object_serde!(ToolResultDisplayWebSearch);
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ToolResultDisplayWebSearchSearchKind {
+    Web,
+    X,
+    Unknown(String),
+}
+impl ToolResultDisplayWebSearchSearchKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Web => "web",
+            Self::X => "x",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ToolResultDisplayWebSearchSearchKind {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "web" => Self::Web,
+            "x" => Self::X,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ToolResultDisplayWebSearchSearchKind> for String {
+    fn from(value: ToolResultDisplayWebSearchSearchKind) -> Self {
+        match value {
+            ToolResultDisplayWebSearchSearchKind::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ToolResultDisplayWebfetch {
+    pub summary: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub status: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub byte_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
+    pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub title: Option<String>,
+}
+impl_object_serde!(ToolResultDisplayWebfetch);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct ToolResultEvent {
@@ -8072,6 +9020,8 @@ pub struct ToolResultEvent {
     pub is_error: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub display: Option<ToolResultDisplay>,
 }
 impl_object_serde!(ToolResultEvent);
 
@@ -8932,6 +9882,94 @@ pub trait ServerRequestReply {
     /// UI capability the runtime checks before sending, if any.
     const UI_CAPABILITY: Option<&'static str>;
     type Result: Serialize;
+}
+
+impl ServerCapabilities {
+    /// Returns true when the catalogued boolean capability flag `name` is enabled.
+    pub fn has_capability(&self, name: &str) -> bool {
+        match name {
+            "supports_attachment_upload" => self.supports_attachment_upload == Some(true),
+            "supports_auth_management" => self.supports_auth_management == Some(true),
+            "supports_auto_review_configure" => self.supports_auto_review_configure == Some(true),
+            "supports_config_rw" => self.supports_config_rw == Some(true),
+            "supports_context_inspect" => self.supports_context_inspect == Some(true),
+            "supports_context_usage" => self.supports_context_usage == Some(true),
+            "supports_goals" => self.supports_goals == Some(true),
+            "supports_image_artifact_session_scope" => self.supports_image_artifact_session_scope == Some(true),
+            "supports_image_generation" => self.supports_image_generation == Some(true),
+            "supports_mcp_list" => self.supports_mcp_list == Some(true),
+            "supports_mcp_reload" => self.supports_mcp_reload == Some(true),
+            "supports_model_ultrafast" => self.supports_model_ultrafast == Some(true),
+            "supports_permission_preflight_events" => self.supports_permission_preflight_events == Some(true),
+            "supports_permissions_rw" => self.supports_permissions_rw == Some(true),
+            "supports_project_allow_trust" => self.supports_project_allow_trust == Some(true),
+            "supports_run_cancel" => self.supports_run_cancel == Some(true),
+            "supports_run_steer" => self.supports_run_steer == Some(true),
+            "supports_sandbox_mode_management" => self.supports_sandbox_mode_management == Some(true),
+            "supports_scoped_logout" => self.supports_scoped_logout == Some(true),
+            "supports_session_delete" => self.supports_session_delete == Some(true),
+            "supports_session_get" => self.supports_session_get == Some(true),
+            "supports_session_history_user_images" => self.supports_session_history_user_images == Some(true),
+            "supports_session_lifecycle" => self.supports_session_lifecycle == Some(true),
+            "supports_session_list_repository" => self.supports_session_list_repository == Some(true),
+            "supports_session_open" => self.supports_session_open == Some(true),
+            "supports_shell_detach" => self.supports_shell_detach == Some(true),
+            "supports_shell_exec" => self.supports_shell_exec == Some(true),
+            "supports_shell_snapshot" => self.supports_shell_snapshot == Some(true),
+            "supports_shell_tasks" => self.supports_shell_tasks == Some(true),
+            "supports_skills_list" => self.supports_skills_list == Some(true),
+            "supports_structured_approval" => self.supports_structured_approval == Some(true),
+            "supports_task_progress" => self.supports_task_progress == Some(true),
+            "supports_tasks" => self.supports_tasks == Some(true),
+            "supports_telemetry" => self.supports_telemetry == Some(true),
+            "supports_text_delta" => self.supports_text_delta == Some(true),
+            "supports_theme_set" => self.supports_theme_set == Some(true),
+            "supports_tool_call" => self.supports_tool_call == Some(true),
+            "supports_ui_requests" => self.supports_ui_requests == Some(true),
+            "supports_worktree_management" => self.supports_worktree_management == Some(true),
+            _ => false,
+        }
+    }
+
+    /// Returns true when the peer declared the capability required by `R`,
+    /// or when `R` requires no capability gate.
+    pub fn supports<R: ClientRequest>(&self) -> bool {
+        match R::CAPABILITY {
+            None => true,
+            Some(name) => self.has_capability(name),
+        }
+    }
+}
+
+impl UiCapabilities {
+    /// Returns true when the catalogued boolean capability flag `name` is enabled.
+    pub fn has_capability(&self, name: &str) -> bool {
+        match name {
+            "can_open_local_browser" => self.can_open_local_browser == Some(true),
+            "supports_auth_management" => self.supports_auth_management == Some(true),
+            "supports_confirm" => self.supports_confirm == Some(true),
+            "supports_context_usage" => self.supports_context_usage == Some(true),
+            "supports_goals" => self.supports_goals == Some(true),
+            "supports_images" => self.supports_images == Some(true),
+            "supports_markdown" => self.supports_markdown == Some(true),
+            "supports_permission_preflight_events" => self.supports_permission_preflight_events == Some(true),
+            "supports_pick" => self.supports_pick == Some(true),
+            "supports_prompt" => self.supports_prompt == Some(true),
+            "supports_structured_approval" => self.supports_structured_approval == Some(true),
+            "supports_task_progress" => self.supports_task_progress == Some(true),
+            "supports_text_delta" => self.supports_text_delta == Some(true),
+            _ => false,
+        }
+    }
+
+    /// Returns true when the peer declared the capability required by `R`,
+    /// or when `R` requires no capability gate.
+    pub fn supports<R: ServerRequestReply>(&self) -> bool {
+        match R::UI_CAPABILITY {
+            None => true,
+            Some(name) => self.has_capability(name),
+        }
+    }
 }
 
 /// Method markers generated from the catalog.

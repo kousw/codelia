@@ -1,3 +1,4 @@
+import type { ToolCallDisplay, ToolResultDisplay } from "@codelia/shared-types";
 import { stringifyContent } from "../content/stringify";
 import type { BaseMessage, ToolCall } from "../types/llm";
 
@@ -8,6 +9,8 @@ type HostedToolCall = {
 	args: Record<string, unknown>;
 	result: string;
 	isError: boolean;
+	callDisplay: ToolCallDisplay;
+	resultDisplay: ToolResultDisplay;
 };
 
 export type CollectedModelOutput = {
@@ -166,10 +169,16 @@ export const collectModelOutput = (
 				? { sources_count: aggregate.sourcesCount }
 				: {}),
 		};
+		const displayName = aggregate.kind === "x" ? "XSearch" : "WebSearch";
+		const queryDetail = aggregate.queries.length
+			? Array.from(aggregate.queries.join(" | ")).slice(0, 160).join("")
+			: undefined;
+		const isError = aggregate.status === "failed";
+		const resultSummary = queryDetail ?? (isError ? "Failed" : "Summary");
 		hostedToolCalls.push({
 			id: aggregate.id,
 			tool: aggregate.kind === "x" ? "x_search" : "web_search",
-			displayName: aggregate.kind === "x" ? "XSearch" : "WebSearch",
+			displayName,
 			args,
 			result: buildHostedSearchSummary(
 				aggregate.kind,
@@ -177,7 +186,25 @@ export const collectModelOutput = (
 				aggregate.queries,
 				aggregate.sourcesCount,
 			),
-			isError: aggregate.status === "failed",
+			isError,
+			callDisplay: {
+				label: displayName,
+				summary: queryDetail ?? "Summary",
+				target_kind: "query",
+				...(queryDetail ? { target: queryDetail } : {}),
+				category: "web",
+			},
+			resultDisplay: {
+				kind: "web_search",
+				summary: resultSummary,
+				search_kind: aggregate.kind,
+				queries: aggregate.queries,
+				...(typeof aggregate.sourcesCount === "number"
+					? { sources_count: aggregate.sourcesCount }
+					: {}),
+				backend: "hosted",
+				status: aggregate.status,
+			},
 		});
 	}
 

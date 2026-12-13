@@ -8213,6 +8213,53 @@
 				"name"
 			]
 		},
+		"ToolCallCategory": {
+			"type": "string",
+			"enum": [
+				"read",
+				"write",
+				"shell",
+				"todo",
+				"subagent",
+				"web",
+				"mcp",
+				"skill",
+				"image",
+				"other"
+			]
+		},
+		"ToolCallDisplay": {
+			"type": "object",
+			"properties": {
+				"label": {
+					"type": "string"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"target_kind": {
+					"$ref": "#/$defs/ToolCallTargetKind"
+				},
+				"target": {
+					"type": "string"
+				},
+				"badges": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"category": {
+					"$ref": "#/$defs/ToolCallCategory"
+				},
+				"silent": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"label"
+			]
+		},
 		"ToolCallEvent": {
 			"type": "object",
 			"properties": {
@@ -8238,6 +8285,9 @@
 				},
 				"display_name": {
 					"type": "string"
+				},
+				"display": {
+					"$ref": "#/$defs/ToolCallDisplay"
 				}
 			},
 			"required": [
@@ -8278,6 +8328,768 @@
 				"result"
 			]
 		},
+		"ToolCallTargetKind": {
+			"type": "string",
+			"enum": [
+				"command",
+				"file",
+				"url",
+				"query",
+				"task",
+				"mcp",
+				"skill",
+				"artifact",
+				"other"
+			]
+		},
+		"ToolDisplayAgentsFile": {
+			"type": "object",
+			"properties": {
+				"path": {
+					"type": "string"
+				},
+				"reason": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"path",
+				"reason"
+			]
+		},
+		"ToolDisplayPatchFile": {
+			"type": "object",
+			"properties": {
+				"action": {
+					"type": "string",
+					"enum": [
+						"add",
+						"delete",
+						"update",
+						"move"
+					]
+				},
+				"file_path": {
+					"type": "string"
+				},
+				"move_to": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"action",
+				"file_path"
+			]
+		},
+		"ToolDisplayShellTaskItem": {
+			"type": "object",
+			"properties": {
+				"key": {
+					"type": "string"
+				},
+				"state": {
+					"$ref": "#/$defs/ToolDisplayTaskState"
+				},
+				"label": {
+					"type": "string"
+				},
+				"command": {
+					"type": "string"
+				},
+				"failure_message": {
+					"type": "string"
+				},
+				"cancellation_reason": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"key",
+				"state"
+			]
+		},
+		"ToolDisplaySubagentItem": {
+			"type": "object",
+			"properties": {
+				"task_id": {
+					"type": "string"
+				},
+				"name": {
+					"type": "string"
+				},
+				"state": {
+					"$ref": "#/$defs/ToolDisplayTaskState"
+				},
+				"termination_reason": {
+					"type": "string"
+				},
+				"title": {
+					"type": "string"
+				},
+				"failure_message": {
+					"type": "string"
+				},
+				"is_error": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"task_id",
+				"state",
+				"is_error"
+			]
+		},
+		"ToolDisplaySubagentMessage": {
+			"type": "object",
+			"properties": {
+				"message_id": {
+					"type": "string"
+				},
+				"sender": {
+					"type": "string"
+				},
+				"sender_name": {
+					"type": "string"
+				},
+				"recipient": {
+					"type": "string"
+				},
+				"recipient_name": {
+					"type": "string"
+				},
+				"content_preview": {
+					"type": "string"
+				},
+				"truncated": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"message_id",
+				"sender",
+				"recipient",
+				"content_preview"
+			]
+		},
+		"ToolDisplayTaskState": {
+			"type": "string",
+			"enum": [
+				"queued",
+				"running",
+				"completed",
+				"failed",
+				"cancelled"
+			]
+		},
+		"ToolDisplayTodoItem": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string"
+				},
+				"content": {
+					"type": "string"
+				},
+				"active_form": {
+					"type": "string"
+				},
+				"status": {
+					"$ref": "#/$defs/ToolDisplayTodoStatus"
+				},
+				"priority": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				}
+			},
+			"required": [
+				"id",
+				"content",
+				"status",
+				"priority"
+			]
+		},
+		"ToolDisplayTodoStats": {
+			"type": "object",
+			"properties": {
+				"pending": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"in_progress": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"completed": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				}
+			},
+			"required": [
+				"pending",
+				"in_progress",
+				"completed"
+			]
+		},
+		"ToolDisplayTodoStatus": {
+			"type": "string",
+			"enum": [
+				"pending",
+				"in_progress",
+				"completed"
+			]
+		},
+		"ToolResultDisplay": {
+			"oneOf": [
+				{
+					"$ref": "#/$defs/ToolResultDisplayShell"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayShellLogs"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayShellList"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayPermissionDenied"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayDiff"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayTodo"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplaySubagent"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplaySubagentList"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplaySubagentMessages"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayWebSearch"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayWebfetch"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayAgentsResolve"
+				},
+				{
+					"$ref": "#/$defs/ToolResultDisplayGeneric"
+				}
+			],
+			"description": "Structured UI presentation payload for a tool_result event. Absent on legacy history logs.",
+			"x-codelia-tag": "kind"
+		},
+		"ToolResultDisplayAgentsResolve": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "agents_resolve"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"target_path": {
+					"type": "string"
+				},
+				"count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"files": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ToolDisplayAgentsFile"
+					}
+				},
+				"error_message": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"count",
+				"files"
+			]
+		},
+		"ToolResultDisplayDiff": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "diff"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"file_path": {
+					"type": "string"
+				},
+				"language": {
+					"type": "string"
+				},
+				"diff": {
+					"type": "string"
+				},
+				"truncated": {
+					"type": "boolean"
+				},
+				"dry_run": {
+					"type": "boolean"
+				},
+				"files": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ToolDisplayPatchFile"
+					}
+				}
+			},
+			"required": [
+				"kind",
+				"summary"
+			]
+		},
+		"ToolResultDisplayGeneric": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "generic"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"detail_lines": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"truncated": {
+					"type": "boolean"
+				},
+				"silent": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"kind",
+				"summary"
+			]
+		},
+		"ToolResultDisplayPermissionDenied": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "permission_denied"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"reason": {
+					"type": "string"
+				},
+				"category": {
+					"type": "string",
+					"enum": [
+						"denied",
+						"review_held",
+						"clarification_required"
+					]
+				},
+				"preserve_call_summary": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"category"
+			]
+		},
+		"ToolResultDisplayShell": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "shell"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"operation": {
+					"type": "string",
+					"enum": [
+						"run",
+						"status",
+						"wait",
+						"result",
+						"cancel",
+						"stdin_write"
+					]
+				},
+				"key": {
+					"type": "string"
+				},
+				"command": {
+					"type": "string"
+				},
+				"state": {
+					"$ref": "#/$defs/ToolDisplayTaskState"
+				},
+				"exit_code": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"duration_ms": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"detached_wait": {
+					"type": "boolean"
+				},
+				"still_running": {
+					"type": "boolean"
+				},
+				"aborted": {
+					"type": "boolean"
+				},
+				"failure_message": {
+					"type": "string"
+				},
+				"cancellation_reason": {
+					"type": "string"
+				},
+				"stdout_preview": {
+					"type": "string"
+				},
+				"stderr_preview": {
+					"type": "string"
+				},
+				"stdout_truncated": {
+					"type": "boolean"
+				},
+				"stderr_truncated": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"operation"
+			]
+		},
+		"ToolResultDisplayShellList": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "shell_list"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"running_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"tasks": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ToolDisplayShellTaskItem"
+					}
+				},
+				"truncated": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"running_count",
+				"tasks"
+			]
+		},
+		"ToolResultDisplayShellLogs": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "shell_logs"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"key": {
+					"type": "string"
+				},
+				"stream": {
+					"type": "string",
+					"enum": [
+						"stdout",
+						"stderr"
+					]
+				},
+				"source": {
+					"type": "string",
+					"enum": [
+						"live",
+						"cached",
+						"retained"
+					]
+				},
+				"content_preview": {
+					"type": "string"
+				},
+				"truncated": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"stream",
+				"source"
+			]
+		},
+		"ToolResultDisplaySubagent": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "subagent"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"task_id": {
+					"type": "string"
+				},
+				"name": {
+					"type": "string"
+				},
+				"state": {
+					"$ref": "#/$defs/ToolDisplayTaskState"
+				},
+				"termination_reason": {
+					"type": "string"
+				},
+				"title": {
+					"type": "string"
+				},
+				"failure_message": {
+					"type": "string"
+				},
+				"result_preview": {
+					"type": "string"
+				},
+				"result_truncated": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"task_id",
+				"state"
+			]
+		},
+		"ToolResultDisplaySubagentList": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "subagent_list"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"tasks": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ToolDisplaySubagentItem"
+					}
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"tasks"
+			]
+		},
+		"ToolResultDisplaySubagentMessages": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "subagent_messages"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"direction": {
+					"type": "string",
+					"enum": [
+						"sent",
+						"received"
+					]
+				},
+				"messages": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ToolDisplaySubagentMessage"
+					}
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"direction",
+				"messages"
+			]
+		},
+		"ToolResultDisplayTodo": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "todo"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"operation": {
+					"type": "string",
+					"enum": [
+						"read",
+						"new",
+						"append",
+						"patch",
+						"clear"
+					]
+				},
+				"items": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ToolDisplayTodoItem"
+					}
+				},
+				"stats": {
+					"$ref": "#/$defs/ToolDisplayTodoStats"
+				},
+				"next_id": {
+					"type": "string"
+				},
+				"warning": {
+					"type": "string"
+				},
+				"error_detail": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"operation"
+			]
+		},
+		"ToolResultDisplayWebSearch": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "web_search"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"search_kind": {
+					"type": "string",
+					"enum": [
+						"web",
+						"x"
+					]
+				},
+				"queries": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"sources_count": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"backend": {
+					"type": "string"
+				},
+				"status": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"search_kind",
+				"queries"
+			]
+		},
+		"ToolResultDisplayWebfetch": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"const": "webfetch"
+				},
+				"summary": {
+					"type": "string"
+				},
+				"url": {
+					"type": "string"
+				},
+				"status": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"byte_size": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"duration_ms": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991
+				},
+				"truncated": {
+					"type": "boolean"
+				},
+				"title": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"kind",
+				"summary",
+				"url"
+			]
+		},
 		"ToolResultEvent": {
 			"type": "object",
 			"properties": {
@@ -8307,6 +9119,9 @@
 							"type": "null"
 						}
 					]
+				},
+				"display": {
+					"$ref": "#/$defs/ToolResultDisplay"
 				}
 			},
 			"required": [

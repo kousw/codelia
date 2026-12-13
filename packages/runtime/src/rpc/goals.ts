@@ -18,6 +18,7 @@ import { z } from "zod";
 import { mergeSessionModelOverrideIntoMeta } from "../effective-model";
 import type { ReviewUserText } from "../permissions/review-evidence";
 import type { RuntimeState } from "../runtime-state";
+import { clipLine } from "../tools/display-helpers";
 import { notificationMessage, sendRequestResult } from "./protocol";
 import { sendError } from "./transport";
 
@@ -590,15 +591,30 @@ export class GoalController {
 				description:
 					"Read this run's session goal, including its objective, status, recorded tokens, and budget, or get {goal: null} if the run no longer holds the goal reservation.",
 				input: z.object({}),
+				formatCallDisplay: () => ({
+					label: "GetGoal",
+					summary: "read session goal",
+					category: "other",
+				}),
 				execute: async () => {
 					const entry = (await this.store.read(run.goal.session_id)).entry;
 					const goal = entry?.claim?.run_id === run.runId ? entry.goal : null;
+					const displayContent = goal
+						? `Goal (${goal.status.replaceAll("_", " ")})\n${goal.objective}`
+						: "This run no longer holds the goal reservation.";
 					return {
 						type: "json",
 						value: { goal },
-						display_content: goal
-							? `Goal (${goal.status.replaceAll("_", " ")})\n${goal.objective}`
-							: "This run no longer holds the goal reservation.",
+						display_content: displayContent,
+						display: {
+							kind: "generic",
+							summary: goal
+								? `Goal (${goal.status.replaceAll("_", " ")})`
+								: "No active goal reservation",
+							...(goal
+								? { detail_lines: [clipLine(goal.objective, 240)] }
+								: {}),
+						},
 					};
 				},
 			}),
@@ -630,6 +646,11 @@ export class GoalController {
 							"Required for blocked. Reuse the same short key for the same obstacle across runs. Three consecutive goal runs reporting the same key stop the goal.",
 						),
 				}),
+				formatCallDisplay: (args) => ({
+					label: "UpdateGoal",
+					summary: typeof args.status === "string" ? args.status : "update",
+					category: "other",
+				}),
 				execute: (report) => {
 					if (report.status === "blocked" && !report.blocker_key)
 						throw new Error("blocked requires blocker_key");
@@ -643,6 +664,11 @@ export class GoalController {
 							applied_after_successful_finalization: true,
 						},
 						display_content: `${label} report recorded for evaluation after successful finalization.\n${report.evidence}`,
+						display: {
+							kind: "generic",
+							summary: `${label} report recorded`,
+							detail_lines: [clipLine(report.evidence, 240)],
+						},
 					};
 				},
 			}),

@@ -242,7 +242,7 @@ rl.on("line", (line) => {
 			{},
 			createToolContext(),
 		);
-		expect(res).toEqual({ type: "text", text: "ok-alpha" });
+		expect(res).toMatchObject({ type: "text", text: "ok-alpha" });
 
 		await Bun.sleep(100);
 		expect(manager.findCatalogTool("dyn", "beta")?.tool?.toolName).toBe("beta");
@@ -338,7 +338,7 @@ rl.on("line", (line) => {
 		await manager.start();
 		expect(
 			await manager.invokeTool("crashy", "echo", {}, createToolContext()),
-		).toEqual({ type: "text", text: "boot=1" });
+		).toMatchObject({ type: "text", text: "boot=1" });
 
 		// Trigger unexpected exit.
 		await manager.invokeTool("crashy", "crash_now", {}, createToolContext());
@@ -348,7 +348,7 @@ rl.on("line", (line) => {
 		// Next call automatically reconnects and succeeds on boot=2.
 		expect(
 			await manager.invokeTool("crashy", "echo", {}, createToolContext()),
-		).toEqual({ type: "text", text: "boot=2" });
+		).toMatchObject({ type: "text", text: "boot=2" });
 		expect(manager.list("loaded").servers[0]?.state).toBe("ready");
 	});
 
@@ -457,7 +457,7 @@ rl.on("line", (line) => {
 				{},
 				createToolContext(),
 			);
-			expect(result).toEqual({ type: "text", text: "pong:sess-2" });
+			expect(result).toMatchObject({ type: "text", text: "pong:sess-2" });
 			expect(seenMethods.filter((m) => m === "initialize")).toHaveLength(2);
 
 			// Verify McpHttpError without session id is NOT treated as session-expired.
@@ -785,7 +785,7 @@ rl.on("line", (line) => {
 			await expect(manager.reload({ serverId: "slow" })).rejects.toBeInstanceOf(
 				McpServerBusyError,
 			);
-			expect(await pendingCall).toEqual({ type: "text", text: "done" });
+			expect(await pendingCall).toMatchObject({ type: "text", text: "done" });
 			// After call completes, reload succeeds cleanly.
 			const after = await manager.reload({ serverId: "slow" });
 			expect(after.reloaded).toEqual(["slow"]);

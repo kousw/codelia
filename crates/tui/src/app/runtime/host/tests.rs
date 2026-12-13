@@ -365,7 +365,11 @@ fn task_list_rejects_active_unknown_or_failed_checks() {
         Some(RpcResponse {
             id: response.id,
             result: None,
-            error: Some(json!({"code":-32603, "message":"fixture error"})),
+            error: Some(crate::protocol::RpcError {
+                code: -32603,
+                message: "fixture error".into(),
+                data: None,
+            }),
         }),
         None,
     );

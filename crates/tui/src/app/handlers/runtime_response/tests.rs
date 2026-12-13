@@ -859,22 +859,34 @@ fn stale_client_tool_cancel_leaves_active_choice_untouched() {
 fn subagent_failure_replaces_wait_header_with_named_failure() {
     with_runtime_tx(|tx| {
         let mut app = AppState::default();
-        app.push_line(LogKind::ToolCall, "Wait for agent: 13c77088");
+        app.push_line(LogKind::ToolCall, "AgentWait: 13c77088");
         app.pending_component_lines.insert(
             tool_component_key(UNKNOWN_RUN_SCOPE, "wait-1"),
             LogComponentSpan::single(0),
         );
-        let parsed = parse_runtime_output(&json!({
-            "method":"agent.event", "params":{"event":{
-                "type":"tool_result", "tool":"task_wait", "tool_call_id":"wait-1",
-                "is_error":false,
-                "result":{"name":"MapleScope3", "state":"failed", "termination_reason":"execution_error", "failure_message":"Model session is missing"}
-            }}
-        }).to_string());
+        let parsed = parse_runtime_output(
+            &json!({
+                "method":"agent.event", "params":{"event":{
+                    "type":"tool_result", "tool":"task_wait", "tool_call_id":"wait-1",
+                    "is_error":true,
+                    "result":"{}",
+                    "display":{
+                        "kind":"subagent",
+                        "summary":"MapleScope3 failed (execution_error)",
+                        "task_id":"13c77088",
+                        "name":"MapleScope3",
+                        "state":"failed",
+                        "termination_reason":"execution_error",
+                        "failure_message":"Model session is missing"
+                    }
+                }}
+            })
+            .to_string(),
+        );
         assert!(apply_runtime_msg(&mut app, parsed, tx));
         assert_eq!(
             app.log[0].plain_text(),
-            "✖ Agent: MapleScope3 — failed (execution_error)"
+            "✖ Agent: MapleScope3 failed (execution_error)"
         );
         assert_eq!(app.log[1].plain_text(), "  Model session is missing");
     });
@@ -900,13 +912,17 @@ fn shell_tool_result_replaces_pending_shell_call_with_fallback_summary() {
                         "tool": "shell",
                         "tool_call_id": "shell-result-1",
                         "is_error": false,
-                        "result": {
+                        "result": "{}",
+                        "display": {
+                            "kind": "shell",
+                            "summary": "exit 0 (12ms)",
+                            "operation": "run",
                             "key": "shell-1234abcd",
                             "command": "git status --short",
                             "state": "completed",
                             "exit_code": 0,
                             "duration_ms": 12,
-                            "stdout": " M crates/tui/src/app/runtime/parser.rs"
+                            "stdout_preview": " M crates/tui/src/app/runtime/parser.rs"
                         }
                     }
                 }
@@ -917,7 +933,7 @@ fn shell_tool_result_replaces_pending_shell_call_with_fallback_summary() {
         assert!(apply_runtime_msg(&mut app, parsed, tx));
         assert_eq!(
             app.log[0].plain_text(),
-            "✔ Shell: git status --short (12 ms)"
+            "✔ Shell: git status --short — exit 0 (12ms)"
         );
         assert_eq!(app.log[0].spans()[0].kind, LogKind::ToolResult);
         assert_eq!(app.log[0].spans()[2].kind, LogKind::ToolCall);
@@ -932,15 +948,19 @@ fn shell_tool_result_replaces_pending_shell_call_with_fallback_summary() {
 #[test]
 fn denied_shell_reports_reason_once_and_preserves_safe_call_context() {
     with_runtime_tx(|tx| {
-        for (command, reason, expected_header) in [
+        for (command, summary, reason, preserve_call_summary, expected_header) in [
             (
                 "git status --short",
-                "review_unavailable: The review request timed out.",
+                "Auto approve could not decide",
+                "The review request timed out.",
+                true,
                 "✖ Shell: git status --short",
             ),
             (
                 "echo mock-credential",
-                "review_evidence_credential: The review evidence matches a credential detector. Evidence location: command arguments.",
+                "Shell: command held before review",
+                "The review evidence matches a credential detector.",
+                false,
                 "✖ Shell: command held before review",
             ),
         ] {
@@ -949,7 +969,14 @@ fn denied_shell_reports_reason_once_and_preserves_safe_call_context() {
                 "method": "agent.event",
                 "params": { "event": {
                     "type": "tool_call", "tool": "shell", "tool_call_id": "shell-1",
-                    "args": { "command": command }
+                    "args": { "command": command },
+                    "display": {
+                        "label": "Shell",
+                        "summary": command,
+                        "target_kind": "command",
+                        "target": command,
+                        "category": "shell"
+                    }
                 }}
             });
             let result = json!({
@@ -957,7 +984,14 @@ fn denied_shell_reports_reason_once_and_preserves_safe_call_context() {
                 "params": { "event": {
                     "type": "tool_result", "tool": "shell", "tool_call_id": "shell-1",
                     "is_error": true,
-                    "result": format!("Permission denied: {reason} Do not repeat this request without new evidence or updated instructions. Otherwise report the blocker.")
+                    "result": format!("Permission denied: {reason}"),
+                    "display": {
+                        "kind": "permission_denied",
+                        "summary": summary,
+                        "reason": reason,
+                        "category": "review_held",
+                        "preserve_call_summary": preserve_call_summary
+                    }
                 }}
             });
 
@@ -968,8 +1002,51 @@ fn denied_shell_reports_reason_once_and_preserves_safe_call_context() {
 
             assert_eq!(app.log.len(), 2);
             assert_eq!(app.log[0].plain_text(), expected_header);
-            assert_eq!(app.log[1].plain_text(), format!("  {reason}"));
+            let expected_detail = if preserve_call_summary {
+                format!("  {summary}: {reason}")
+            } else {
+                format!("  {reason}")
+            };
+            assert_eq!(app.log[1].plain_text(), expected_detail);
         }
+
+        // Preserved permission_denied without a reason still shows the category summary.
+        let mut app = AppState::default();
+        let call = json!({
+            "method": "agent.event",
+            "params": { "event": {
+                "type": "tool_call", "tool": "write", "tool_call_id": "write-1",
+                "args": { "file_path": "src/a.ts" },
+                "display": {
+                    "label": "Write",
+                    "summary": "src/a.ts",
+                    "target_kind": "file",
+                    "target": "src/a.ts",
+                    "category": "write"
+                }
+            }}
+        });
+        let result = json!({
+            "method": "agent.event",
+            "params": { "event": {
+                "type": "tool_result", "tool": "write", "tool_call_id": "write-1",
+                "is_error": true,
+                "result": "Permission denied",
+                "display": {
+                    "kind": "permission_denied",
+                    "summary": "Permission denied",
+                    "category": "denied",
+                    "preserve_call_summary": true
+                }
+            }}
+        });
+        for event in [call, result] {
+            let parsed = parse_runtime_output(&event.to_string());
+            assert!(apply_runtime_msg(&mut app, parsed, tx));
+        }
+        assert_eq!(app.log.len(), 2);
+        assert_eq!(app.log[0].plain_text(), "✖ Write: src/a.ts");
+        assert_eq!(app.log[1].plain_text(), "  Permission denied");
     });
 }
 
@@ -993,12 +1070,12 @@ fn webfetch_tool_result_replaces_pending_call_with_fallback_summary() {
                         "tool": "webfetch",
                         "tool_call_id": "webfetch-result-1",
                         "is_error": false,
-                        "result": {
-                            "url": "https://www.google.com",
-                            "final_url": "https://www.google.com/",
+                        "result": "{}",
+                        "display": {
+                            "kind": "webfetch",
+                            "summary": "www.google.com (200, 48.8 KB, 227ms, truncated)",
+                            "url": "www.google.com",
                             "status": 200,
-                            "output_format": "text",
-                            "content": "Google",
                             "byte_size": 50000,
                             "duration_ms": 227,
                             "truncated": true
@@ -1012,7 +1089,7 @@ fn webfetch_tool_result_replaces_pending_call_with_fallback_summary() {
         assert!(apply_runtime_msg(&mut app, parsed, tx));
         assert_eq!(
             app.log[0].plain_text(),
-            "✔ WebFetch: www.google.com/ (49 KB, 227 ms, truncated)"
+            "✔ WebFetch: www.google.com (200, 48.8 KB, 227ms, truncated)"
         );
         assert_eq!(app.log[0].kind(), LogKind::ToolResult);
         assert_eq!(app.log[0].spans()[0].kind, LogKind::ToolResult);
@@ -1041,7 +1118,11 @@ fn non_shell_tool_result_keeps_existing_summary_and_only_adds_status_icon() {
                         "tool": "read",
                         "tool_call_id": "read-result-1",
                         "is_error": false,
-                        "result": "first line\nsecond line"
+                        "result": "first line\nsecond line",
+                        "display": {
+                            "kind": "generic",
+                            "summary": "Read 2 lines (1-2)"
+                        }
                     }
                 }
             })
@@ -1055,10 +1136,150 @@ fn non_shell_tool_result_keeps_existing_summary_and_only_adds_status_icon() {
 }
 
 #[test]
+fn generic_error_and_non_shell_denial_preserve_call_summary_and_show_reason() {
+    with_runtime_tx(|tx| {
+        let mut app = AppState::default();
+        let read_call = parse_runtime_output(
+            &json!({
+                "method": "agent.event",
+                "params": {
+                    "event": {
+                        "type": "tool_call",
+                        "tool": "read",
+                        "tool_call_id": "read-err-1",
+                        "args": { "file_path": "missing.ts" },
+                        "display": { "label": "Read", "summary": "missing.ts", "target_kind": "file", "target": "missing.ts", "category": "read" }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        let read_err = parse_runtime_output(
+            &json!({
+                "method": "agent.event",
+                "params": {
+                    "event": {
+                        "type": "tool_result",
+                        "tool": "read",
+                        "tool_call_id": "read-err-1",
+                        "is_error": true,
+                        "result": "File not found: missing.ts",
+                        "display": { "kind": "generic", "summary": "File not found: missing.ts" }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert!(apply_runtime_msg(&mut app, read_call, tx));
+        assert!(apply_runtime_msg(&mut app, read_err, tx));
+        assert_eq!(app.log[0].plain_text(), "✖ Read: missing.ts");
+        assert_eq!(app.log[1].plain_text(), "  File not found: missing.ts");
+        assert_eq!(app.log[1].kind(), LogKind::Error);
+
+        let write_call = parse_runtime_output(
+            &json!({
+                "method": "agent.event",
+                "params": {
+                    "event": {
+                        "type": "tool_call",
+                        "tool": "write",
+                        "tool_call_id": "write-deny-1",
+                        "args": { "file_path": "src/a.ts" },
+                        "display": { "label": "Write", "summary": "src/a.ts", "target_kind": "file", "target": "src/a.ts", "category": "write" }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        let write_deny = parse_runtime_output(
+            &json!({
+                "method": "agent.event",
+                "params": {
+                    "event": {
+                        "type": "tool_result",
+                        "tool": "write",
+                        "tool_call_id": "write-deny-1",
+                        "is_error": true,
+                        "result": "Permission denied: User denied",
+                        "display": {
+                            "kind": "permission_denied",
+                            "summary": "Permission denied",
+                            "reason": "User denied",
+                            "category": "denied",
+                            "preserve_call_summary": true
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert!(apply_runtime_msg(&mut app, write_call, tx));
+        assert!(apply_runtime_msg(&mut app, write_deny, tx));
+
+        let search_call = parse_runtime_output(
+            &json!({
+                "method": "agent.event",
+                "params": {
+                    "event": {
+                        "type": "tool_call",
+                        "tool": "search",
+                        "tool_call_id": "search-1",
+                        "args": { "query": "rust" },
+                        "display": { "label": "Search", "summary": "rust", "target_kind": "query", "target": "rust", "category": "web" }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        let search_res = parse_runtime_output(
+            &json!({
+                "method": "agent.event",
+                "params": {
+                    "event": {
+                        "type": "tool_result",
+                        "tool": "search",
+                        "tool_call_id": "search-1",
+                        "is_error": false,
+                        "result": "{}",
+                        "display": {
+                            "kind": "web_search",
+                            "summary": "rust (3 results)",
+                            "search_kind": "web",
+                            "queries": ["rust"],
+                            "sources_count": 3
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert!(apply_runtime_msg(&mut app, search_call, tx));
+        assert!(apply_runtime_msg(&mut app, search_res, tx));
+
+        let non_empty_lines: Vec<String> = app
+            .log
+            .iter()
+            .map(LogLine::plain_text)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            non_empty_lines,
+            vec![
+                "✖ Read: missing.ts",
+                "  File not found: missing.ts",
+                "✖ Write: src/a.ts",
+                "  Permission denied: User denied",
+                "✔ WebSearch: rust (3 results)",
+            ]
+        );
+    });
+}
+
+#[test]
 fn apply_patch_tool_result_suppresses_duplicate_diff_after_permission_preview() {
     with_runtime_tx(|tx| {
         let mut app = AppState::default();
-        app.push_line(LogKind::ToolCall, "ApplyPatch: 1 file(s)");
+        app.push_line(LogKind::ToolCall, "ApplyPatch: 1 file");
         app.pending_component_lines.insert(
             tool_component_key(UNKNOWN_RUN_SCOPE, "tool-apply-1"),
             LogComponentSpan::single(0),
@@ -1071,12 +1292,30 @@ fn apply_patch_tool_result_suppresses_duplicate_diff_after_permission_preview() 
         let preview_len = app.log.len();
 
         let result = parse_runtime_output(
-            r#"{"method":"agent.event","params":{"event":{"type":"tool_result","tool":"apply_patch","tool_call_id":"tool-apply-1","result":{"summary":"Applied patch to 1 file(s)","diff":"--- a/demo.txt\n+++ b/demo.txt\n@@ -1 +1 @@\n-old line\n+new line"}}}}"#,
+            &json!({
+                "method": "agent.event",
+                "params": {
+                    "event": {
+                        "type": "tool_result",
+                        "tool": "apply_patch",
+                        "tool_call_id": "tool-apply-1",
+                        "is_error": false,
+                        "result": "{}",
+                        "display": {
+                            "kind": "diff",
+                            "summary": "Applied patch to 1 file(s)",
+                            "file_path": "demo.txt",
+                            "diff": "--- a/demo.txt\n+++ b/demo.txt\n@@ -1 +1 @@\n-old line\n+new line"
+                        }
+                    }
+                }
+            })
+            .to_string(),
         );
         assert!(apply_runtime_msg(&mut app, result, tx));
 
         assert_eq!(app.log.len(), preview_len);
-        assert_eq!(app.log[0].plain_text(), "✔ ApplyPatch: 1 file(s)");
+        assert_eq!(app.log[0].plain_text(), "✔ ApplyPatch: 1 file");
         assert_eq!(
             app.log
                 .iter()

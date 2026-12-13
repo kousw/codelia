@@ -433,18 +433,20 @@ describe("file tools preserve non-ENOENT errors without swallowing", () => {
 				JSON.stringify({ file_path: "missing.txt" }),
 				createToolContext(),
 			);
-			expect(missingRead).toEqual({
+			expect(missingRead).toMatchObject({
 				type: "text",
 				text: "File not found: missing.txt",
+				display_is_error: true,
 			});
 
 			const missingReadLine = await readLineTool.executeRaw(
 				JSON.stringify({ file_path: "missing.txt", line_number: 1 }),
 				createToolContext(),
 			);
-			expect(missingReadLine).toEqual({
+			expect(missingReadLine).toMatchObject({
 				type: "text",
 				text: "File not found: missing.txt",
+				display_is_error: true,
 			});
 
 			const realStat = fs.stat.bind(fs);

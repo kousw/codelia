@@ -930,10 +930,11 @@ mod tests {
             *value,
             json!({"jsonrpc":"2.0","id":"id-1","method":"tool.call","params":{"name":"todo_read","arguments":{}}})
         );
-        assert_eq!(
-            format!("{value}\n"),
-            crate::protocol::request_line::<ToolCall>(&id, &params)
-        );
+        let request_line = crate::protocol::request_line::<ToolCall>(&id, &params);
+        assert!(request_line.ends_with('\n'));
+        let parsed: serde_json::Value =
+            serde_json::from_str(request_line.trim_end_matches('\n')).expect("valid JSON line");
+        assert_eq!(*value, parsed);
     }
 
     #[test]

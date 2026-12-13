@@ -34,8 +34,9 @@ Goals:
 
 Non-goals:
 
-- Typing `tool_result.result` (a display string the TUI parses per tool),
-  `tool_call.args`, client tool definitions, or other declared JSON extension
+- Typing raw `tool_result.result` or `tool_call.args` payloads (structured UI
+  rendering uses the typed optional `tool_call.display` / `tool_result.display`
+  fields instead), client tool definitions, or other declared JSON extension
   points. They stay `unknown` / `serde_json::Value`.
 - Capability negotiation, ordering, timeouts, retries, replay and UI state
   transitions. Generated code covers structure only.

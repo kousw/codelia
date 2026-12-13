@@ -289,7 +289,11 @@ mod tests {
             RpcResponse {
                 id: "request".into(),
                 result: None,
-                error: Some(json!({"code": -32004, "message": "session not found"})),
+                error: Some(crate::protocol::RpcError {
+                    code: -32004,
+                    message: "session not found".into(),
+                    data: None,
+                }),
             }
         ));
     }
@@ -671,7 +675,11 @@ mod tests {
                 RpcResponse {
                     id: "request".to_string(),
                     result: None,
-                    error: Some(json!({"code": -32001, "message": "runtime busy"})),
+                    error: Some(crate::protocol::RpcError {
+                        code: -32001,
+                        message: "runtime busy".into(),
+                        data: None,
+                    }),
                 },
             );
             assert_eq!(app.pending_prompt_queue.len(), 2);
@@ -718,7 +726,11 @@ mod tests {
                 RpcResponse {
                     id: "error".to_string(),
                     result: None,
-                    error: Some(json!({"code": -32000, "message": "internal runtime error"})),
+                    error: Some(crate::protocol::RpcError {
+                        code: -32000,
+                        message: "internal runtime error".into(),
+                        data: None,
+                    }),
                 },
                 RpcResponse {
                     id: "missing-result".to_string(),

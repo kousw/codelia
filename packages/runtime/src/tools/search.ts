@@ -1,6 +1,7 @@
 import type { Tool } from "@codelia/core";
 import { defineTool } from "@codelia/core";
 import { z } from "zod";
+import { clipLine, jsonResult, textResult } from "./display-helpers";
 
 type SearchBackend = "ddg" | "brave";
 
@@ -224,6 +225,20 @@ export const createSearchTool = (options: SearchToolOptions): Tool =>
 				.optional()
 				.describe("Optional allowlist of domains."),
 		}),
+		formatCallDisplay: (args) => {
+			const query = typeof args.query === "string" ? args.query.trim() : "";
+			return {
+				label: "Search",
+				...(query
+					? {
+							summary: clipLine(query, 160),
+							target: clipLine(query, 160),
+							target_kind: "query" as const,
+						}
+					: {}),
+				category: "web",
+			};
+		},
 		execute: async (input, ctx) => {
 			if (ctx.signal?.aborted) {
 				throw createSearchAbortError();
@@ -248,7 +263,19 @@ export const createSearchTool = (options: SearchToolOptions): Tool =>
 				} else {
 					const apiKey = process.env[options.braveApiKeyEnv]?.trim();
 					if (!apiKey) {
-						return `Missing ${options.braveApiKeyEnv} for brave backend.`;
+						const message = `Missing ${options.braveApiKeyEnv} for brave backend.`;
+						return textResult(
+							message,
+							{
+								kind: "web_search",
+								summary: clipLine(message, 200),
+								search_kind: "web",
+								queries: [clipLine(input.query, 160)],
+								backend,
+								status: "error",
+							},
+							true,
+						);
 					}
 					results = await runBraveSearch(
 						input.query,
@@ -258,20 +285,43 @@ export const createSearchTool = (options: SearchToolOptions): Tool =>
 						requestSignal.signal,
 					);
 				}
-				return {
-					query: input.query,
-					backend,
-					count: results.length,
-					results,
-				};
+				const queryClip = clipLine(input.query, 160);
+				return jsonResult(
+					{
+						query: input.query,
+						backend,
+						count: results.length,
+						results,
+					},
+					{
+						kind: "web_search",
+						summary: `${queryClip} (${results.length} result${results.length === 1 ? "" : "s"})`,
+						search_kind: "web",
+						queries: [queryClip],
+						sources_count: results.length,
+						backend,
+						status: "completed",
+					},
+				);
 			} catch (error) {
 				if (!requestSignal.isTimedOut() && ctx.signal?.aborted) {
 					throw createSearchAbortError();
 				}
-				if (requestSignal.isTimedOut()) {
-					return `Error running search: timed out after ${timeoutMs}ms`;
-				}
-				return `Error running search: ${String(error)}`;
+				const message = requestSignal.isTimedOut()
+					? `Error running search: timed out after ${timeoutMs}ms`
+					: `Error running search: ${String(error)}`;
+				return textResult(
+					message,
+					{
+						kind: "web_search",
+						summary: clipLine(message, 200),
+						search_kind: "web",
+						queries: [clipLine(input.query, 160)],
+						backend,
+						status: "error",
+					},
+					true,
+				);
 			} finally {
 				requestSignal.cleanup();
 			}

@@ -292,10 +292,7 @@ pub(crate) fn select_sandbox_picker(
 
 pub(crate) fn handle_sandbox_set_response(app: &mut AppState, response: RpcResponse) {
     if let Some(error) = response.error {
-        if let Some(data) = error
-            .get("data")
-            .and_then(|raw| serde_json::from_value::<SandboxSetErrorData>(raw.clone()).ok())
-        {
+        if let Ok(Some(data)) = error.decode_data::<SandboxSetErrorData>("sandbox.set") {
             let kind = if matches!(data.reason, SandboxSetErrorDataReason::AlreadyEffective) {
                 LogKind::Status
             } else {
@@ -456,11 +453,11 @@ mod tests {
             RpcResponse {
                 id: "2".into(),
                 result: None,
-                error: Some(json!({
-                    "code": -32602,
-                    "message": "rejected",
-                    "data": { "reason": "cli_override" }
-                })),
+                error: Some(crate::protocol::RpcError {
+                    code: -32602,
+                    message: "rejected".into(),
+                    data: Some(json!({ "reason": "cli_override" })),
+                }),
             },
         );
         assert!(app
