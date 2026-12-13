@@ -2,7 +2,7 @@
 
 Status: `Mixed` — Phase 1–3 implemented (`2025-11-25` / `2025-06-18` HTTP+OAuth, sandboxed stdio, Tools, CLI/TUI, deferred tool discovery via `tool_search` + `mcp_call`, dynamic `mcp.reload`/reconnect/`notifications/tools/list_changed`, and server-scoped MCP permission rules); Phase 4–5 roadmap planned (Resources/Prompts, and `2026-07-28` dual-era stateless core & MRTR Elicitation).
 
-Last reviewed: 2026-12-09.
+Last reviewed: 2026-12-13.
 
 This document defines Codelia's contract as an **MCP Host** consuming external MCP servers. Exposing Codelia itself as an MCP server is out of scope.
 
@@ -37,7 +37,7 @@ Current Codelia runtime negotiates `2025-11-25` (with `2025-06-18` compatibility
 | **Server discovery (`server/discover`)** | N/A | Required core | `Planned` | Phase 5 (single-roundtrip version/capability probe + dual-era fallback) |
 | **List/discovery caching (`ttlMs`, `cacheScope`)** | N/A | Core | `Planned` | Phase 5 |
 | **Request cancellation (`notifications/cancelled`)** | Core | Core | `Implemented` | `packages/runtime/src/mcp/http-client.ts`, `stdio-client.ts`, `jsonrpc.ts` |
-| **Tools (`tools/list`, `tools/call`)** | Core | Core | `Implemented` (text results; multimodal tracked in `#45`) | `packages/runtime/src/mcp/tooling.ts` |
+| **Tools (`tools/list`, `tools/call`)** | Core | Core | `Implemented` (text & bounded multimodal results) | `packages/runtime/src/mcp/tooling.ts` |
 | **Resources (`resources/list`, `templates/list`, `read`)** | Core | Core (+ `ttlMs` / `cacheScope`) | `Planned` | Phase 4 ([`future-tools.md`](./future-tools.md)) |
 | **Prompts (`prompts/list`, `prompts/get`)** | Core | Core (+ `ttlMs` / `cacheScope`) | `Planned` | Phase 4 |
 | **Elicitation (structured user input)** | Stateful server→client request | Core via **MRTR (`SEP-2322`)** (`input_required` + `requestState`) | `Planned` | Phase 5 (target MRTR path; map onto cross-host `request_user_input` / `InteractionRegistry`) |
@@ -141,10 +141,7 @@ codelia mcp auth <list|set|clear> ...
 - **Shutdown**:
   - Runtime stdin EOF, signals, and `beforeExit` idempotently close MCP clients, abort in-flight HTTP/OAuth requests, and terminate POSIX `stdio` process groups (TERM → bounded KILL) or Windows trees (`taskkill /T /F`).
 
-### 3.4 Current Limitations & Tracked Defects
-- **Tracked bugs** (being fixed in `#36` and `#45`):
-  - `#36`: `McpManager.start()` OAuth-capable re-start can leak existing clients without closing them; `clientInfo.version` is hardcoded `"0.1.0"`.
-  - `#45`: `toolResultToText()` stringifies multimodal MCP tool results (`image`, `audio`, embedded `resource`) via `JSON.stringify` instead of preserving supported multimodal `ContentPart`s.
+### 3.4 Current Limitations
 - **Architectural limits** (addressed in Phase 4–5 below):
   - Tools-only client (`capabilities: {}`); no Resources, Prompts, or Elicitation.
   - Subagents exclude all MCP tools by default.
@@ -185,7 +182,7 @@ Sequencing prioritizes **immediate everyday value** (context/cache efficiency + 
    - Detect server `capabilities.resources` and expose dedicated runtime tools:
      - `list_mcp_resources` (paginated, server filter)
      - `list_mcp_resource_templates`
-     - `read_mcp_resource` (bounded bytes/chars, spillover to `ToolOutputCacheStore`, multimodal image support matching `#45` policy, untrusted data framing)
+     - `read_mcp_resource` (bounded bytes/chars, spillover to `ToolOutputCacheStore`, multimodal image support matching the MCP multimodal tool-result budget policy, untrusted data framing)
    - Keep resource reads subject to Codelia permission policy (distinct from local filesystem reads because remote/external servers cross trust boundaries).
 2. **MCP Prompts (User-Driven)**
    - Detect server `capabilities.prompts` and expose `prompts/list` + `prompts/get` via runtime RPCs so TUI/Desktop/CLI users can discover and explicitly insert server prompts (e.g., via picker or slash invocation) rather than letting the model blindly auto-execute untrusted prompt templates.

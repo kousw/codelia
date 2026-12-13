@@ -109,7 +109,7 @@ Common commands:
 - `/update` — see the installed CLI version and cached update candidate, or change how updates are handled on future launches
 - `/context [brief]` — inspect current context state
 - `/skills [query]` — browse skills
-- `/mcp [server-id]` — inspect loaded MCP servers
+- `/mcp [server-id | configured | reload [server-id]]` — inspect loaded or configured MCP servers, or reload servers at runtime
 - `/logout [provider]` — sign out of all providers, or only the named provider, after confirmation
 
 Type `/theme` with no argument to open the picker, or use a name such as `/theme rose` to apply and save a theme directly.

@@ -4,7 +4,7 @@ This directory contains maintainer-facing product and architecture contracts.
 Use this index to find the canonical document and to distinguish implemented
 behavior from proposals before changing code.
 
-Last reviewed: 2026-12-09.
+Last reviewed: 2026-12-13.
 
 ## Status labels
 
@@ -92,7 +92,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | Document | Status | Purpose |
 | --- | --- | --- |
 | [`auth.md`](./auth.md) | Mixed | Implemented auth flows and planned work |
-| [`session-store.md`](./session-store.md) | Implemented | Original messages, active context, event compression, opt-in dumps and independent usage |
+| [`session-store.md`](./session-store.md) | Implemented | Original messages, active context, event compression, opt-in dumps, independent usage, permanent `session.delete`, and read-only `session.get` |
 | [`conversation-archive.md`](./conversation-archive.md) | Implemented | Original-message journal, active checkpoints and autonomous retrieval |
 | [`llm-call-diagnostics.md`](./llm-call-diagnostics.md) | Implemented | Always-on `run.metrics`/`run.summary`, `telemetry.get`, `Alt+T`/`Alt+P`/`/stats` telemetry UI, and `--diagnostics` transcript expansion |
 | [`langfuse-observability.md`](./langfuse-observability.md) | Proposed | Optional Langfuse tracing |
@@ -113,7 +113,7 @@ Provider-specific transport, serialization, and error contracts live together in
 | [`tui-owned-text-selection.md`](./tui-owned-text-selection.md) | Partial | Implemented visible-log drag selection/native+WSL copy, with OSC 52 and auto-scroll deferred |
 | [`tui-render-state-machine.md`](./tui-render-state-machine.md) | Mixed | Rendering state, inline scrollback validation boundary, and migration target |
 | [`tui-distribution.md`](./tui-distribution.md) | Mixed | Current and planned TUI packaging |
-| [`self-update.md`](./self-update.md) | Implemented | Background npm dist-tag checks, in-place global npm self-update, `codelia update [--check]`, and TUI startup notices |
+| [`self-update.md`](./self-update.md) | Implemented | Background npm dist-tag and standalone GitHub Release checks, in-place npm and standalone archive self-update, `codelia update [--check]`, and TUI startup notices / `/update` |
 | [`tui-bang-shell-mode.md`](./tui-bang-shell-mode.md) | Partial | Implemented phase-1 bang shell mode |
 | [`input-attachments.md`](./input-attachments.md) | Partial | Clipboard file import, transfer, session-owned originals and bounded reads. Native platform acceptance and format-specific readers remain open |
 | [`tui-input-queueing.md`](./tui-input-queueing.md) | Implemented | Local in-memory prompt FIFO and queue commands |

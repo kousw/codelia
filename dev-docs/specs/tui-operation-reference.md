@@ -46,6 +46,7 @@ Slash commands available in composer (`crates/tui/src/app/state/ui/composer.rs`)
 - `/context [brief]`: call `context.inspect`
 - `/skills [query] [all|repo|user] [--reload] [--scope <all|repo|user>]`: open skills picker
 - `/theme [theme-name]`: open the theme picker or save a TUI theme directly
+- `/indicator [<pattern> [color [layout]]]`: open the local run-indicator gallery (`F4`) or apply a pattern, accent color (`theme` or theme name), and layout (`classic` / `live` / `timer` / `console`) atomically for this TUI process
 - `/mcp [server-id | configured | reload [server-id]]`: call `mcp.list` (`scope="loaded"` by default, or `scope="configured"` with `configured`, optionally showing one server's detail), or call `mcp.reload` to reload all or one MCP server
 - `/logout [provider]`: send `auth.logout(clear_session=true, provider?)`; runtime confirms before clearing all saved credentials or only the named entry. A scoped logout preserves sessions using another provider. Named requests require `supports_scoped_logout` to prevent older runtimes from treating them as all-provider logout.
 - `/worktree [list|create|remove|prune]`: open the worktree panel to inspect, create, remove, or prune checkouts on the connected runtime. Explicit commands include `/worktree create [name] [--detach] [--base <ref>]`, `/worktree remove <target> [--force]`, and `/worktree prune`. [Worktree RPCs](./ui-protocol.md#524-operator-worktree-management-worktree)

@@ -5,7 +5,8 @@
 - **Status**: `Advisory / Optional Candidates` (**not a mandatory implementation contract or committed roadmap**)
 - **Baseline**: Reviewed against `2c2abc11` (`v0.1.92` codebase + 2026-11-28 docs cleanup) and aligned with `d611d915` (`v0.1.93`, Electrobun spec removed, managed Git worktrees replacing legacy lane)
 - **Purpose**: Record verified architectural observations and optional refactoring candidates together with concrete decision criteria (what is worth doing now, what to fold into related feature work, and what to defer until explicit requirements or measurements justify it).
-- **Separation from bugs**: Verified bugs (19 items) from the same review are tracked separately as GitHub Issues [#34](https://github.com/kousw/codelia/issues/34)–[#38](https://github.com/kousw/codelia/issues/38) and are outside the optional scope of this document.
+- **Separation from bugs**: Verified bugs (19 items) from the same review were tracked separately as GitHub Issues [#34](https://github.com/kousw/codelia/issues/34)–[#38](https://github.com/kousw/codelia/issues/38) and are outside the optional scope of this document.
+- **Status update (2026-12-13)**: All five bug issues (`#34`–`#38`, including Tier A `send_tracked_rpc` in `#37`) have been resolved and closed (`#61`, `#63`, `#66`, `#68`, `#78`), and standalone `bun build --compile` distribution with unified `crates/helper` (`#48`, `#55`) is now implemented alongside npm distribution. Remaining Tier A candidates are `crates/protocol` hardening and breaking the 1-function `storage -> core` runtime edge.
 
 ### Maintainer Stance (as of 2026-11-28)
 
