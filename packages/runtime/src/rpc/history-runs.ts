@@ -39,6 +39,11 @@ const parseRunHeader = (headerLine: string): RunHeader | null => {
 	}
 };
 
+const isMissingPathError = (error: unknown): boolean => {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+};
+
 const readFirstLine = async (filePath: string): Promise<string | null> => {
 	for await (const line of readRunLogLines(filePath)) return line;
 	return null;
@@ -70,7 +75,10 @@ const collectRunCandidates = async (
 				withFileTypes: true,
 				encoding: "utf8",
 			})) as Dirent[];
-		} catch {
+		} catch (error) {
+			if (!isMissingPathError(error)) {
+				log(`session run log scan error (${yearPath}): ${String(error)}`);
+			}
 			continue;
 		}
 		for (const monthEntry of monthEntries) {
@@ -83,7 +91,10 @@ const collectRunCandidates = async (
 					withFileTypes: true,
 					encoding: "utf8",
 				})) as Dirent[];
-			} catch {
+			} catch (error) {
+				if (!isMissingPathError(error)) {
+					log(`session run log scan error (${monthPath}): ${String(error)}`);
+				}
 				continue;
 			}
 			for (const dayEntry of dayEntries) {
@@ -96,7 +107,10 @@ const collectRunCandidates = async (
 						withFileTypes: true,
 						encoding: "utf8",
 					})) as Dirent[];
-				} catch {
+				} catch (error) {
+					if (!isMissingPathError(error)) {
+						log(`session run log scan error (${dayPath}): ${String(error)}`);
+					}
 					continue;
 				}
 				for (const file of files) {
@@ -106,7 +120,12 @@ const collectRunCandidates = async (
 					try {
 						const stat = await fs.stat(filePath);
 						candidates.push({ path: filePath, mtimeMs: stat.mtimeMs });
-					} catch {}
+					} catch (error) {
+						// Ignore files removed/archived concurrently; log unexpected stat errors.
+						if (!isMissingPathError(error)) {
+							log(`session run log stat error (${filePath}): ${String(error)}`);
+						}
+					}
 				}
 			}
 		}
@@ -140,7 +159,13 @@ const collectSessionRuns = async (
 		let headerLine: string | null = null;
 		try {
 			headerLine = await readFirstLine(candidate.path);
-		} catch {
+		} catch (error) {
+			// Skip unreadable/corrupt logs so older valid runs can still fill max_runs.
+			if (!isMissingPathError(error)) {
+				log(
+					`session run log header read error (${candidate.path}): ${String(error)}`,
+				);
+			}
 			continue;
 		}
 		if (!headerLine) continue;
@@ -169,6 +194,7 @@ const collectIndexedSessionRuns = async (
 	runIndex: SessionRunIndexReader,
 	sessionId: string,
 	maxRuns: number,
+	log: (message: string) => void,
 ): Promise<RunFile[]> => {
 	const runs: RunFile[] = [];
 	for (const entry of await runIndex.listSessionRuns(sessionId)) {
@@ -181,7 +207,12 @@ const collectIndexedSessionRuns = async (
 		try {
 			const line = await readFirstLine(resolved);
 			header = line ? parseRunHeader(line) : null;
-		} catch {
+		} catch (error) {
+			if (!isMissingPathError(error)) {
+				log(
+					`session run log header read error (${resolved}): ${String(error)}`,
+				);
+			}
 			continue;
 		}
 		if (header?.session_id !== sessionId) continue;
@@ -210,7 +241,12 @@ export const createSessionRunCollector =
 	async (sessionId: string, maxRuns: number): Promise<RunFile[]> => {
 		if (runIndex) {
 			try {
-				return await collectIndexedSessionRuns(runIndex, sessionId, maxRuns);
+				return await collectIndexedSessionRuns(
+					runIndex,
+					sessionId,
+					maxRuns,
+					log,
+				);
 			} catch (error) {
 				log(`session run index error: ${String(error)}`);
 			}

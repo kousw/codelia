@@ -160,7 +160,13 @@ export const requestMcpOAuthTokens = async (
 			? undefined
 			: await resolveAuthOAuthBrowser(
 					state.runtimeWorkingDir ?? undefined,
-				).catch(() => undefined);
+				).catch((error) => {
+					// Keep OAuth prompting available if config cannot be parsed; fall back to default browser mode.
+					log(
+						`auth.oauth_browser config lookup failed; using default: ${String(error)}`,
+					);
+					return undefined;
+				});
 	const gateway: McpOAuthPromptGateway = {
 		runId: state.activeRunId ?? undefined,
 		supportsPrompt: () => !!state.uiCapabilities?.supports_prompt,
@@ -328,7 +334,13 @@ export const createAgentFactory = (
 					const agentsEnabled =
 						environment.config.source === "disabled"
 							? true
-							: await resolveAgentsEnabled(workspaceRoot).catch(() => true);
+							: await resolveAgentsEnabled(workspaceRoot).catch((error) => {
+									// Keep agent creation moving if config cannot be parsed; default matches AgentsConfigSchema.
+									log(
+										`agents.enabled config lookup failed; defaulting to enabled: ${String(error)}`,
+									);
+									return true;
+								});
 					return (
 						state.agentsResolver ??
 						(await AgentsResolver.create(

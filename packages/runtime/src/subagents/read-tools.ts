@@ -87,6 +87,7 @@ export const createSubagentReadTools = (
 					pending.push(child);
 				} else if (entry.isFile()) {
 					const name = path.relative(root, child);
+					// Skip files rejected by sandbox/path policy or concurrently removed during walk.
 					const selected = await selectRead(name, sandbox).catch(
 						() => undefined,
 					);

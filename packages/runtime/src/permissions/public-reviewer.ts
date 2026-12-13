@@ -206,6 +206,7 @@ export async function* readApprovalReviewChunks(
 		if (readReviewFailure(error)) throw error;
 		throw new ReviewFailureError("review_invalid_reply");
 	} finally {
+		// Best-effort stream release; preserves the completed result or earlier error.
 		void reader.cancel().catch(() => undefined);
 		reader.releaseLock();
 	}

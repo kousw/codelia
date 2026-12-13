@@ -322,6 +322,8 @@ export const createRunHandlers = ({
 	const serializeAdmission = (action: () => Promise<void>): Promise<void> => {
 		const admit = () => state.withAdmissionLock(action);
 		const queued = runStartQueue.then(admit);
+		// Keep the queue tail settled so one rejected admission does not stall later
+		// runs; callers still observe the rejection through the returned `queued`.
 		runStartQueue = queued.catch(() => undefined);
 		return queued;
 	};

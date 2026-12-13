@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { SkillsListResult } from "@codelia/protocol";
 import type { ResolvedSkillsConfig } from "../config";
+import { log } from "../logger";
 import type { ResourceReader } from "../permissions/runtime-resource-policy";
 import { isWithin } from "../utils/paths";
 
@@ -179,12 +180,18 @@ const xmlEscape = (value: string): string =>
 		.replaceAll("<", "&lt;")
 		.replaceAll(">", "&gt;");
 
+const isMissingPathError = (error: unknown): boolean => {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+};
+
 type SkillsResolverOptions = {
 	workingDir: string;
 	config: ResolvedSkillsConfig;
 	env?: NodeJS.ProcessEnv;
 	markers?: string[];
 	reader?: ResourceReader;
+	onWarning?: (message: string) => void;
 };
 
 export class SkillsResolver {
@@ -193,6 +200,7 @@ export class SkillsResolver {
 	private readonly config: ResolvedSkillsConfig;
 	private readonly userSkillsDir: string;
 	private readonly reader?: ResourceReader;
+	private readonly onWarning: (message: string) => void;
 	private catalog: SkillCatalog = { skills: [], errors: [], truncated: false };
 	private readonly loadedVersions = new Map<string, number>();
 
@@ -202,12 +210,14 @@ export class SkillsResolver {
 		config: ResolvedSkillsConfig;
 		userSkillsDir: string;
 		reader?: ResourceReader;
+		onWarning?: (message: string) => void;
 	}) {
 		this.workingDir = input.workingDir;
 		this.rootDir = input.rootDir;
 		this.config = input.config;
 		this.userSkillsDir = input.userSkillsDir;
 		this.reader = input.reader;
+		this.onWarning = input.onWarning ?? log;
 	}
 
 	static async create(options: SkillsResolverOptions): Promise<SkillsResolver> {
@@ -226,12 +236,16 @@ export class SkillsResolver {
 			config: options.config,
 			userSkillsDir,
 			reader: options.reader,
+			onWarning: options.onWarning,
 		});
 		await resolver.reloadCatalog();
 		return resolver;
 	}
 
-	private async collectSkillFilesInTree(baseDir: string): Promise<string[]> {
+	private async collectSkillFilesInTree(
+		baseDir: string,
+		errors: SkillLoadError[],
+	): Promise<string[]> {
 		const MAX_SKILL_TREE_DEPTH = 16;
 		const MAX_SKILL_TREE_DIRS = 500;
 		const collected: string[] = [];
@@ -259,7 +273,13 @@ export class SkillsResolver {
 					withFileTypes: true,
 					encoding: "utf8",
 				});
-			} catch {
+			} catch (error) {
+				if (!isMissingPathError(error)) {
+					errors.push({
+						path: resolvedDir.canonical,
+						message: `readdir failed: ${String(error)}`,
+					});
+				}
 				return;
 			}
 			for (const entry of entries) {
@@ -306,13 +326,15 @@ export class SkillsResolver {
 		return collected;
 	}
 
-	private async collectRepoSkillFiles(): Promise<string[]> {
+	private async collectRepoSkillFiles(
+		errors: SkillLoadError[],
+	): Promise<string[]> {
 		const directories = resolvePathChain(this.rootDir, this.workingDir);
 		const skillFiles: string[] = [];
 		for (const directoryPath of directories) {
 			const skillsRoot = path.join(directoryPath, ".agents", "skills");
 			if (!(await exists(skillsRoot))) continue;
-			const files = await this.collectSkillFilesInTree(skillsRoot);
+			const files = await this.collectSkillFilesInTree(skillsRoot, errors);
 			skillFiles.push(...files);
 		}
 		return skillFiles;
@@ -425,8 +447,9 @@ export class SkillsResolver {
 			return this.catalog;
 		}
 
+		const errors: SkillLoadError[] = [];
 		const files: Array<{ path: string; scope: "repo" | "user" }> = [];
-		for (const entry of await this.collectRepoSkillFiles()) {
+		for (const entry of await this.collectRepoSkillFiles(errors)) {
 			files.push({ path: entry, scope: "repo" });
 		}
 		if (
@@ -435,6 +458,7 @@ export class SkillsResolver {
 		) {
 			for (const entry of await this.collectSkillFilesInTree(
 				this.userSkillsDir,
+				errors,
 			)) {
 				files.push({ path: entry, scope: "user" });
 			}
@@ -457,7 +481,6 @@ export class SkillsResolver {
 		}
 
 		const skills: SkillMetadata[] = [];
-		const errors: SkillLoadError[] = [];
 		for (const entry of dedup.values()) {
 			const resolved = await this.resolveSkillMetadata(
 				entry.path,
@@ -478,8 +501,14 @@ export class SkillsResolver {
 			}
 			return left.path.localeCompare(right.path);
 		});
-		errors.sort((left, right) => left.path.localeCompare(right.path));
-		this.catalog = { skills, errors, truncated: false };
+		const dedupErrors = new Map<string, SkillLoadError>();
+		for (const entry of errors) {
+			dedupErrors.set(`${entry.path}\0${entry.message}`, entry);
+		}
+		const uniqueErrors = [...dedupErrors.values()].sort((left, right) =>
+			left.path.localeCompare(right.path),
+		);
+		this.catalog = { skills, errors: uniqueErrors, truncated: false };
 		return this.catalog;
 	}
 
@@ -644,7 +673,12 @@ export class SkillsResolver {
 					withFileTypes: true,
 					encoding: "utf8",
 				});
-			} catch {
+			} catch (error) {
+				if (!isMissingPathError(error)) {
+					this.onWarning(
+						`skills: unable to list directory ${dirPath}: ${String(error)}`,
+					);
+				}
 				return;
 			}
 			for (const entry of entries) {
@@ -675,7 +709,12 @@ export class SkillsResolver {
 				let stat: Awaited<ReturnType<typeof fs.stat>>;
 				try {
 					stat = await fs.stat(realPath);
-				} catch {
+				} catch (error) {
+					if (!isMissingPathError(error)) {
+						this.onWarning(
+							`skills: unable to stat ${realPath}: ${String(error)}`,
+						);
+					}
 					continue;
 				}
 				if (files.length >= MAX_SKILL_FILES) {

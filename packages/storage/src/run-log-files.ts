@@ -188,7 +188,9 @@ export async function collectRunLogCandidatesAt(
 		let selected = name;
 		try {
 			await fs.lstat(path.join(root, datePath, name));
-		} catch {
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
 			if (diagnostic) continue;
 			selected = `${name}.gz`;
 		}
@@ -214,7 +216,10 @@ export async function removeReusedProcessMarkers(
 	let entries: string[];
 	try {
 		entries = readdirSync(directory);
-	} catch {
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+		// Fail closed: an inaccessible active-run directory cannot prove
+		// writers are inactive, so leave any markers untouched (matches hasActiveRunWriter).
 		return;
 	}
 	for (const entry of entries) {

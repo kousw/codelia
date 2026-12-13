@@ -323,4 +323,75 @@ describe("mcp config command", () => {
 			}
 		},
 	);
+
+	test("mcp auth set reports corrupt config load failure instead of misleading missing --url error", async () => {
+		const root = await mkdtemp(path.join(os.tmpdir(), "codelia-mcp-auth-err-"));
+		const configFile = path.join(root, "config.json");
+		const cliDir = path.resolve(import.meta.dir, "..");
+		try {
+			await writeFile(configFile, "{corrupt-config", "utf8");
+			const check = Bun.spawnSync({
+				cwd: root,
+				env: {
+					PATH: process.env.PATH ?? "",
+					CODELIA_CONFIG_PATH: configFile,
+				},
+				cmd: [
+					process.execPath,
+					"-e",
+					`
+						import path from "node:path";
+						const { runMcpAuthCommand } = await import(
+							path.join(process.argv[1], "src/commands/mcp-auth.ts")
+						);
+						const code = await runMcpAuthCommand(["set", "docs", "--access-token", "tok"]);
+						process.exit(code);
+					`,
+					cliDir,
+				],
+			});
+			expect(check.exitCode).toBe(1);
+			expect(check.stderr.toString()).toContain(
+				"Failed to load MCP config while looking up server 'docs'",
+			);
+
+			const withExplicitUrl = Bun.spawnSync({
+				cwd: root,
+				env: {
+					PATH: process.env.PATH ?? "",
+					HOME: root,
+					USERPROFILE: root,
+					CODELIA_LAYOUT: "home",
+					CODELIA_CONFIG_PATH: configFile,
+					CODELIA_AUTH_STORAGE: "file",
+				},
+				cmd: [
+					process.execPath,
+					"-e",
+					`
+						import path from "node:path";
+						const { runMcpAuthCommand } = await import(
+							path.join(process.argv[1], "src/commands/mcp-auth.ts")
+						);
+						const code = await runMcpAuthCommand([
+							"set",
+							"docs",
+							"--access-token",
+							"tok",
+							"--url",
+							"https://example.com/mcp",
+						]);
+						process.exit(code);
+					`,
+					cliDir,
+				],
+			});
+			expect(withExplicitUrl.exitCode).toBe(0);
+			expect(withExplicitUrl.stderr.toString()).toContain(
+				"Warning: failed to load MCP config",
+			);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });

@@ -275,7 +275,9 @@ export const applyUpdate = async (
 				};
 				delete next.apply_failure;
 				return next;
-			}).catch(() => undefined);
+			}).catch(() => {
+				// Best-effort applied marker update; the installed version is already verified.
+			});
 
 			return { status: "installed", from: options.from, to: options.to };
 		},

@@ -961,8 +961,13 @@ export const loadSystemPrompt = async (workingDir: string): Promise<string> => {
 	if (overridePath) {
 		try {
 			prompt = (await fs.readFile(path.resolve(overridePath), "utf8")).trim();
-		} catch {
-			prompt = "";
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+				// Preserve legacy fallback when CODELIA_SYSTEM_PROMPT_PATH points to a missing file.
+				prompt = "";
+			} else {
+				throw error;
+			}
 		}
 		if (!prompt) {
 			return `${DEFAULT_SYSTEM_PROMPT}\nWorking directory: ${workingDir}`;

@@ -10,6 +10,7 @@ import {
 } from "@codelia/core";
 import { ModelMetadataServiceImpl } from "@codelia/model-metadata";
 import { StoragePathServiceImpl } from "@codelia/storage";
+import { log } from "./logger";
 import {
 	buildConfiguredModelRegistry,
 	configuredModelSpecs,
@@ -167,6 +168,7 @@ export const buildModelRegistry = async (
 		options.metadataService ??
 		new ModelMetadataServiceImpl({
 			storagePathService: new StoragePathServiceImpl(),
+			onWarning: log,
 		});
 	let entries = await metadataService.getAllModelEntries();
 	let providerEntries = entries[llm.provider];

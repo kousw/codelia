@@ -255,7 +255,13 @@ export const createAuthManagementHandlers = ({ state, log }: AuthDeps) => {
 				});
 			}
 			const configLayers = await resolveConfigLayers(workingDirOf(state)).catch(
-				() => ({ globalConfig: null, projectConfig: null }),
+				(error) => {
+					// Keep auth.status diagnostic even when config.json cannot be parsed.
+					log(
+						`auth.status: config layer inspection failed; skipping inline MCP secret check: ${String(error)}`,
+					);
+					return { globalConfig: null, projectConfig: null };
+				},
 			);
 			const inlineSecretServers = [
 				...new Set([

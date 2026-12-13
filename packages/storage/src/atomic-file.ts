@@ -40,8 +40,10 @@ export const writeFileAtomic = async (
 		}
 	} catch (error) {
 		if (handle) {
+			// Best-effort handle close preserves the original write/sync/rename error.
 			await handle.close().catch(() => undefined);
 		}
+		// Best-effort temp cleanup (may not exist or already renamed) preserves the original error.
 		await fs.unlink(temporary).catch(() => undefined);
 		throw error;
 	}

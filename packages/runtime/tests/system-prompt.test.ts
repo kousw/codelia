@@ -52,6 +52,10 @@ test("runtime honors custom prompts and preserves existing empty and missing ove
 				`Custom ${workingDir} ${workingDir}`,
 			);
 		});
+		// Non-ENOENT errors (e.g. EISDIR when pointing at a directory) must propagate.
+		await withPromptPath(dir, async () => {
+			await expect(loadSystemPrompt(workingDir)).rejects.toThrow();
+		});
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}

@@ -401,22 +401,38 @@ const normalizeTaskRecord = (value: unknown): TaskRecord | null => {
 	return record as TaskRecord;
 };
 
-const readTaskFile = async (filePath: string): Promise<TaskRecord | null> => {
+type ReadTaskFileResult =
+	| { found: false }
+	| { found: true; record: TaskRecord | null };
+
+const readTaskFileStrict = async (
+	filePath: string,
+): Promise<ReadTaskFileResult> => {
+	let raw: string;
 	try {
-		const raw = await fs.readFile(filePath, "utf8");
-		return normalizeTaskRecord(JSON.parse(raw));
-	} catch {
-		return null;
+		raw = await fs.readFile(filePath, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+			return { found: false };
+		}
+		throw error;
 	}
+	return { found: true, record: normalizeTaskRecord(JSON.parse(raw)) };
 };
 
 const taskFileName = (taskId: string): string =>
 	`${encodeURIComponent(taskId)}.json`;
 
+export type TaskRegistryStoreOptions = {
+	onWarning?: (message: string) => void;
+};
+
 export class TaskRegistryStore {
 	private readonly tasksDir: string;
+	private readonly onWarning?: (message: string) => void;
 
-	constructor(tasksDir?: string) {
+	constructor(tasksDir?: string, options?: TaskRegistryStoreOptions) {
+		this.onWarning = options?.onWarning;
 		if (tasksDir) {
 			this.tasksDir = tasksDir;
 			return;
@@ -440,7 +456,23 @@ export class TaskRegistryStore {
 			await Promise.all(
 				entries
 					.filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-					.map((entry) => readTaskFile(path.join(this.tasksDir, entry.name))),
+					.map(async (entry) => {
+						const filePath = path.join(this.tasksDir, entry.name);
+						try {
+							const result = await readTaskFileStrict(filePath);
+							if (result.found && !result.record) {
+								this.onWarning?.(`Skipping invalid task record ${entry.name}`);
+							}
+							return result.found ? result.record : null;
+						} catch (error) {
+							// One corrupt or unreadable task file must not break listing
+							// unrelated tasks; surface the skip via the warning hook.
+							this.onWarning?.(
+								`Skipping unreadable or corrupt task record ${entry.name}: ${error instanceof Error ? error.message : String(error)}`,
+							);
+							return null;
+						}
+					}),
 			)
 		).filter((task): task is TaskRecord => task !== null);
 		const keyBackfills = assignMissingShellKeys(tasks);
@@ -457,6 +489,16 @@ export class TaskRegistryStore {
 	}
 
 	async get(taskId: string): Promise<TaskRecord | null> {
+		const direct = await readTaskFileStrict(this.taskPath(taskId));
+		if (direct.found) {
+			if (!direct.record) return null;
+			if (direct.record.kind !== "shell" || direct.record.key) {
+				return direct.record;
+			}
+			// Legacy shell record without a key: run list() to backfill keys.
+			const tasks = await this.list();
+			return tasks.find((task) => task.task_id === taskId) ?? direct.record;
+		}
 		const tasks = await this.list();
 		return tasks.find((task) => task.task_id === taskId) ?? null;
 	}

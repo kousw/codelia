@@ -114,6 +114,7 @@ async function processCandidate(
 			commitCandidate(candidate, compressed, result);
 		});
 	} catch {
+		// Record per-candidate failure without aborting retention for other logs.
 		result.failed++;
 	} finally {
 		if (compressed) await fs.rm(compressed.temporary, { force: true });

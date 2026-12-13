@@ -82,6 +82,7 @@ const initializeUpdateLock = async (lockPath: string): Promise<void> => {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		}
 	} finally {
+		// Best-effort cleanup of the temporary staging file; preserves any earlier error.
 		await fs.unlink(temporary).catch(() => undefined);
 	}
 };

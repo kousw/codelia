@@ -9,8 +9,8 @@ import type {
 	RpcResponse,
 } from "@codelia/protocol";
 import { ensureStorageDirs, resolveStoragePaths } from "@codelia/storage";
-import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { ClientConnection } from "../src/rpc/connection";
+import { createRuntimeHandlers } from "../src/rpc/handlers";
 import { createHistoryHandlers } from "../src/rpc/history";
 import { withRpcConnection } from "../src/rpc/transport";
 import { RuntimeState } from "../src/runtime-state";
@@ -1097,6 +1097,85 @@ test("session.history replays 600 events in order while the transport drains on 
 			id: "history",
 			result: { runs: 1, events_sent: eventCount },
 		});
+	} finally {
+		await fixture.cleanup();
+	}
+});
+
+test("session.history ignores blank lines and logs one summary per run for malformed JSONL lines", async () => {
+	const fixture = await withTempStorageEnv();
+	try {
+		const sessionId = "session-malformed-lines";
+		const runId = "run-malformed-lines";
+		const startedAt = "2026-02-08T00:00:00.000Z";
+		const runDir = path.join(fixture.paths.sessionsDir, "2026", "02", "08");
+		await fs.mkdir(runDir, { recursive: true });
+		await fs.writeFile(
+			path.join(runDir, `${runId}.jsonl`),
+			[
+				JSON.stringify({
+					type: "header",
+					schema_version: 1,
+					run_id: runId,
+					session_id: sessionId,
+					started_at: startedAt,
+				}),
+				"",
+				"   ",
+				"{torn-line-1",
+				JSON.stringify({
+					type: "agent.event",
+					run_id: runId,
+					seq: 0,
+					event: { type: "text", content: "ok" },
+				}),
+				"{torn-line-2",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+		// Also place a corrupt gzip run log to verify history-runs logs header read failures.
+		await fs.writeFile(
+			path.join(runDir, "run-corrupt-gzip.jsonl.gz"),
+			Buffer.from("not-valid-gzip"),
+		);
+
+		const logs: string[] = [];
+		const { handleSessionHistory } = createHistoryHandlers({
+			sessionStateStore: {
+				load: async () => null,
+				save: async () => undefined,
+				list: async () => [],
+			},
+			log: (message) => logs.push(message),
+		});
+
+		const capture = createStdoutCapture();
+		capture.start();
+		try {
+			await capture.run(() =>
+				handleSessionHistory("history-malformed", {
+					session_id: sessionId,
+					max_runs: 10,
+					max_events: 10,
+				}),
+			);
+		} finally {
+			capture.stop();
+		}
+
+		const response = await waitForResponse(capture, "history-malformed");
+		expect(response.result).toEqual({ runs: 1, events_sent: 1 });
+		expect(
+			logs.filter((line) =>
+				line.includes(
+					`session.history: skipped 2 malformed line(s) in run ${runId}`,
+				),
+			),
+		).toHaveLength(1);
+		expect(
+			logs.some((line) => line.includes("session run log header read error")),
+		).toBe(true);
 	} finally {
 		await fixture.cleanup();
 	}

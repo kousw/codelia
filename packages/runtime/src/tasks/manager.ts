@@ -5,6 +5,7 @@ import {
 	TaskRegistryStore,
 	type TaskResult,
 } from "@codelia/storage";
+import { log } from "../logger";
 import { getProcessIdentity } from "../subagents/process-identity";
 import type { PreparedTaskExecution } from "./prepared";
 import {
@@ -167,7 +168,8 @@ export class TaskManager {
 
 	constructor(options: TaskManagerOptions = {}) {
 		this.reconcileOrphanedWorktree = options.reconcileOrphanedWorktree;
-		this.registry = options.registry ?? new TaskRegistryStore();
+		this.registry =
+			options.registry ?? new TaskRegistryStore(undefined, { onWarning: log });
 		this.runtimeId = options.runtimeId ?? crypto.randomUUID();
 		this.ownerPid = options.ownerPid ?? process.pid;
 		this.now = options.now ?? nowIso;

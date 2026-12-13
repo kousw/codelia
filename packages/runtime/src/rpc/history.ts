@@ -214,11 +214,15 @@ export const createHistoryHandlers = ({
 		const runs = readRunLogs ? await collectRuns(sessionId, maxRuns) : [];
 		const replayEvents: HistoryReplayEvent[] = [];
 		for (const run of runs) {
+			let malformedLines = 0;
 			for await (const line of readJsonl(run.path)) {
+				if (!line.trim()) continue;
 				let record: SessionRecord | null = null;
 				try {
 					record = JSON.parse(line) as SessionRecord;
 				} catch {
+					// Skip torn/malformed JSONL lines so valid events in the run still replay.
+					malformedLines += 1;
 					continue;
 				}
 				if (!record || typeof record !== "object") continue;
@@ -253,6 +257,11 @@ export const createHistoryHandlers = ({
 						event: record.event,
 					});
 				}
+			}
+			if (malformedLines > 0) {
+				log(
+					`session.history: skipped ${malformedLines} malformed line(s) in run ${run.run_id}`,
+				);
 			}
 		}
 		const truncated = replayEvents.length > maxEvents;

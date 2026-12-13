@@ -114,6 +114,7 @@ export async function* readZaiChatCompletionStream(
 	const reader = response.body.getReader();
 	throwIfAborted(signal);
 	const cancelOnAbort = () => {
+		// Best-effort stream cancel on abort; the read loop throws the abort error.
 		void reader.cancel(signal?.reason).catch(() => undefined);
 	};
 	signal?.addEventListener("abort", cancelOnAbort, { once: true });

@@ -111,6 +111,7 @@ const readSseBody = async (
 				throw parseFailure;
 			}
 			if (hasMatched) {
+				// Best-effort stream release after capturing the matched SSE payload.
 				await reader.cancel().catch(() => undefined);
 				break;
 			}

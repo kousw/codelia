@@ -58,9 +58,22 @@ export const runMcpAuthCommand = async (values: string[]): Promise<number> => {
 			console.error("--access-token is required");
 			return 1;
 		}
-		const configuredEntries = await loadEntriesByScope("effective").catch(
-			() => [],
-		);
+		let configuredEntries: Awaited<ReturnType<typeof loadEntriesByScope>> = [];
+		try {
+			configuredEntries = await loadEntriesByScope("effective");
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			if (!parsed.values.url) {
+				console.error(
+					`Failed to load MCP config while looking up server '${serverId}': ${detail}`,
+				);
+				return 1;
+			}
+			// Explicit --url allows setting credentials without config lookup; still warn on stderr.
+			console.error(
+				`Warning: failed to load MCP config (${detail}); using explicit CLI options.`,
+			);
+		}
 		const configuredServer = configuredEntries.find(
 			(entry) => entry.id === serverId,
 		)?.config;

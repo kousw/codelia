@@ -85,4 +85,30 @@ describe("@codelia/model-metadata", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	test("ModelDevSource warns on non-ENOENT cache read/write errors while still loading metadata", async () => {
+		mockFetch(MODEL_DEV_PAYLOAD);
+		const root = await mkdtemp(path.join(os.tmpdir(), "codelia-model-meta-"));
+		try {
+			const warnings: string[] = [];
+			// Pointing cachePath at a directory triggers EISDIR on both readFile and writeFile.
+			const source = new ModelDevSource({
+				cachePath: root,
+				storageRoot: root,
+				onWarning: (message) => warnings.push(message),
+			});
+			await source.loadModelMetadata();
+			const entry = await source.getModelEntry("openai", "gpt-5");
+
+			expect(entry?.modelId).toBe("gpt-5");
+			expect(warnings.some((w) => w.includes("failed to read cache"))).toBe(
+				true,
+			);
+			expect(warnings.some((w) => w.includes("failed to write cache"))).toBe(
+				true,
+			);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });

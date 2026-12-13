@@ -1,5 +1,6 @@
 import type { ResponsesProviderConfig } from "@codelia/config";
 import { readEnvValue, resolveAuthOAuthBrowser } from "../config";
+import { log } from "../logger";
 import {
 	requestUiConfirm,
 	requestUiPick,
@@ -321,15 +322,29 @@ export class AuthResolver {
 		return { token: oauth.access_token, accountId: oauth.account_id };
 	}
 
+	private async resolveConfiguredOAuthBrowser(): Promise<
+		Awaited<ReturnType<typeof resolveAuthOAuthBrowser>>
+	> {
+		try {
+			return await resolveAuthOAuthBrowser(
+				this.state.runtimeWorkingDir ?? undefined,
+			);
+		} catch (error) {
+			// Keep interactive auth available when config is unreadable; default browser mode applies.
+			log(
+				`auth.oauth_browser config lookup failed; using default: ${String(error)}`,
+			);
+			return undefined;
+		}
+	}
+
 	private async promptOpenAiAuth(signal?: AbortSignal): Promise<ProviderAuth> {
 		const supportsPick = !!this.state.uiCapabilities?.supports_pick;
 		const supportsPrompt = !!this.state.uiCapabilities?.supports_prompt;
 		if (!supportsPick || !supportsPrompt) {
 			throw new Error("UI does not support auth prompts");
 		}
-		const configuredBrowser = await resolveAuthOAuthBrowser(
-			this.state.runtimeWorkingDir ?? undefined,
-		).catch(() => undefined);
+		const configuredBrowser = await this.resolveConfiguredOAuthBrowser();
 		const prefersDeviceCode =
 			resolveOAuthBrowserMode(
 				configuredBrowser,
@@ -407,9 +422,7 @@ export class AuthResolver {
 			throw new Error("UI does not support device code confirmation");
 		}
 		const session = await createOpenAiDeviceCodeSession(signal);
-		const configuredBrowser = await resolveAuthOAuthBrowser(
-			this.state.runtimeWorkingDir ?? undefined,
-		).catch(() => undefined);
+		const configuredBrowser = await this.resolveConfiguredOAuthBrowser();
 		const shouldAutoOpen = shouldAutoOpenOAuthBrowser(
 			configuredBrowser,
 			undefined,
@@ -459,9 +472,7 @@ export class AuthResolver {
 		if (!supportsConfirm) {
 			throw new Error("UI does not support OAuth confirmation");
 		}
-		const configuredBrowser = await resolveAuthOAuthBrowser(
-			this.state.runtimeWorkingDir ?? undefined,
-		).catch(() => undefined);
+		const configuredBrowser = await this.resolveConfiguredOAuthBrowser();
 		const shouldAutoOpen = shouldAutoOpenOAuthBrowser(
 			configuredBrowser,
 			undefined,

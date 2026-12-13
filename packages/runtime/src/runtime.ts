@@ -112,7 +112,13 @@ export const startRuntime = async (
 			const agentsEnabled =
 				environment.config.source === "disabled"
 					? true
-					: await resolveAgentsEnabled(workingDir).catch(() => true);
+					: await resolveAgentsEnabled(workingDir).catch((error) => {
+							// Keep startup moving if config cannot be parsed; default matches AgentsConfigSchema.
+							log(
+								`agents.enabled config lookup failed; defaulting to enabled: ${String(error)}`,
+							);
+							return true;
+						});
 			state.agentsResolver = await AgentsResolver.create(
 				workingDir,
 				{ enabled: agentsEnabled },

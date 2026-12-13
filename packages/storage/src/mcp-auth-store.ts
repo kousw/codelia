@@ -344,21 +344,30 @@ export class McpAuthStore {
 		});
 	}
 
-	private async recordDroppedLegacyServers(dropped: string[]): Promise<void> {
+	private async recordDroppedLegacyServers(
+		active: "file" | "keyring",
+		dropped: string[],
+	): Promise<void> {
 		if (!dropped.length) return;
 		await ensureStorageDirs(this.paths);
-		const existing = await readAuthStorageState(this.paths.authStateFile).catch(
-			() => null,
-		);
+		const existing = await readAuthStorageState(this.paths.authStateFile);
 		const merged = [
 			...new Set([...(existing?.mcp_reauth_required ?? []), ...dropped]),
 		].sort();
-		await writeAuthStorageState(this.paths.authStateFile, {
-			version: 1,
-			status: "steady",
-			active_backend: existing?.active_backend ?? "file",
-			mcp_reauth_required: merged,
-		});
+		await writeAuthStorageState(
+			this.paths.authStateFile,
+			existing
+				? {
+						...existing,
+						mcp_reauth_required: merged,
+					}
+				: {
+						version: 1,
+						status: "steady",
+						active_backend: active,
+						mcp_reauth_required: merged,
+					},
+		);
 	}
 
 	private async readFromBackend(
@@ -375,7 +384,10 @@ export class McpAuthStore {
 			const parsed = parseMcpAuthDocument(text);
 			if (parsed.sourceVersion === 1) {
 				await this.writeToBackend("keyring", parsed.normalized);
-				await this.recordDroppedLegacyServers(parsed.droppedLegacyServers);
+				await this.recordDroppedLegacyServers(
+					"keyring",
+					parsed.droppedLegacyServers,
+				);
 			}
 			return parsed.normalized;
 		}
@@ -386,7 +398,10 @@ export class McpAuthStore {
 		const parsed = parseMcpAuthDocument(text);
 		if (parsed.sourceVersion === 1) {
 			await this.writeToBackend("file", parsed.normalized);
-			await this.recordDroppedLegacyServers(parsed.droppedLegacyServers);
+			await this.recordDroppedLegacyServers(
+				"file",
+				parsed.droppedLegacyServers,
+			);
 		}
 		return parsed.normalized;
 	}
@@ -395,9 +410,7 @@ export class McpAuthStore {
 		authenticatedServers: readonly string[],
 	): Promise<void> {
 		if (!authenticatedServers.length) return;
-		const existing = await readAuthStorageState(this.paths.authStateFile).catch(
-			() => null,
-		);
+		const existing = await readAuthStorageState(this.paths.authStateFile);
 		if (!existing?.mcp_reauth_required?.length) return;
 		const authenticated = new Set(authenticatedServers);
 		const remaining = existing.mcp_reauth_required.filter(

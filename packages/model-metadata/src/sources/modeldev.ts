@@ -84,6 +84,7 @@ export type ModelDevSourceOptions = {
 	cachePath?: string;
 	storageRoot?: string;
 	storagePathService?: StoragePathService;
+	onWarning?: (message: string) => void;
 };
 
 type ModelMetadataCacheFile = {
@@ -185,9 +186,11 @@ export class ModelDevSource implements ModelMetadataSource {
 	private models: Record<string, Record<string, ModelEntry>> = {};
 	private readonly cacheTtlMs: number;
 	private readonly cachePath: string;
+	private readonly onWarning?: (message: string) => void;
 
 	constructor(options: ModelDevSourceOptions = {}) {
 		this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+		this.onWarning = options.onWarning;
 		const storagePaths = options.storagePathService
 			? options.storagePathService.resolvePaths({
 					rootOverride: options.storageRoot,
@@ -204,7 +207,7 @@ export class ModelDevSource implements ModelMetadataSource {
 		this.models = {};
 
 		if (!options.forceRefresh) {
-			const cached = await readCacheFile(this.cachePath);
+			const cached = await readCacheFile(this.cachePath, this.onWarning);
 			if (cached && !isCacheExpired(cached.expiresAt)) {
 				this.models = cached.entries;
 				this.loaded = true;
@@ -235,7 +238,12 @@ export class ModelDevSource implements ModelMetadataSource {
 			cachedAt: new Date().toISOString(),
 			expiresAt: new Date(Date.now() + this.cacheTtlMs).toISOString(),
 			entries: this.models,
-		}).catch(() => undefined);
+		}).catch((error) => {
+			// Metadata is already loaded in memory; cache persistence failure is non-fatal.
+			this.onWarning?.(
+				`model-metadata: failed to write cache ${this.cachePath}: ${String(error)}`,
+			);
+		});
 
 		this.loaded = true;
 	}
@@ -341,8 +349,20 @@ function buildEntriesForProvider(
 
 async function readCacheFile(
 	cachePath: string,
+	onWarning?: (message: string) => void,
 ): Promise<ModelMetadataCacheFile | null> {
-	const contents = await readFile(cachePath, "utf8").catch(() => null);
+	let contents: string;
+	try {
+		contents = await readFile(cachePath, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") {
+			// Cache read errors fall back to a fresh network fetch rather than failing load.
+			onWarning?.(
+				`model-metadata: failed to read cache ${cachePath}: ${String(error)}`,
+			);
+		}
+		return null;
+	}
 	if (!contents) return null;
 	const parsed = safeJsonParse(contents);
 	if (!parsed || !isCacheFile(parsed)) return null;

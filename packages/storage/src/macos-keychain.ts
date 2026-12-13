@@ -616,6 +616,7 @@ export class MacOsKeychainClient implements KeychainClient {
 	): Promise<void> {
 		let consecutiveMisses = 0;
 		for (let i = startIndex; i < MAX_CHUNKS; i += 1) {
+			// Best-effort sweep of inactive slot chunks; strict logout uses deleteAllSlotChunksStrict.
 			const deleted = await this.deleteSingleItem(
 				genChunkServiceName(service, gen, i),
 				account,
@@ -665,6 +666,7 @@ export class MacOsKeychainClient implements KeychainClient {
 				}
 				if (prevPtr && prevPtr.gen !== keepGen) {
 					for (let i = 0; i < prevPtr.total; i += 1) {
+						// Best-effort cleanup of superseded generation chunks after the new write verified.
 						await this.deleteSingleItem(
 							genChunkServiceName(service, prevPtr.gen, i),
 							account,
@@ -679,6 +681,7 @@ export class MacOsKeychainClient implements KeychainClient {
 				}
 				if (prevCb1 && prevCb1.total > 1) {
 					for (let i = 1; i < prevCb1.total; i += 1) {
+						// Best-effort cleanup of legacy cb1 chunks after the new write verified.
 						await this.deleteSingleItem(
 							chunkServiceName(service, i),
 							account,
@@ -739,6 +742,7 @@ export class MacOsKeychainClient implements KeychainClient {
 		);
 		const rollbackStaged = async (): Promise<void> => {
 			for (let i = 0; i < chunks.length; i += 1) {
+				// Best-effort rollback of staged chunks preserves the original write/verify failure.
 				await this.deleteSingleItem(
 					genChunkServiceName(service, gen, i),
 					account,

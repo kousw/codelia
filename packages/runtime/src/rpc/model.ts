@@ -45,6 +45,7 @@ import {
 	resolveEnvironmentModelConfig,
 	updateEnvironmentModel,
 } from "../environment-services";
+import { log as runtimeLog } from "../logger";
 import { effectiveFastMode } from "../model-fast";
 import {
 	buildConfiguredModelRegistry,
@@ -193,7 +194,9 @@ const loadProviderModelEntries = async (
 	if (state?.effectiveEnvironment.persistence.mode === "volatile") {
 		return null;
 	}
-	const metadataService = new ModelMetadataServiceImpl();
+	const metadataService = new ModelMetadataServiceImpl({
+		onWarning: runtimeLog,
+	});
 	const allEntries = await metadataService.getAllModelEntries();
 	return allEntries[provider] ?? null;
 };

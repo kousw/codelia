@@ -38,6 +38,7 @@ import {
 	resolveReasoningEffort,
 	resolveTextVerbosity,
 } from "./config";
+import { log as runtimeLog } from "./logger";
 import { resolveFastMode } from "./model-fast";
 import {
 	resolveAnthropicMaxTokens,
@@ -244,6 +245,7 @@ const resolveAnthropicModelMaxTokens = async (
 	}
 	const metadataService = new ModelMetadataServiceImpl({
 		storagePathService: new StoragePathServiceImpl(),
+		onWarning: runtimeLog,
 	});
 	const direct = await metadataService.getModelEntry("anthropic", model);
 	const prefixed = model.startsWith("anthropic/")

@@ -105,9 +105,12 @@ const cleanupStaleNotices = async (dir: string): Promise<void> => {
 		for (const entry of entries) {
 			if (!entry.startsWith("notice-") || !entry.endsWith(".json")) continue;
 			const full = path.join(dir, entry);
+			// Best-effort stale notice pruning; files may disappear concurrently.
 			const stat = await fs.lstat(full).catch(() => null);
 			if (stat?.isFile() && stat.mtimeMs < cutoff) {
-				await fs.rm(full, { force: true }).catch(() => undefined);
+				await fs.rm(full, { force: true }).catch(() => {
+					// Best-effort stale notice deletion; remaining files will be retried later.
+				});
 			}
 		}
 	} catch {

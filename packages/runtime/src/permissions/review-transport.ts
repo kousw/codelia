@@ -30,6 +30,7 @@ export async function fetchApprovalReview(
 		throw new ReviewFailureError("review_transport_error");
 	}
 	if (!response.ok || response.redirected) {
+		// Best-effort body release before throwing the classified HTTP review error.
 		void response.body?.cancel().catch(() => undefined);
 		throw new ReviewFailureError(
 			httpReviewFailureCode(response.status),

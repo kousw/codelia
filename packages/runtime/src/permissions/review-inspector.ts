@@ -908,7 +908,24 @@ const executeGrep = async (
 						INSPECT_MAX_RAW_DIR_ENTRIES,
 						dirId,
 					);
-				} catch {
+				} catch (error) {
+					const code = (error as NodeJS.ErrnoException | null)?.code;
+					if (code !== "ENOENT" && code !== "ENOTDIR") {
+						if (dir === resolved.canonical) {
+							return {
+								result: {
+									kind: "grep",
+									path: resolved.rel,
+									status: "unreadable",
+								},
+								conflict: false,
+							};
+						}
+						// Mark results truncated when an existing subdirectory cannot be inspected
+						// (e.g. EACCES/ELOOP) so callers do not treat the grep scan as complete.
+						truncated = true;
+					}
+					// Skip vanished or unreadable subdirectories so remaining paths still scan.
 					continue;
 				}
 				if (dirInfo.truncatedRaw) truncated = true;

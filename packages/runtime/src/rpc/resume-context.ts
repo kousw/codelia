@@ -291,8 +291,15 @@ const summarizeCurrentLoadedSkillDiff = (
 						`Loaded skill file updated since save: ${filePath} (mtime ${savedMtime} -> ${currentFileMtime})`,
 					);
 				}
-			} catch {
-				details.push(`Loaded skill file missing since save: ${filePath}`);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException | null)?.code;
+				if (code === "ENOENT" || code === "ENOTDIR") {
+					details.push(`Loaded skill file missing since save: ${filePath}`);
+				} else {
+					details.push(
+						`Loaded skill file unreadable since save: ${filePath} (${code ?? "error"})`,
+					);
+				}
 			}
 		}
 		for (const [filePath] of currentByPath) {

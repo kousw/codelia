@@ -153,6 +153,7 @@ export const createCodexApprovalReviewer = (
 			},
 		);
 		if (signal.aborted) {
+			// Best-effort stream release on abort; caller already cancelled this review.
 			void response.body?.cancel().catch(() => undefined);
 			return null;
 		}
@@ -161,6 +162,7 @@ export const createCodexApprovalReviewer = (
 			contentType !== null &&
 			contentType.split(";", 1)[0].trim().toLowerCase() !== "text/event-stream"
 		) {
+			// Best-effort body release before throwing the media-type error.
 			void response.body?.cancel().catch(() => undefined);
 			throw new ReviewFailureError(
 				"review_media_type_unexpected",

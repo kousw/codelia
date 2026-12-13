@@ -108,6 +108,8 @@ const accountsForCargoTargetLinks = (
 		try {
 			names = readdirSync(item.dir);
 		} catch {
+			// Unreadable or concurrently removed Cargo subdirs leave any links
+			// inside unaccounted for, so `accounted === info.nlink` fails closed.
 			continue;
 		}
 		names.sort((left, right) => {

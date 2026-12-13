@@ -598,9 +598,19 @@ export const clearStoreAcrossAllLocationsUnlocked = async <T>(options: {
 	} else {
 		// If Keychain owns credentials and is locked, fail closed so we do not
 		// claim full logout succeeded while Keychain still holds secrets.
-		const storedState = await readAuthStorageState(paths.authStateFile).catch(
-			() => null,
-		);
+		let storedState: AuthStorageState | null = null;
+		try {
+			storedState = await readAuthStorageState(paths.authStateFile);
+		} catch (error) {
+			if (probe.reason !== "unsupported_platform") {
+				throw probeUnavailableError(
+					probe,
+					`Cannot verify Keychain ownership while Keychain is unavailable (${probe.reason}) and storage-state.json is unreadable: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+			// On platforms without a supported Keychain backend, an unreadable
+			// storage-state.json cannot hide local Keychain secrets.
+		}
 		if (isKeyringInvolved(storedState)) {
 			throw probeUnavailableError(
 				probe,
@@ -616,6 +626,7 @@ type ConflictStoreContext = {
 	account: string;
 	configured: ConfiguredAuthStorageMode;
 	existingState: AuthStorageState | null;
+	stateCorrupt: boolean;
 };
 
 const resolveDefaultTargetBackend = async (
@@ -645,6 +656,8 @@ const resolveKeepKeyringStore = async <T>(
 		ctx.account,
 		adapter,
 	);
+	// Fail closed on unreadable/corrupt file slots so `keep_keyring` requires
+	// verified non-empty Keychain credentials before unlinking local files.
 	const fileSlot = await readFileSlot(
 		adapter.filePath(ctx.paths),
 		adapter,
@@ -689,7 +702,10 @@ const resolveKeepFileStore = async <T>(
 	const probe = await ctx.keychain.probe();
 	if (probe.available) {
 		await ctx.keychain.delete(adapter.service, ctx.account);
-	} else if (ctx.existingState?.active_backend === "keyring") {
+	} else if (
+		ctx.existingState?.active_backend === "keyring" ||
+		(ctx.stateCorrupt && probe.reason !== "unsupported_platform")
+	) {
 		throw probeUnavailableError(
 			probe,
 			`Cannot remove superseded Keychain entry while Keychain is unavailable: ${probe.message}`,
@@ -793,15 +809,22 @@ export const resolveCredentialConflict = async <TAuth, TMcp>(options: {
 				paths,
 				options.storageMode,
 			);
-			const existingState = await readAuthStorageState(
-				paths.authStateFile,
-			).catch(() => null);
+			// Conflict resolution must be able to recover from a corrupt storage-state.json,
+			// while still tracking corruption so keep_file fails closed on a locked Keychain.
+			let existingState: AuthStorageState | null = null;
+			let stateCorrupt = false;
+			try {
+				existingState = await readAuthStorageState(paths.authStateFile);
+			} catch {
+				stateCorrupt = true;
+			}
 			const ctx: ConflictStoreContext = {
 				paths,
 				keychain,
 				account,
 				configured,
 				existingState,
+				stateCorrupt,
 			};
 
 			const resolveOne = async <T>(adapter: StoreAdapter<T>): Promise<void> => {
@@ -955,6 +978,7 @@ export const inspectCredentialStorageStatus = async <TAuth, TMcp>(options: {
 				!canonicalJsonEqual(file.normalized, native.normalized));
 		return { file, native, conflict, issue };
 	};
+	// Non-mutating status inspection records failed reads in `unreadableStores` below.
 	const [auth, mcp] = await Promise.all([
 		inspectStore(options.authAdapter).catch(() => null),
 		inspectStore(options.mcpAdapter).catch(() => null),

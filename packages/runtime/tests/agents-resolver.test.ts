@@ -129,4 +129,44 @@ describe("AgentsResolver", () => {
 			await fs.rm(tempRoot, { recursive: true, force: true });
 		}
 	});
+
+	test("loadInitialChain warns on non-ENOENT read error and continues loading other AGENTS.md files", async () => {
+		const tempRoot = await createTempDir();
+		const rootDir = path.join(tempRoot, "repo");
+		const cwdDir = path.join(rootDir, "pkg");
+		const rootAgentsPath = path.join(rootDir, "AGENTS.md");
+		const pkgAgentsPath = path.join(cwdDir, "AGENTS.md");
+		await writeText(path.join(rootDir, ".git"), "");
+		await writeText(rootAgentsPath, "root instructions\n");
+		await writeText(pkgAgentsPath, "pkg instructions\n");
+
+		try {
+			const warnings: string[] = [];
+			const resolver = await AgentsResolver.create(
+				cwdDir,
+				{ root: { markers: [".git"] } },
+				createEnv({}),
+				{
+					allows: async () => true,
+					readText: async (filePath) => {
+						if (path.resolve(filePath) === path.resolve(rootAgentsPath)) {
+							const err = Object.assign(new Error("permission denied"), {
+								code: "EACCES",
+							});
+							throw err;
+						}
+						return fs.readFile(filePath, "utf8");
+					},
+				},
+				(message) => warnings.push(message),
+			);
+
+			expect(resolver.buildInitialContext()).toContain("pkg instructions");
+			expect(warnings.some((w) => w.includes("agents: unable to read"))).toBe(
+				true,
+			);
+		} finally {
+			await fs.rm(tempRoot, { recursive: true, force: true });
+		}
+	});
 });

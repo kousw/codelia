@@ -67,6 +67,7 @@ const readGlobalUpdateConfig = async (
 	try {
 		parsed = JSON.parse(rawText);
 	} catch {
+		// Malformed config must not block CLI startup or falsely trigger update-mode setup (`modeUnset: false`).
 		return { modeUnset: false, warnings };
 	}
 	if (!isRecord(parsed)) {

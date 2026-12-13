@@ -181,6 +181,7 @@ export const prepareTuiLaunch = async (
 	try {
 		noticeFile = await writeStartupNoticeFile(paths, notices);
 	} catch {
+		// Startup notices are advisory; inability to write a notice file must not block TUI launch.
 		noticeFile = null;
 	}
 

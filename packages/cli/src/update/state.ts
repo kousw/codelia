@@ -149,6 +149,7 @@ export const readUpdateState = async (file: string): Promise<UpdateState> => {
 		if (!info.isFile() || info.size > MAX_STATE_BYTES) return { version: 1 };
 		return parseUpdateState(JSON.parse(await fs.readFile(file, "utf8")));
 	} catch {
+		// Update cache is advisory; missing, unreadable, or corrupt state resets to empty v1.
 		return { version: 1 };
 	}
 };

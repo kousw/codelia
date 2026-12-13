@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { log } from "../logger";
 import type { ResourceReader } from "../permissions/runtime-resource-policy";
 import { isWithin } from "../utils/paths";
 import {
@@ -83,16 +84,25 @@ const resolvePathChain = (rootDir: string, targetDir: string): string[] => {
 	return chain;
 };
 
+const isMissingPathError = (error: unknown): boolean => {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+};
+
 const readAgentsStat = async (
 	directoryPath: string,
 	reader?: ResourceReader,
+	onWarning?: (message: string) => void,
 ): Promise<ResolvedAgentFile | null> => {
 	const filePath = path.join(directoryPath, "AGENTS.md");
 	if ((await reader?.allows(filePath)) === false) return null;
 	let stat: Awaited<ReturnType<typeof fs.stat>>;
 	try {
 		stat = await fs.stat(filePath);
-	} catch {
+	} catch (error) {
+		if (!isMissingPathError(error)) {
+			onWarning?.(`agents: unable to stat ${filePath}: ${String(error)}`);
+		}
 		return null;
 	}
 	if (!stat.isFile()) return null;
@@ -184,6 +194,7 @@ export class AgentsResolver {
 	private readonly rootDir: string;
 	private readonly initialFiles: InitialAgentsFile[];
 	private readonly reader?: ResourceReader;
+	private readonly onWarning: (message: string) => void;
 	private readonly coveredDirs = new Set<string>();
 	private readonly loadedFiles = new Map<string, ResolvedAgentFile>();
 
@@ -193,12 +204,14 @@ export class AgentsResolver {
 		config: ResolvedAgentsConfig;
 		initialFiles: InitialAgentsFile[];
 		reader?: ResourceReader;
+		onWarning?: (message: string) => void;
 	}) {
 		this.workingDir = options.workingDir;
 		this.rootDir = options.rootDir;
 		this.config = options.config;
 		this.initialFiles = options.initialFiles;
 		this.reader = options.reader;
+		this.onWarning = options.onWarning ?? log;
 	}
 
 	static async create(
@@ -206,6 +219,7 @@ export class AgentsResolver {
 		config?: AgentsConfig,
 		env: NodeJS.ProcessEnv = process.env,
 		reader?: ResourceReader,
+		onWarning?: (message: string) => void,
 	): Promise<AgentsResolver> {
 		const normalizedWorkingDir = path.resolve(workingDir);
 		const merged = mergeConfig(config, env);
@@ -223,6 +237,7 @@ export class AgentsResolver {
 			config: merged,
 			initialFiles: [],
 			reader,
+			onWarning,
 		});
 		await resolver.loadInitialChain();
 		return resolver;
@@ -255,7 +270,11 @@ export class AgentsResolver {
 			if (this.initialFiles.length >= this.config.initial.maxFiles) {
 				break;
 			}
-			const stat = await readAgentsStat(directoryPath, this.reader);
+			const stat = await readAgentsStat(
+				directoryPath,
+				this.reader,
+				this.onWarning,
+			);
 			if (!stat) {
 				continue;
 			}
@@ -264,7 +283,16 @@ export class AgentsResolver {
 				content = this.reader
 					? await this.reader.readText(stat.path)
 					: await fs.readFile(stat.path, "utf8");
-			} catch {
+			} catch (error) {
+				// Skip one unreadable AGENTS.md so remaining instruction files still load.
+				if (
+					!isMissingPathError(error) &&
+					(await this.reader?.allows(stat.path)) !== false
+				) {
+					this.onWarning(
+						`agents: unable to read ${stat.path}: ${String(error)}`,
+					);
+				}
 				continue;
 			}
 			const contentBytes = Buffer.byteLength(content, "utf8");
@@ -303,7 +331,11 @@ export class AgentsResolver {
 
 		const pending: ResolvedAgentWithReason[] = [];
 		for (const directoryPath of directories) {
-			const stat = await readAgentsStat(directoryPath, this.reader);
+			const stat = await readAgentsStat(
+				directoryPath,
+				this.reader,
+				this.onWarning,
+			);
 			if (!stat) {
 				continue;
 			}
