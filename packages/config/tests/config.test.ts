@@ -9,6 +9,7 @@ import {
 describe("@codelia/config", () => {
 	test("write scope policy covers all top-level config groups", () => {
 		expect(CONFIG_GROUP_DEFAULT_WRITE_SCOPE).toEqual({
+			session: "global",
 			model: "global",
 			providers: "global",
 			auth: "global",
@@ -27,6 +28,18 @@ describe("@codelia/config", () => {
 			shell: "global",
 			hooks: "global",
 		});
+	});
+
+	test("session titles preserve explicit booleans and leave missing settings unset", () => {
+		for (const auto_title of [true, false, "true", 1, undefined]) {
+			const config = parseConfig(
+				{ version: 1, session: { auto_title } },
+				"config",
+			);
+			expect(config.session?.auto_title).toBe(
+				typeof auto_title === "boolean" ? auto_title : undefined,
+			);
+		}
 	});
 
 	test("parseConfig validates auth.storage", () => {

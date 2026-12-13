@@ -49,9 +49,14 @@ export const cloneTelemetrySummary = (
 	),
 });
 
+type CallUsage = Pick<
+	RunMetricsNotify,
+	"usage" | "cache" | "cost_usd" | "model"
+>;
+
 const applyCallToSummary = (
 	summary: TelemetrySummary,
-	call: RunMetricsNotify,
+	call: CallUsage,
 ): void => {
 	const usage = call.usage ?? null;
 	const inputTokens = usage?.input_tokens ?? 0;
@@ -182,11 +187,15 @@ export class RuntimeTelemetryStore {
 		this.currentRunSummary = createEmptyTelemetrySummary();
 	}
 
-	recordLlmCall(call: RunMetricsNotify): void {
+	recordUsage(runId: string, call: CallUsage): void {
 		applyCallToSummary(this.sessionSummary, call);
-		if (this.currentRunId === call.run_id && this.currentRunSummary) {
+		if (this.currentRunId === runId && this.currentRunSummary) {
 			applyCallToSummary(this.currentRunSummary, call);
 		}
+	}
+
+	recordLlmCall(call: RunMetricsNotify): void {
+		this.recordUsage(call.run_id, call);
 		// Keep `recent_calls` compact without embedding nested session snapshots.
 		const { session: _session, ...callRecord } = call;
 		this.recentCalls.push(callRecord);

@@ -275,6 +275,7 @@ describe("prompt-cache-audit runner helpers", () => {
 			rl.on("line", (line) => {
 				const msg = JSON.parse(line);
 				if (msg.method === "initialize") {
+					if (msg.params.client_mode !== "headless") throw Error("expected headless mode");
 					process.stdout.write(JSON.stringify({
 						jsonrpc: "2.0",
 						id: msg.id,

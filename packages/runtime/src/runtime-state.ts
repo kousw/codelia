@@ -47,6 +47,7 @@ import {
 	configuredRuntimeSandboxMode,
 	defaultSandboxMode,
 } from "./sandbox/mode";
+import { SessionTitleJob } from "./session-title";
 import type { SkillsResolver } from "./skills";
 import { RuntimeTelemetryStore } from "./telemetry";
 
@@ -263,6 +264,7 @@ export class RuntimeState {
 	}
 	set sessionId(value: string | null) {
 		if (value === this.boundSessionId) return;
+		this.sessionTitle.cancel();
 		this.boundSessionId = value;
 		this.telemetry.resetSession();
 		this.receiptOwner.abort();
@@ -294,6 +296,8 @@ export class RuntimeState {
 		return this.cachedAgent;
 	}
 	set agent(value: Agent | null) {
+		if (value === null || value !== this.cachedAgent)
+			this.sessionTitle.cancel();
 		this.cachedAgent = value;
 		this.cachedAgentSandboxMode = value ? this.sandboxMode.value : undefined;
 	}
@@ -336,6 +340,7 @@ export class RuntimeState {
 	currentModelName: string | null = null;
 	currentModelSource: RuntimeModelSource | null = null;
 	sessionModelOverride: RuntimeModelOverride | null = null;
+	readonly sessionTitle = new SessionTitleJob();
 	readonly telemetry = new RuntimeTelemetryStore();
 
 	setRuntimeEnvironment(options: RuntimeOptions): void {

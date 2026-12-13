@@ -1989,6 +1989,13 @@
 				"unknown"
 			]
 		},
+		"ClientMode": {
+			"type": "string",
+			"enum": [
+				"interactive",
+				"headless"
+			]
+		},
 		"ClientToolApproval": {
 			"type": "string",
 			"enum": [
@@ -3659,6 +3666,9 @@
 				},
 				"client": {
 					"$ref": "#/$defs/PeerInfo"
+				},
+				"client_mode": {
+					"$ref": "#/$defs/ClientMode"
 				},
 				"ui_capabilities": {
 					"$ref": "#/$defs/UiCapabilities"
@@ -6381,6 +6391,9 @@
 					"type": "integer",
 					"minimum": -9007199254740991,
 					"maximum": 9007199254740991
+				},
+				"title": {
+					"type": "string"
 				},
 				"last_user_message": {
 					"type": "string"

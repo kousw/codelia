@@ -5,6 +5,7 @@ export const coreSamples: Sample[] = [
 		typed("tui initialize", {
 			protocol_version: "0",
 			client: { name: "codelia-tui", version: "0.1.0" },
+			client_mode: "interactive",
 			ui_capabilities: {
 				supports_confirm: true,
 				supports_prompt: true,
@@ -15,6 +16,8 @@ export const coreSamples: Sample[] = [
 				supports_goals: true,
 			},
 		}),
+		typed("headless initialize", { client_mode: "headless" }),
+		invalid("invalid client mode type", { client_mode: false }),
 		typed("initialize without ui capabilities", {
 			protocol_version: "0",
 			client: { name: "client", version: "1" },

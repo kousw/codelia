@@ -12,12 +12,18 @@ const PeerInfoSchema = z
 	.object({ name: z.string(), version: z.string() })
 	.meta({ id: "PeerInfo" });
 
+const ClientModeSchema = z
+	.enum(["interactive", "headless"])
+	.meta({ id: "ClientMode" });
+
 // The runtime has always accepted `{}` here (embedded hosts and older clients
-// send partial params), so both fields stay optional on the wire.
+// send partial params), so all fields stay optional on the wire.
 export const InitializeParamsSchema = z
 	.object({
 		protocol_version: ProtocolVersionSchema.optional(),
 		client: PeerInfoSchema.optional(),
+		/** Interactive clients request automatic titles. Headless clients wait for terminal hooks. */
+		client_mode: ClientModeSchema.optional(),
 		ui_capabilities: UiCapabilitiesSchema.optional(),
 	})
 	.meta({ id: "InitializeParams" });

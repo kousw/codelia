@@ -24,6 +24,7 @@ const summary = {
 	updated_at: "2026-11-22T10:00:00.000Z",
 	run_id: "run-1",
 	message_count: 4,
+	title: "Build repair",
 	last_user_message: "fix the build",
 	workspace_root: "/work",
 	pinned: true,

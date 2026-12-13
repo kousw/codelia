@@ -32,7 +32,7 @@ Codelia resolves effective config as:
 - global config
 - project config
 
-When the same field appears in both global and project config, the project value wins (except global-only settings such as `auth.storage`, `hooks`, and `update.*`, which read only the global config).
+When the same field appears in both global and project config, the project value wins (except global-only settings such as `auth.storage`, `hooks`, `session.auto_title`, and `update.*`, which read only the global config).
 
 For list-like permission rules, allow/deny entries are combined rather than replaced.
 For MCP servers, project servers override global servers with the same server id.
@@ -56,6 +56,32 @@ For MCP servers, project servers override global servers with the same server id
 ```
 
 ## Main config groups
+
+### `session.auto_title`
+
+Codelia generates short titles for new interactive conversations by default.
+To turn this off, set `session.auto_title` to `false` in the **global config on
+the machine running the runtime**. Project settings cannot override this choice.
+
+```json
+{
+  "version": 1,
+  "session": { "auto_title": false }
+}
+```
+
+Title generation makes one additional background request per new interactive
+session. Codelia sends the full text of your first message with a title
+instruction. Long messages can increase API charges or plan usage. The request
+excludes shell results prepended by the TUI, attachments, tools and conversation
+history. For OpenAI, titles always use HTTP, even when the main conversation
+uses WebSocket. The model, sign-in and endpoint stay the same.
+
+The main answer can finish first. Open the session list again to see a late
+title. If generation fails, the model refuses or you switch models while the
+request is pending, the first prompt preview remains. Existing sessions,
+image-only prompts, `-p` runs and benchmarks skip generation. Sessions without
+a title keep showing the latest message preview.
 
 ### `model`
 

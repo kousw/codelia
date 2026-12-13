@@ -34,6 +34,8 @@ export type ChatInvokeInput = {
 };
 
 export type ChatInvokeContext = {
+	/** Use HTTP for this call only, even when the OpenAI client requires WebSocket. */
+	transport?: "http";
 	sessionKey?: string;
 	/** One user turn; distinct from a durable session key. */
 	turnKey?: string;

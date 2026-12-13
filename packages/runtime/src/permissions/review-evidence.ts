@@ -5,6 +5,7 @@ import type { ConversationApprovalContext } from "@codelia/core";
 import type { RunInput } from "@codelia/protocol";
 import { resolveStoragePaths } from "@codelia/storage";
 import { z } from "zod";
+import { userInputText } from "../user-input-text";
 import type { ApprovalRequest } from "./dispatch";
 import {
 	type ReviewEvidenceLocation,
@@ -53,48 +54,12 @@ export const reviewHistoryReferences = z.strictObject({
 });
 export type ReviewHistoryReferences = z.infer<typeof reviewHistoryReferences>;
 
-const shellResultOpen = "<shell_result>\n";
-const shellResultClose = "\n</shell_result>";
-const shellResultFrame = z.object({
-	id: z.string(),
-	command_preview: z.string(),
-});
-
-/** Accept only leading frames in the wire format produced by the TUI. */
-const stripTuiShellResults = (input: string): string | undefined => {
-	let offset = 0;
-	while (input.startsWith(shellResultOpen, offset)) {
-		const start = offset + shellResultOpen.length;
-		const end = input.indexOf("\n", start);
-		if (end < 0 || !input.startsWith(shellResultClose, end)) return undefined;
-		const payload = input.slice(start, end);
-		if (/[<>\r]/u.test(payload)) return undefined;
-		try {
-			if (!shellResultFrame.safeParse(JSON.parse(payload)).success)
-				return undefined;
-		} catch {
-			return undefined;
-		}
-		offset = end + shellResultClose.length;
-		if (input.startsWith("\n\n", offset)) return input.slice(offset + 2);
-		if (!input.startsWith(`\n${shellResultOpen}`, offset)) return undefined;
-		offset++;
-	}
-	return input;
-};
-
 /** Keep user-authored text only. Never pass attachment data or embedded shell output to a reviewer. */
 export const reviewIntentText = (
 	input: RunInput,
 	options: { tuiShellPrefix?: boolean } = {},
 ): ReviewUserText | undefined => {
-	const raw =
-		input.type === "text"
-			? input.text
-			: input.parts
-					.flatMap((part) => (part.type === "text" ? [part.text] : []))
-					.join("\n");
-	const text = options.tuiShellPrefix ? stripTuiShellResults(raw) : raw;
+	const text = userInputText(input, options);
 	if (!text?.trim() || /<\/?shell_result>/u.test(text)) return undefined;
 	return input.type === "parts" &&
 		input.parts.some((part) => part.type !== "text")

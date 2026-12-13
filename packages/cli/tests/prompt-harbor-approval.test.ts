@@ -28,6 +28,7 @@ const fakeRuntime = [
 	'  createInterface({ input: process.stdin }).on("line", (line) => {',
 	"    const { id, method, result, params } = JSON.parse(line);",
 	'    if (method === "initialize") {',
+	'      if (params.client_mode !== "headless") throw Error("expected headless mode");',
 	'      if (Boolean(params.ui_capabilities.supports_structured_approval) !== expected || params.ui_capabilities.supports_pick !== expected) throw Error("unexpected capabilities");',
 	"      const sandbox = process.env.REPORTED_MODE ? { sandbox_mode: { value: process.env.REPORTED_MODE } } : {};",
 	"      write({ id, result: { ...sandbox, server_capabilities: { supports_structured_approval: true } } });",

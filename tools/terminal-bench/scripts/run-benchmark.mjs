@@ -818,6 +818,7 @@ const run = async () => {
 			params: {
 				protocol_version: "0",
 				client: { name: "codelia-terminal-bench", version: "0.1.0" },
+				client_mode: "headless",
 				ui_capabilities: {
 					supports_confirm: false,
 					supports_prompt: false,

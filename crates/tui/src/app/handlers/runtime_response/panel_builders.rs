@@ -128,8 +128,11 @@ pub(super) fn build_session_list_panel(
             .map(|value| value.to_string())
             .unwrap_or_else(|| "-".to_string());
         let preview = session
-            .last_user_message
+            .title
             .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .or(session.last_user_message.as_deref())
             .map(|value| value.replace('\n', " "))
             .unwrap_or_default();
         let preview = truncate_text(preview.trim(), 72);

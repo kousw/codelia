@@ -665,6 +665,7 @@ export const createRuntimeHandlers = ({
 			return;
 		log(`initialize from ${params.client?.name ?? "unknown"}`);
 		state.lastClientInfo = params.client ?? null;
+		state.connection.clientMode = params.client_mode;
 		state.setUiCapabilities(params.ui_capabilities);
 		onInitialized?.();
 		if (supportsShellSnapshot(state)) {

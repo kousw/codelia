@@ -471,6 +471,12 @@ export const createRunHandlers = ({
 		if (rejectIfShuttingDown()) return Promise.resolve();
 		const run = async (): Promise<void> => {
 			if (rejectIfShuttingDown()) return;
+			// Keep this run's mode even if the connection closes during a hook.
+			const clientMode = state.connection.clientMode;
+			const terminalHookOptions = {
+				awaitCompletion: clientMode === "headless",
+				maxWaitMs: 5_000,
+			};
 			let offer: GoalOffer | undefined;
 			if (continuation !== undefined && goals) {
 				try {
@@ -914,6 +920,33 @@ export const createRunHandlers = ({
 				sessionAppenderRaw(record);
 			};
 			state.sessionAppend = sessionAppend;
+			const startTitle = () => {
+				if (
+					!freshSession ||
+					clientMode !== "interactive" ||
+					offer ||
+					params.force_compaction ||
+					state.effectiveEnvironment.config.source !== "runtime-default"
+				)
+					return;
+				const workspace =
+					state.runtimeSandboxRoot ??
+					state.effectiveEnvironment.workspace.root ??
+					state.runtimeWorkingDir;
+				if (!workspace || !sessionStateStore.replaceTitle) return;
+				const route = state.reviewChatRoute;
+				state.sessionTitle.start({
+					agent: runtimeAgent,
+					input: params.input,
+					sessionId,
+					workspace,
+					store: sessionStateStore,
+					signal: runAbortController.signal,
+					log,
+					metered: route?.kind === "builtin" && route.metered === true,
+					onUsage: (call) => state.telemetry.recordUsage(runId, call),
+				});
+			};
 			const session: AgentSession = {
 				run_id: runId,
 				session_id: sessionId,
@@ -939,6 +972,7 @@ export const createRunHandlers = ({
 									messages,
 									provenance,
 								);
+								if (origins?.[0]?.source === "user_input") startTitle();
 							},
 						}
 					: {}),
@@ -1048,9 +1082,6 @@ export const createRunHandlers = ({
 			log(`run.start ${runId}`);
 			emitRunStatus(runId, "running");
 
-			// Capture client mode at run start before a mid-run disconnect clears `lastClientInfo`.
-			const isHeadlessClient =
-				state.lastClientInfo?.name === "codelia-cli-prompt";
 			const releaseOnCompletion = releaseSession;
 			releaseSession = undefined;
 			runCompletion = (async () => {
@@ -1414,10 +1445,7 @@ export const createRunHandlers = ({
 							sessionId,
 							runId,
 						},
-						{
-							awaitCompletion: isHeadlessClient,
-							maxWaitMs: 5_000,
-						},
+						terminalHookOptions,
 					);
 					const terminalExtras = buildTerminalStatusExtras();
 					emitRunStatus(runId, status, undefined, undefined, terminalExtras);
@@ -1445,10 +1473,7 @@ export const createRunHandlers = ({
 								sessionId,
 								runId,
 							},
-							{
-								awaitCompletion: isHeadlessClient,
-								maxWaitMs: 5_000,
-							},
+							terminalHookOptions,
 						);
 						const terminalExtras = buildTerminalStatusExtras();
 						emitRunStatus(
@@ -1477,10 +1502,7 @@ export const createRunHandlers = ({
 							sessionId,
 							runId,
 						},
-						{
-							awaitCompletion: isHeadlessClient,
-							maxWaitMs: 5_000,
-						},
+						terminalHookOptions,
 					);
 					await state.hookRunner?.runStop(
 						{
@@ -1490,10 +1512,7 @@ export const createRunHandlers = ({
 							sessionId,
 							runId,
 						},
-						{
-							awaitCompletion: isHeadlessClient,
-							maxWaitMs: 5_000,
-						},
+						terminalHookOptions,
 					);
 					const terminalExtras = buildTerminalStatusExtras();
 					emitRunStatus(
@@ -1717,6 +1736,7 @@ export const createRunHandlers = ({
 
 	const cancelActiveRun = async (): Promise<void> => {
 		runAdmissionClosed = true;
+		state.sessionTitle.cancel();
 		if (activeRunAbort)
 			interruptRun(activeRunAbort.runId, "runtime disconnected");
 		await runStartQueue;

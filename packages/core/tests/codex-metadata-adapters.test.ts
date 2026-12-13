@@ -194,6 +194,73 @@ class Socket implements OpenAiResponsesWsLike {
 	}
 }
 
+test.each(["auto", "on"] as const)(
+	"Codex titles use HTTP and preserve the main WS chain in %s mode",
+	async (websocketMode) => {
+		const sockets: Socket[] = [];
+		const requests: { url: string; headers: Headers; body: unknown }[] = [];
+		const client = new OpenAI({
+			baseURL,
+			apiKey: "owner-a",
+			maxRetries: 0,
+			fetch: async (input, init) => {
+				requests.push({
+					url: String(input),
+					headers: new Headers(init?.headers),
+					body: JSON.parse(String(init?.body)),
+				});
+				return new globalThis.Response(
+					encode({ type: "response.completed", response: completed }),
+					{ headers: { "content-type": "text/event-stream" } },
+				);
+			},
+		});
+		const chat = new ChatOpenAI({
+			client,
+			model: "requested",
+			websocketMode,
+			createResponsesWs: () => {
+				const socket = new Socket();
+				sockets.push(socket);
+				return socket;
+			},
+		});
+		const agent = new Agent({ llm: chat, tools: [] });
+		const context = { sessionKey: "main", turnKey: "turn" };
+		const input = { role: "user" as const, content: "fix build" };
+		const first = await chat.ainvoke({ messages: [input] }, context);
+		const result = await agent.generateSessionTitle(
+			input.content,
+			new AbortController().signal,
+		);
+		expect(result.title).toBe("done");
+		expect(requests).toHaveLength(1);
+		const { url, headers, body } = requests[0];
+		expect(url).toBe(`${baseURL}/responses`);
+		expect(headers.get("authorization")).toBe("Bearer owner-a");
+		expect(headers.has("x-codex-turn-state")).toBe(false);
+		expect(headers.get("session_id")).toBeTruthy();
+		expect(headers.get("session_id")).not.toBe("main");
+		expect(body).toMatchObject({
+			model: "requested",
+			prompt_cache_key: headers.get("session_id"),
+			stream: true,
+		});
+		expect(body).not.toHaveProperty("previous_response_id");
+
+		await chat.ainvoke(
+			{ messages: [input, ...first.messages, { role: "user", content: "go" }] },
+			context,
+		);
+		expect(sockets).toHaveLength(1);
+		expect(sockets[0].closed).toBe(0);
+		expect(sockets[0].sent[1]).toMatchObject({
+			client_metadata: { "x-codex-turn-state": "routing-from-event" },
+		});
+		chat.onHistoryCompacted(context);
+	},
+);
+
 test("WS metadata is handled, routing is replayed in client_metadata, and a new turn opens a fresh connection", async () => {
 	const sockets: Socket[] = [];
 	const client = new OpenAI({ baseURL, apiKey: "owner-a", maxRetries: 0 });

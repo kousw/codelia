@@ -511,3 +511,45 @@ describe("@codelia/storage SessionStateStoreImpl", () => {
 		}
 	});
 });
+
+test("late titles preserve newer session state and never recreate deleted sessions", async () => {
+	const root = await mkdtemp(path.join(os.tmpdir(), "codelia-title-"));
+	const paths = resolveStoragePaths({ rootOverride: root });
+	const store = new SessionStateStoreImpl({ paths });
+	try {
+		const id = "session-title";
+		await store.appendMessages(id, [
+			{ role: "user", content: "First request" },
+		]);
+		expect(await store.replaceTitle(id, null, "First request")).toBe(true);
+		const updated = "2026-12-01T00:00:00.000Z";
+		await store.save({
+			schema_version: 1,
+			session_id: id,
+			updated_at: updated,
+			messages: [{ role: "user", content: "Follow up" }],
+		});
+		expect(
+			await store.replaceTitle(id, "First request", "Generated title"),
+		).toBe(true);
+		expect(await store.replaceTitle(id, "First request", "Stale title")).toBe(
+			false,
+		);
+		const expected = {
+			title: "Generated title",
+			last_user_message: "Follow up",
+			updated_at: updated,
+		};
+		expect((await store.list())[0]).toMatchObject(expected);
+		expect((await store.getSnapshot(id))?.summary).toMatchObject(expected);
+		expect(await store.updateMetadata(id, { archived: true })).toMatchObject(
+			expected,
+		);
+		await deleteStoredSessions({ paths, sessions: store, sessionIds: [id] });
+		expect(await store.replaceTitle(id, null, "After deletion")).toBe(false);
+		expect(await store.getSummary(id)).toBeNull();
+	} finally {
+		await store.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});

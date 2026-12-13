@@ -1,10 +1,10 @@
 use crate::app::ModelFastMode;
 use crate::protocol::{
-    methods, AuthLogoutParams, ClientToolCallFailure, ClientToolCallResult, ClientToolCallSuccess,
-    ClientToolDefinition, GoalContinueParams, InitializeParams, PeerInfo, RunCancelParams,
-    RunInput, RunStartParams, RunSteerParams, SessionHistoryParams, SessionListParams,
-    SessionListScope, SessionOpenParams, SessionUpdateParams, ThemeSetParams, UiCapabilities,
-    PROTOCOL_VERSION,
+    methods, AuthLogoutParams, ClientMode, ClientToolCallFailure, ClientToolCallResult,
+    ClientToolCallSuccess, ClientToolDefinition, GoalContinueParams, InitializeParams, PeerInfo,
+    RunCancelParams, RunInput, RunStartParams, RunSteerParams, SessionHistoryParams,
+    SessionListParams, SessionListScope, SessionOpenParams, SessionUpdateParams, ThemeSetParams,
+    UiCapabilities, PROTOCOL_VERSION,
 };
 use crate::protocol::{
     ContextInspectParams, McpListParams, McpListScope, McpReloadParams, ShellExecParams,
@@ -244,11 +244,19 @@ fn env_bool_like(value: Option<&str>) -> Option<bool> {
     }
 }
 
+fn client_mode(benchmark_mode: Option<&str>) -> ClientMode {
+    if env_bool_like(benchmark_mode).unwrap_or(false) {
+        ClientMode::Headless
+    } else {
+        ClientMode::Interactive
+    }
+}
+
 fn should_include_tui_client_tools_from_values(
     benchmark_mode: Option<&str>,
     tui_client_tools: Option<&str>,
 ) -> bool {
-    if env_bool_like(benchmark_mode).unwrap_or(false) {
+    if client_mode(benchmark_mode) == ClientMode::Headless {
         return false;
     }
     env_bool_like(tui_client_tools).unwrap_or(true)
@@ -321,6 +329,9 @@ fn client_tool_definitions(method: &str) -> io::Result<Option<Vec<ClientToolDefi
 pub(crate) fn initialize_params() -> InitializeParams {
     InitializeParams {
         protocol_version: Some(PROTOCOL_VERSION.to_owned()),
+        client_mode: Some(client_mode(
+            env::var("CODELIA_BENCHMARK_MODE").ok().as_deref(),
+        )),
         client: Some(PeerInfo {
             name: "codelia-tui".to_owned(),
             version: "0.1.0".to_owned(),
@@ -848,9 +859,11 @@ mod tests {
 
     #[test]
     fn initialize_params_advertises_core_tui_capabilities() {
-        let caps = initialize_params()
-            .ui_capabilities
-            .expect("ui_capabilities");
+        let params = initialize_params();
+        assert_eq!(super::client_mode(None), super::ClientMode::Interactive);
+        assert_eq!(super::client_mode(Some("1")), super::ClientMode::Headless);
+        assert!(params.client_mode.is_some());
+        let caps = params.ui_capabilities.expect("ui_capabilities");
         assert_eq!(caps.supports_text_delta, Some(true));
         assert_eq!(caps.supports_goals, Some(true));
     }

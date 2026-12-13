@@ -76,7 +76,9 @@ async function selectResumeSession(
 			if (checkout !== repo.parentRoot)
 				label = existsSync(checkout) ? "preserved" : "cleaned";
 			const title =
-				session.last_user_message?.slice(0, 100) || "Untitled session";
+				session.title?.trim() ||
+				session.last_user_message?.slice(0, 100) ||
+				"Untitled session";
 			const description = visibleText(
 				`${session.session_id} · ${title} · ${session.updated_at}`,
 			);

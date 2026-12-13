@@ -76,6 +76,7 @@ type SessionStateSummaryDbRow = {
 	updated_at: string;
 	run_id: string | null;
 	message_count: number | null;
+	title: string | null;
 	last_user_message: string | null;
 	workspace_root: string | null;
 	pinned: number;
@@ -139,6 +140,7 @@ const fromSummaryRow = (
 	updated_at: row.updated_at,
 	run_id: row.run_id ?? undefined,
 	message_count: row.message_count ?? undefined,
+	...(row.title ? { title: row.title } : {}),
 	last_user_message: row.last_user_message ?? undefined,
 	workspace_root: row.workspace_root ?? undefined,
 	...(row.pinned === 1 ? { pinned: true } : {}),
@@ -360,6 +362,8 @@ export class SessionStateStoreImpl
 				db.exec(
 					"ALTER TABLE session_state ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
 				);
+			if (!columnNames.has("title"))
+				db.exec("ALTER TABLE session_state ADD COLUMN title TEXT;");
 			if (!columnNames.has("archived_at"))
 				db.exec("ALTER TABLE session_state ADD COLUMN archived_at TEXT;");
 			if (!columnNames.has("archive_version"))
@@ -752,10 +756,25 @@ export class SessionStateStoreImpl
 		}
 	}
 
+	// A late title must not reorder sessions, replace a newer title, or resurrect a deleted row.
+	async replaceTitle(
+		sessionId: string,
+		expected: string | null,
+		title: string,
+	): Promise<boolean> {
+		const db = await this.requireDb("replaceTitle", sessionId);
+		return !!db.get<{ session_id: string }>(
+			`UPDATE session_state SET title = ? WHERE session_id = ? AND title IS ?
+			 AND NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)
+			 RETURNING session_id`,
+			[title, sessionId, expected, sessionId],
+		);
+	}
+
 	async getSummary(sessionId: string): Promise<SessionStateSummary | null> {
 		const db = await this.requireDb("summary", sessionId);
 		const row = db.get<SessionStateSummaryDbRow>(
-			"SELECT session_id, updated_at, run_id, message_count, last_user_message, workspace_root, pinned, archived_at FROM session_state WHERE session_id = ?",
+			"SELECT session_id, updated_at, run_id, message_count, title, last_user_message, workspace_root, pinned, archived_at FROM session_state WHERE session_id = ?",
 			[sessionId],
 		);
 		return row ? fromSummaryRow(row) : null;
@@ -768,7 +787,7 @@ export class SessionStateStoreImpl
 	async getSnapshot(sessionId: string): Promise<SessionStateSnapshot | null> {
 		const db = await this.requireDb("snapshot", sessionId);
 		const row = db.get<SessionStateSnapshotDbRow>(
-			`SELECT s.session_id, s.updated_at, s.run_id, s.message_count, s.last_user_message, s.workspace_root, s.pinned, s.archived_at, s.meta_json
+			`SELECT s.session_id, s.updated_at, s.run_id, s.message_count, s.title, s.last_user_message, s.workspace_root, s.pinned, s.archived_at, s.meta_json
 			FROM session_state s
 			WHERE s.session_id = ?
 				AND NOT EXISTS (SELECT 1 FROM deleted_sessions t WHERE t.session_id = s.session_id)`,
@@ -807,7 +826,7 @@ export class SessionStateStoreImpl
 		db.exec("BEGIN IMMEDIATE");
 		try {
 			const row = db.get<SessionStateSummaryDbRow>(
-				"SELECT session_id, updated_at, run_id, message_count, last_user_message, workspace_root, pinned, archived_at FROM session_state WHERE session_id = ?",
+				"SELECT session_id, updated_at, run_id, message_count, title, last_user_message, workspace_root, pinned, archived_at FROM session_state WHERE session_id = ?",
 				[sessionId],
 			);
 			const result = action(row ? fromSummaryRow(row) : null);
@@ -1153,7 +1172,7 @@ export class SessionStateStoreImpl
 		const db = await this.requireDb("list");
 		try {
 			const rows = db.all<SessionStateSummaryDbRow>(
-				`SELECT session_id, updated_at, run_id, message_count, last_user_message, workspace_root, pinned, archived_at
+				`SELECT session_id, updated_at, run_id, message_count, title, last_user_message, workspace_root, pinned, archived_at
 				 FROM session_state
 				 ORDER BY updated_at DESC`,
 			);

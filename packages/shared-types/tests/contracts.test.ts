@@ -45,6 +45,7 @@ describe("@codelia/shared-types contracts", () => {
 			updated_at: "2026-02-08T00:00:00.000Z",
 			run_id: "run_1",
 			message_count: 3,
+			title: "Greeting",
 			last_user_message: "hello",
 			workspace_root: "/repo",
 		};
@@ -54,6 +55,7 @@ describe("@codelia/shared-types contracts", () => {
           "message_count": 3,
           "run_id": "run_1",
           "session_id": "session_1",
+          "title": "Greeting",
           "updated_at": "2026-02-08T00:00:00.000Z",
           "workspace_root": "/repo",
         }

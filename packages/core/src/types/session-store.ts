@@ -254,6 +254,12 @@ export type SessionStateStore = {
 	load: (sessionId: string) => Promise<SessionState | null>;
 	save: (state: SessionState) => Promise<void>;
 	list: () => Promise<SessionStateSummary[]>;
+	/** Conditional summary-only update. Must never create a missing session. */
+	replaceTitle?: (
+		sessionId: string,
+		expected: string | null,
+		title: string,
+	) => Promise<boolean>;
 	appendMessages?: (
 		sessionId: string,
 		messages: BaseMessage[],

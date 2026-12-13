@@ -1,4 +1,5 @@
 import type {
+	InitializeParams,
 	RpcMessage,
 	RpcRequest,
 	RpcResponse,
@@ -47,6 +48,7 @@ const isProvisional = (message: RpcMessage): boolean => {
 };
 
 export class ClientConnection {
+	clientMode: InitializeParams["client_mode"];
 	uiCapabilities: UiCapabilities | null = null;
 	lastClientInfo: { name: string; version: string } | null = null;
 	get canOpenLocalBrowser(): boolean | undefined {
@@ -217,6 +219,7 @@ export class ClientConnection {
 	/** Input EOF can leave the output open to flush existing replies. */
 	endInput(): void {
 		if (this.isInputClosed) return;
+		this.clientMode = undefined;
 		this.lastClientInfo = null;
 		this.uiCapabilities = null;
 		this.queue = this.queue.filter((frame) => {

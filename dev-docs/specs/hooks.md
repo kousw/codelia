@@ -21,8 +21,13 @@ Lifecycle hooks execute commands explicitly configured by the user in their own 
 | --- | --- | --- |
 | `PreToolUse` | Inside `authorize.wrap()`, after arg validation & explicit `permissions.deny`, before file binding / approval / execution | May block (`ToolPermissionDenied`) via exit `2` or stdout JSON `decision: "block"` / `continue: false`. Never grants permission or bypasses approval. |
 | `PostToolUse` | After a tool actually executes (not on denial, `PreToolUse` block, pre-admission error, or abort) | May append bounded redacted feedback (`[hook:PostToolUse]`) via exit `2` or stdout JSON `additionalContext`. |
-| `Stop` | Parent run terminal state (`completed` / `cancelled` / `error`) | Observe-only (no loop re-entry). `matcher` is forbidden. Awaited up to 5s in headless `-p`; backgrounded with shutdown drain in TUI. |
+| `Stop` | Parent run terminal state (`completed` / `cancelled` / `error`) | Observe-only (no loop re-entry). `matcher` is forbidden. |
 | `Notification` | `permission_prompt` (parent/operator only), `auth_prompt`, `run_error` | Observe-only. UI prompt notifications run asynchronously; excess concurrent notifications beyond cap `4` are dropped (logged under `CODELIA_DEBUG=hooks`) so approval UIs are never blocked. |
+
+For `initialize.client_mode: "headless"` (including `-p`), the runtime waits up to
+5 seconds each for `Notification(run_error)` and `Stop` before terminal status.
+Interactive clients and clients that omit the mode run these hooks in the
+background with a shutdown drain.
 
 ### Non-Goals (Deferred to Phase 2+)
 - `SessionStart`, `UserPromptSubmit`, `PreCompact`, `SubagentStart`, `SubagentStop`

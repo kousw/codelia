@@ -763,10 +763,7 @@ describe("runtime lifecycle hooks integration", () => {
 
 		// 1) Headless error run: Notification(run_error) and Stop finish BEFORE terminal run.status.
 		const headlessState = new RuntimeState();
-		headlessState.lastClientInfo = {
-			name: "codelia-cli-prompt",
-			version: "0.0.0",
-		};
+		headlessState.connection.clientMode = "headless";
 		headlessState.setHookRunner(makeRunner(false));
 		const fakeErrorAgent = {
 			runStream: async function* (): AsyncGenerator<AgentEvent> {
@@ -829,7 +826,7 @@ describe("runtime lifecycle hooks integration", () => {
 		// 2) TUI completed run: terminal run.status arrives BEFORE blocked Stop finishes, and cancelActiveRun drains it.
 		timeline.length = 0;
 		const tuiState = new RuntimeState();
-		tuiState.lastClientInfo = { name: "codelia-tui", version: "0.0.0" };
+		tuiState.connection.clientMode = "interactive";
 		tuiState.setHookRunner(makeRunner(true));
 		const fakeOkAgent = {
 			runStream: async function* (): AsyncGenerator<AgentEvent> {
@@ -1035,10 +1032,10 @@ describe("runtime lifecycle hooks integration", () => {
 		const stopEvents: Array<Record<string, unknown>> = [];
 		let releaseHeadlessStop: (() => void) | undefined;
 
-		// 1) TUI mid-run disconnect: connection.endInput() clears lastClientInfo and aborts inputSignal,
+		// 1) TUI mid-run disconnect: connection.endInput() clears clientMode and aborts inputSignal,
 		// then shutdown() cancels the active run — Stop(cancelled) must still run and drain.
 		const tuiState = new RuntimeState();
-		tuiState.lastClientInfo = { name: "codelia-tui", version: "0.0.0" };
+		tuiState.connection.clientMode = "interactive";
 		tuiState.setHookRunner(
 			new HookRunner({
 				workspaceRoot: workspaceDir,
@@ -1112,7 +1109,7 @@ describe("runtime lifecycle hooks integration", () => {
 				params: { input: { type: "text", text: "hi" } },
 			} satisfies RpcRequest);
 			await streamStartedPromise;
-			// Simulate real disconnect sequence: endInput() clears lastClientInfo & aborts inputSignal before shutdown().
+			// Simulate real disconnect sequence: endInput() clears clientMode & aborts inputSignal before shutdown().
 			tuiState.connection.endInput();
 			await tuiHandlers.shutdown();
 		} finally {
@@ -1124,10 +1121,7 @@ describe("runtime lifecycle hooks integration", () => {
 
 		// 2) Headless Stop wait rejects late run.cancel once outcome is committed.
 		const headlessState = new RuntimeState();
-		headlessState.lastClientInfo = {
-			name: "codelia-cli-prompt",
-			version: "0.0.0",
-		};
+		headlessState.connection.clientMode = "headless";
 		let stopEntered: (() => void) | undefined;
 		const stopEnteredPromise = new Promise<void>((resolve) => {
 			stopEntered = resolve;

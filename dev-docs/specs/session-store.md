@@ -328,6 +328,35 @@ export type SessionState = {
 
 ## 6. Resume and environment notes
 
+### Automatic titles
+
+By default, unless [disabled globally](../../docs/reference/config.md#sessionauto_title),
+the runtime starts a title job after archiving the first user input in a fresh
+interactive session (`initialize.client_mode: "interactive"`). The store must
+support both `appendMessages` and `replaceTitle`. The nullable
+`session_state.title` column is independent of
+checkpoint writes. Conditional updates install a 72-character preview only on
+an untitled row, then replace that preview only if it still matches. They
+preserve `updated_at`, pin/archive flags and `last_user_message`. No backfill.
+
+Only the display preview and stored title have the 72-character limit. Both
+drop trailing whitespace after truncation. The job sends all text parts of the
+first input in order, omitting attachments and leading TUI shell result
+frames. A refusal, a `content_filter` stop (even with partial text), a non-text
+reply or an error leaves the preview in place.
+
+The job uses one tool-free `Agent.generateSessionTitle` call with an isolated
+session key and `transport: "http"`. OpenAI uses the existing client and HTTP
+stream without opening a title WebSocket or resetting the main WS chain.
+It can finish after the run and is cancelled on run cancellation,
+session switch, agent invalidation (including successful model changes and
+resets), shutdown or a 30-second timeout. A rejected model change leaves the
+job running. Completed calls contribute to session totals and to the originating
+run while it is still current.
+No title call replaces the main context estimate, TPS or recent-call details.
+
+### Resume behavior
+
 - Authoritative resume semantics are defined in `dev-docs/specs/session-resume-semantics.md`.
 - Session files are append-only; do not rewrite the header.
 - If resuming in a different filesystem location, current runtime state (for example cwd, workspace root, sandbox root, tool availability, AGENTS scope, and skills catalog) should be recomputed before the first resumed user turn.

@@ -3112,3 +3112,21 @@ fn local_update_and_shell_rule_pickers_block_selector_and_preview_client_tools()
         }
     }
 }
+
+#[test]
+fn session_picker_prefers_title_and_falls_back_to_the_latest_prompt() {
+    let sessions = serde_json::from_value::<Vec<crate::protocol::SessionStateSummary>>(json!([
+        {"session_id":"one", "updated_at":"now", "title":"ビルド修正", "last_user_message":"続けて"},
+        {"session_id":"two", "updated_at":"now", "last_user_message":"older conversation"},
+        {"session_id":"three", "updated_at":"now", "title":"  ", "last_user_message":"legacy"}
+    ]))
+    .unwrap();
+    let panel = super::panel_builders::build_session_list_panel(
+        &sessions,
+        crate::protocol::SessionListScope::CurrentWorkspace,
+        None,
+    );
+    assert!(panel.rows[0].ends_with("ビルド修正"));
+    assert!(panel.rows[1].ends_with("older conversation"));
+    assert!(panel.rows[2].ends_with("legacy"));
+}

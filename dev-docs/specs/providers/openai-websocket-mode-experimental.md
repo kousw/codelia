@@ -4,7 +4,7 @@
 
 - Status: Implemented (Experimental)
 - First Spec Date: 2026-02-24
-- Last Updated: 2026-02-25
+- Last Updated: 2026-12-13
 - Default: `experimental.openai.websocket_mode = "off"`
 - Related:
   - `dev-docs/specs/providers/README.md`
@@ -86,6 +86,12 @@ Provider-scoped experimental flag:
 - `off` (default): always HTTP transport
 - `auto`: prefer WS and fallback to HTTP on WS failure
 - `on`: require WS; no silent HTTP fallback
+
+These modes apply when `ChatInvokeContext.transport` is omitted. An explicit
+`transport: "http"` selects HTTP for that invocation before WS selection, with
+`fallback_used: false`. Automatic session titles use this override in all modes.
+They keep a separate key for `prompt_cache_key` and the `session_id` header
+and leave the main conversation's WebSocket and routing state intact.
 
 WS close `1009` (message too large) follows HTTP fallback in `auto`: reset the WS
 chain, send the full logical request without `previous_response_id`, and use the

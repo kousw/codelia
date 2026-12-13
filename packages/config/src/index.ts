@@ -236,6 +236,7 @@ export type ShellConfig = {
 };
 
 export type CodeliaConfig = {
+	session?: { auto_title?: boolean };
 	providers?: Record<string, ResponsesProviderConfig>;
 	image_generation?: ImageGenerationConfig;
 	version: number;
@@ -264,6 +265,7 @@ export const CONFIG_GROUP_DEFAULT_WRITE_SCOPE: Record<
 	ConfigWriteGroup,
 	ConfigWriteScope
 > = {
+	session: "global",
 	auth: "global",
 	model: "global",
 	providers: "global",
@@ -1193,6 +1195,8 @@ export const parseConfig = (
 	const search = parseSearchConfig(value.search);
 	const tui = parseTuiConfig(value.tui, sourceLabel);
 	const result: CodeliaConfig = { version, model };
+	if (isRecord(value.session) && typeof value.session.auto_title === "boolean")
+		result.session = { auto_title: value.session.auto_title };
 	if (auth) result.auth = auth;
 	if (value.providers !== undefined)
 		result.providers = parseResponsesProviders(value.providers, sourceLabel);

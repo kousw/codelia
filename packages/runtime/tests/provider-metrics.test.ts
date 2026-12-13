@@ -31,9 +31,14 @@ const transports = {
 	"responses" | "anthropic" | "chat"
 >;
 
-test.each(Object.keys(transports) as (keyof typeof transports)[])(
+test.each([
+	...(Object.keys(transports) as (keyof typeof transports)[]),
+	"openai-http" as const,
+])(
 	"%s provider completion supplies usable usage and timing to runtime metrics",
-	async (provider) => {
+	async (scenario) => {
+		const httpOverride = scenario === "openai-http";
+		const provider = httpOverride ? "openai" : scenario;
 		let now = 0;
 		const clock = spyOn(performance, "now").mockImplementation(
 			() => (now += 1000),
@@ -195,7 +200,10 @@ test.each(Object.keys(transports) as (keyof typeof transports)[])(
 			let chat: BaseChatModel;
 			switch (provider) {
 				case "openai":
-					chat = new ChatOpenAI({ clientOptions, websocketMode: "off" });
+					chat = new ChatOpenAI({
+						clientOptions,
+						websocketMode: httpOverride ? "on" : "off",
+					});
 					break;
 				case "openrouter":
 					chat = new ChatOpenRouter({ clientOptions, model: "fixture" });
@@ -232,9 +240,17 @@ test.each(Object.keys(transports) as (keyof typeof transports)[])(
 					chat = new ChatZai(clientOptions);
 					break;
 			}
-			const output = await chat.ainvoke({
-				messages: [{ role: "user", content: "hello" }],
-			});
+			const output = await chat.ainvoke(
+				{ messages: [{ role: "user", content: "hello" }] },
+				httpOverride ? { transport: "http" } : undefined,
+			);
+			if (httpOverride) {
+				expect(output.provider_meta).toMatchObject({
+					transport: "http_stream",
+					websocket_mode: "on",
+					fallback_used: false,
+				});
+			}
 			expect(output.usage?.output_tokens).toBe(100);
 			expect(output.timing?.generation_duration_ms).toBeGreaterThanOrEqual(250);
 			const metrics = buildRunMetrics({

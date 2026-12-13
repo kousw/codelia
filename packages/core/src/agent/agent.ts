@@ -68,6 +68,7 @@ import { estimateImageContext, validateImagePayload } from "./image-context";
 import { materializeImageReferences } from "./image-input";
 import { calculateContextLeftPercent } from "./model-context";
 import { collectModelOutput } from "./model-output";
+import { invokeSessionTitle } from "./session-title";
 import { executeToolCallBatch } from "./tool-batch";
 
 const DEFAULT_MAX_ITERATIONS = 200;
@@ -266,6 +267,15 @@ export class Agent {
 		});
 		this.canExecuteTool = options.canExecuteTool;
 		this.toolScheduling = options.toolScheduling;
+	}
+
+	/** One isolated call, with no history edits or live conversation metrics. */
+	async generateSessionTitle(text: string, signal: AbortSignal) {
+		const result = await invokeSessionTitle(this.llm, text, signal);
+		this.usageService.updateUsageSummary(result.usage, undefined, {
+			updateLastUsage: false,
+		});
+		return result;
 	}
 
 	getUsageSummary(): UsageSummary {

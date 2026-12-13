@@ -132,6 +132,16 @@ export const shouldIgnoreHooksForConfigPath = (
 	);
 };
 
+/** Only a trusted global config may set the title preference. */
+export async function resolveAutoSessionTitle(
+	workspace: string,
+): Promise<boolean> {
+	const file = resolveConfigPath();
+	if (!isTrustedGlobalConfigLocationSync(workspace, file)) return false;
+	const config = await loadConfig(file, { ignoreHooks: true });
+	return config?.session?.auto_title ?? true;
+}
+
 const loadConfigLayers = async (
 	workingDir?: string,
 ): Promise<{

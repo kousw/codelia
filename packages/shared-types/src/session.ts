@@ -8,6 +8,7 @@ export const SessionStateSummarySchema = z
 		updated_at: z.string(),
 		run_id: z.string().optional(),
 		message_count: wireInt().optional(),
+		title: z.string().optional(),
 		last_user_message: z.string().optional(),
 		workspace_root: z.string().optional(),
 		pinned: z.boolean().optional(),

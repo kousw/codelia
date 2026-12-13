@@ -1631,6 +1631,41 @@ impl From<CacheHitState> for String {
 /// Open string enum: values added by newer peers decode as `Unknown`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
+pub enum ClientMode {
+    Interactive,
+    Headless,
+    Unknown(String),
+}
+impl ClientMode {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Interactive => "interactive",
+            Self::Headless => "headless",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+impl From<String> for ClientMode {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "interactive" => Self::Interactive,
+            "headless" => Self::Headless,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+impl From<ClientMode> for String {
+    fn from(value: ClientMode) -> Self {
+        match value {
+            ClientMode::Unknown(value) => value,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// Open string enum: values added by newer peers decode as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum ClientToolApproval {
     Default,
     Never,
@@ -3487,6 +3522,8 @@ pub struct InitializeParams {
     pub protocol_version: Option<ProtocolVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub client: Option<PeerInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub client_mode: Option<ClientMode>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub ui_capabilities: Option<UiCapabilities>,
 }
@@ -6480,6 +6517,8 @@ pub struct SessionStateSummary {
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_int_present")]
     pub message_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub last_user_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]

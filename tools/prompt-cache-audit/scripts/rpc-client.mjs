@@ -247,6 +247,7 @@ export const startRuntimeSession = async ({
 		const initResp = await call("initialize", {
 			protocol_version: "0",
 			client: { name: "codelia-prompt-cache-audit", version: "0.1.0" },
+			client_mode: "headless",
 			ui_capabilities: {
 				supports_confirm: false,
 				supports_prompt: false,

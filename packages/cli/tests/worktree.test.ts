@@ -211,12 +211,15 @@ async function fixture() {
 		workspaceRoot: string,
 		sessionId = "sess-1",
 		updated = new Date().toISOString(),
+		lastUserMessage?: string,
 	) =>
 		new SessionStateStoreImpl({ paths: storage }).save({
 			schema_version: 1,
 			session_id: sessionId,
 			updated_at: updated,
-			messages: [],
+			messages: lastUserMessage
+				? [{ role: "user", content: lastUserMessage }]
+				: [],
 			meta: { codelia_workspace_root: workspaceRoot },
 		});
 	return {
@@ -750,7 +753,7 @@ worktreeTest(
 
 worktreeTest(
 	"bare resume lists preserved, primary and deleted workspace sessions and reattaches the chosen checkout",
-	async ({ cwd, root, service, launch, saveSession }) => {
+	async ({ cwd, root, storage, service, launch, saveSession }) => {
 		const unexpected = async () => {
 			throw new Error("TUI should not start");
 		};
@@ -765,8 +768,25 @@ worktreeTest(
 		await writeFile(path.join(worktreePath, "tracked.txt"), "preserve");
 		const cleaned = (await service.create({ workingDir: cwd })).worktreePath;
 		await service.remove({ workingDir: cwd, target: cleaned });
-		await saveSession(worktreePath, "preserved-id", "2026-11-20T12:00:00.000Z");
-		await saveSession(cwd, "main-id", "2026-11-21T12:00:00.000Z");
+		await saveSession(
+			worktreePath,
+			"preserved-id",
+			"2026-11-20T12:00:00.000Z",
+			"Previous request",
+		);
+		await saveSession(
+			cwd,
+			"main-id",
+			"2026-11-21T12:00:00.000Z",
+			"Latest message",
+		);
+		const sessions = new SessionStateStoreImpl({ paths: storage });
+		try {
+			await sessions.replaceTitle("main-id", null, "  Main task  ");
+			await sessions.replaceTitle("preserved-id", null, "   ");
+		} finally {
+			await sessions.close();
+		}
 		await saveSession(
 			path.join(cleaned, "nested"),
 			"cleaned-id",
@@ -795,10 +815,10 @@ worktreeTest(
 							"1. cleaned-id · Untitled session · 2026-11-22T12:00:00.000Z [cleaned]",
 						);
 						expect(question).toContain(
-							"2. main-id · Untitled session · 2026-11-21T12:00:00.000Z [main]",
+							"2. main-id · Main task · 2026-11-21T12:00:00.000Z [main]",
 						);
 						expect(question).toContain(
-							"3. preserved-id · Untitled session · 2026-11-20T12:00:00.000Z [preserved]",
+							"3. preserved-id · Previous request · 2026-11-20T12:00:00.000Z [preserved]",
 						);
 						expect(question).not.toContain("unrelated-id");
 						return "3";

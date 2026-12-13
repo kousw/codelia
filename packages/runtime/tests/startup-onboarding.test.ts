@@ -301,6 +301,7 @@ describe("startup onboarding", () => {
 				method: "initialize",
 				params: {
 					client: { name: "test", version: "1.0.0" },
+					client_mode: "interactive",
 					ui_capabilities: {
 						can_open_local_browser: false,
 						supports_pick: true,
@@ -313,11 +314,45 @@ describe("startup onboarding", () => {
 			connection.endInput();
 			expect(await reply.promise).toMatchObject({ id: "init", result: {} });
 			expect(state.lastClientInfo).toBeNull();
+			expect(state.connection.clientMode).toBeUndefined();
 			expect(state.uiCapabilities).toBeNull();
 			expect(state.approvalConnectionGeneration).toBe(0);
 			expect(initialized).toBe(false);
 			expect(requests).toEqual([]);
 		} finally {
+			await env.cleanup();
+		}
+	});
+
+	test("client mode is declared per connection and cleared on reinitialization or EOF", async () => {
+		const env = await withTempEnv();
+		const capture = createStdoutCapture();
+		capture.start();
+		try {
+			const state = new RuntimeState();
+			const handlers = createRuntimeHandlers({
+				state,
+				getAgent: async () => ({}) as Agent,
+				log: () => {},
+			});
+			for (const mode of ["interactive", undefined, "headless"] as const) {
+				const id = `init-${mode}`;
+				handlers.processMessage({
+					jsonrpc: "2.0",
+					id,
+					method: "initialize",
+					params: {
+						client: { name: "same-client", version: "1" },
+						client_mode: mode,
+					},
+				} satisfies RpcRequest);
+				expect((await capture.waitForResponse(id)).error).toBeUndefined();
+				expect(state.connection.clientMode).toBe(mode);
+			}
+			state.connection.endInput();
+			expect(state.connection.clientMode).toBeUndefined();
+		} finally {
+			capture.stop();
 			await env.cleanup();
 		}
 	});

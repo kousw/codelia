@@ -284,6 +284,7 @@ export class ChatOpenAI
 		try {
 			transportResult = await this.invokeWithTransport({
 				request,
+				transport: context?.transport,
 				sessionKey: context?.sessionKey,
 				sessionIdHeader,
 				signal,
@@ -398,6 +399,7 @@ export class ChatOpenAI
 	private async invokeWithTransport(args: {
 		codex?: { routing?: CodexTurnState; metadata: CodexMetadataCollector };
 		request: ResponseCreateParamsBase;
+		transport?: ChatInvokeContext["transport"];
 		sessionKey?: string;
 		sessionIdHeader?: string;
 		signal?: AbortSignal;
@@ -405,8 +407,7 @@ export class ChatOpenAI
 		requestMeta: OpenAiRequestMeta;
 		deltaObserver?: OpenAiDeltaObserver;
 	}): Promise<TransportInvokeResult> {
-		this.evictIdleWsSessionState();
-		if (this.websocketMode === "off") {
+		if (args.transport === "http" || this.websocketMode === "off") {
 			return this.invokeHttpTransportWithDebug({
 				codex: args.codex,
 				request: args.request,
@@ -418,6 +419,7 @@ export class ChatOpenAI
 				chainReset: false,
 			});
 		}
+		this.evictIdleWsSessionState();
 		if (!args.sessionKey) {
 			if (this.websocketMode === "on") {
 				throw new Error(
