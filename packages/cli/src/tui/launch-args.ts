@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { SelfInvocation } from "@codelia/shared-types";
 import {
+	bunIsolationArgs,
 	resolveInstallLayout,
 	resolveStandaloneInstallation,
 } from "@codelia/storage";
@@ -30,7 +31,7 @@ export type TuiLaunchContext = {
 	remote?: RemoteLaunch;
 	env_origin?: TuiLaunchEnvOrigin;
 	update_notice_file?: string;
-	update_control?: { node: string; entry?: string };
+	update_control?: { node: string; runtime_args?: string[]; entry?: string };
 	startup_confirmations?: readonly StartupConfirmationId[];
 	startup_notices?: readonly string[];
 };
@@ -104,7 +105,10 @@ const resolveBundledRuntimeInvocation = (
 	if (env.CODELIA_RUNTIME_CMD || env.CODELIA_RUNTIME_ARGS) return undefined;
 	const runtimeEntry = resolveRuntimeEntry();
 	return runtimeEntry
-		? { executable: process.execPath, argsPrefix: [runtimeEntry] }
+		? {
+				executable: process.execPath,
+				argsPrefix: [...bunIsolationArgs(), runtimeEntry],
+			}
 		: undefined;
 };
 
@@ -157,6 +161,7 @@ export const buildTuiLaunchContext = ({
 				}
 			})()
 		: undefined;
+	const updateControlIsolationArgs = standalone ? [] : bunIsolationArgs();
 	const updateControl = standalone
 		? standaloneExecutable
 			? { node: standaloneExecutable }
@@ -164,6 +169,9 @@ export const buildTuiLaunchContext = ({
 		: launcherEntry
 			? {
 					node: process.execPath,
+					...(updateControlIsolationArgs.length > 0
+						? { runtime_args: updateControlIsolationArgs }
+						: {}),
 					entry: path.resolve(launcherEntry),
 				}
 			: undefined;

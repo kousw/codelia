@@ -85,6 +85,8 @@ export {
 	validateImagePng,
 } from "./image-png";
 export {
+	bunIsolationArgs,
+	resolveBunEmptyConfigPath,
 	resolveInstallLayout,
 	resolveStandaloneInstallation,
 	selfInvocationEnv,

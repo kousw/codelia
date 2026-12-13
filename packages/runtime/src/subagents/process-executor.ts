@@ -5,6 +5,7 @@ import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { SelfInvocation } from "@codelia/shared-types";
 import {
+	bunIsolationArgs,
 	resolveInstallLayout,
 	resolveStandaloneInstallation,
 	selfInvocationEnv,
@@ -61,15 +62,16 @@ export const createProcessSubagentFactory = (
 				}
 			: {
 					executable,
-					argsPrefix: [entry],
+					argsPrefix: [...bunIsolationArgs(executable), entry],
 				});
 	return {
 		isAvailable: () => {
 			if (!["darwin", "linux"].includes(process.platform)) return false;
 			try {
-				return existsSync(entry ?? resolveInvocation().executable);
+				const invocation = resolveInvocation();
+				return existsSync(entry ?? invocation.executable);
 			} catch {
-				// An unverified archive cannot launch the child entry point.
+				// An unverified archive or missing Bun isolation config cannot launch the child entry point.
 				return false;
 			}
 		},

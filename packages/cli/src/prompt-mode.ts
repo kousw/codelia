@@ -363,13 +363,19 @@ export const runPromptMode = async (
 		runtimeArgs.push("--sandbox-mode", options.sandboxMode);
 	}
 
+	const childEnv =
+		resolveInstallLayout() === "standalone" ||
+		process.versions.bun ||
+		/^bun(?:\.exe)?$/i.test(path.basename(runtimeCmd))
+			? selfInvocationEnv(process.env)
+			: { ...process.env };
+	// CODELIA_TUI_CMD/_ARGS are launcher-only overrides; never leak them into
+	// prompt-mode runtimes or agent shells.
+	delete childEnv.CODELIA_TUI_CMD;
+	delete childEnv.CODELIA_TUI_ARGS;
+
 	const child = spawn(runtimeCmd, runtimeArgs, {
-		env:
-			resolveInstallLayout() === "standalone" ||
-			process.versions.bun ||
-			/^bun(?:\.exe)?$/i.test(path.basename(runtimeCmd))
-				? selfInvocationEnv(process.env)
-				: process.env,
+		env: childEnv,
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 

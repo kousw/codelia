@@ -25,7 +25,7 @@
 		}
 	},
 	"scripts": {
-		"build": "tsup src/index.ts src/sdk.ts src/subagents/child-entry.ts --format esm,cjs --shims --dts --clean",
+		"build": "tsup --config tsup.config.ts && node ../../scripts/write-empty-dts.mjs dist/index",
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {

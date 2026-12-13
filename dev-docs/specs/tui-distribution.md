@@ -68,7 +68,9 @@ Directly target `<package>/bin/codelia-tui` (`.exe` on Windows).
 
 ### 3.4 Standalone archives (Implemented)
 
-Prepare workspace packages and native release binaries with `bun run build`.
+Prepare workspace packages and native release binaries with `bun run build`
+(which runs TypeScript package builds and `bun run tui:build` in parallel via
+[`scripts/build-workspace.mjs`](../../scripts/build-workspace.mjs)).
 [`bun run build:standalone`](../../scripts/build-standalone.mjs) packages the CLI,
 TUI, helper, MXC launcher, and MXC license as `codelia-v<version>-<target>.tar.gz`
 with a per-archive `.sha256` file and a shared `SHA256SUMS`. The targets are
@@ -109,6 +111,25 @@ install the version that should become active, then remove the retired version's
 symlink when the command no longer points to it. Delete the individual
 `versions/.releases/<version>.<suffix>` directory only after all links and
 processes have stopped using it.
+
+### 3.5 Local zero-build CLI dev & Bun isolation (Implemented)
+
+For zero-build local CLI development against workspace TypeScript sources and a
+debug TUI binary, run `bun run cli:dev` from the repository root (or invoke
+[`scripts/run-cli-dev.mjs`](../../scripts/run-cli-dev.mjs) directly from another
+working directory to preserve caller `cwd`). Existing `codelia-dev`
+([`scripts/setup-codelia-dev-alias.sh`](../../scripts/setup-codelia-dev-alias.sh))
+continues to exercise the built Node `dist/index.cjs` and release binary order.
+
+Non-standalone Bun self-invocations managed by Codelia (`cli:dev`, bundled
+runtime launch, subagent child launch, `update_control`, and `reexecLauncher`)
+pass `--no-env-file` and `--config=<packages/storage/bunfig.empty.toml>` so cwd
+`.env` files and repository `bunfig.toml` preload hooks do not run outside the
+sandbox (explicit developer `CODELIA_RUNTIME_CMD`/`_ARGS` overrides and
+standalone `bun run tui` source defaults are outside this isolation scope).
+The CLI also strips `CODELIA_TUI_CMD` and `CODELIA_TUI_ARGS` before launching
+the TUI, prompt-mode runtime, or `runtime stdio` so launcher overrides do not
+leak into agent shells.
 
 ## 4. Failure Handling
 

@@ -95,7 +95,9 @@ export default defineConfig({
 	entry: ["src/index.ts"],
 	format: ["esm", "cjs"],
 	shims: true,
-	dts: true,
+	// src/index.ts is an executable entrypoint with no exports; dist/index.d.{ts,cts}
+	// are emitted statically after tsup finishes (see package.json build script).
+	dts: false,
 	clean: true,
 	platform: "node",
 	define: {

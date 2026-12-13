@@ -102,6 +102,10 @@ export async function runRuntimeCommand(args: string[]): Promise<number> {
 			}
 		}
 		if (options.sandboxMode !== undefined) options.sandboxModeSource = "cli";
+		// CODELIA_TUI_CMD/_ARGS are launcher-only overrides; never leak them into
+		// runtime stdio processes or shells spawned by the agent.
+		delete process.env.CODELIA_TUI_CMD;
+		delete process.env.CODELIA_TUI_ARGS;
 		await startRuntime(options);
 	} catch (error) {
 		// Exit even if the peer is still waiting with the startup stream open.

@@ -95,13 +95,24 @@ impl Drop for PendingUpdateControl {
 
 pub(crate) struct LauncherPaths {
     pub(crate) node: PathBuf,
+    pub(crate) runtime_args: Vec<String>,
     pub(crate) entry: Option<PathBuf>,
 }
 
 impl LauncherPaths {
     pub(crate) fn new(node: PathBuf, entry: Option<PathBuf>) -> Option<Self> {
-        (node.is_absolute() && entry.as_ref().is_none_or(|path| path.is_absolute()))
-            .then_some(Self { node, entry })
+        (node.is_absolute() && entry.as_ref().is_none_or(|path| path.is_absolute())).then_some(
+            Self {
+                node,
+                runtime_args: Vec::new(),
+                entry,
+            },
+        )
+    }
+
+    pub(crate) fn with_runtime_args(mut self, runtime_args: Vec<String>) -> Self {
+        self.runtime_args = runtime_args;
+        self
     }
 }
 
@@ -133,6 +144,7 @@ pub(crate) fn start(app: &mut AppState, action: UpdateControlAction) {
         return;
     };
     let mut command = Command::new(&paths.node);
+    command.args(&paths.runtime_args);
     if let Some(entry) = &paths.entry {
         command.arg(entry);
     }

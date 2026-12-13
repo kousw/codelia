@@ -126,6 +126,7 @@ pub(crate) fn build_initial_app(
             PathBuf::from(&control.node),
             control.entry.as_ref().map(PathBuf::from),
         )
+        .map(|paths| paths.with_runtime_args(control.runtime_args.clone()))
     });
     if app.update_control_launcher.is_some() {
         app.startup_confirmations =

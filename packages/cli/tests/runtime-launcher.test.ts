@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
+import { bunIsolationArgs } from "@codelia/storage";
+import {
+	resolveCliPackageRoot,
+	resolveModuleCliPackageRoot,
+} from "../src/package-root";
 import {
 	buildTuiArgs,
 	buildTuiLaunchContext,
@@ -7,8 +12,8 @@ import {
 	resolveOptionalTuiBinaryPath,
 	resolvePlatformTuiPackageName,
 	resolveTuiCommand,
-	TUI_LAUNCH_CONTEXT_FLAG,
 	splitTuiCommandArgs,
+	TUI_LAUNCH_CONTEXT_FLAG,
 } from "../src/tui/launcher";
 import { NOOP_LAUNCH_UPDATE_SESSION } from "../src/update/launch";
 
@@ -33,7 +38,7 @@ describe("resolveBundledRuntimeLaunch", () => {
 			"C:\\Program Files\\Codelia\\O'Neill\\runtime\\index.cjs";
 		expect(resolveBundledRuntimeLaunch({}, () => runtimeEntry)).toEqual({
 			command: process.execPath,
-			args: [runtimeEntry],
+			args: [...bunIsolationArgs(), runtimeEntry],
 		});
 	});
 
@@ -58,10 +63,14 @@ describe("buildTuiLaunchContext", () => {
 		});
 		expect(context).toEqual({
 			cli_version: "1.2.3",
-			runtime: { command: process.execPath, args: ["/opt/runtime/index.cjs"] },
+			runtime: {
+				command: process.execPath,
+				args: [...bunIsolationArgs(), "/opt/runtime/index.cjs"],
+			},
 			update_notice_file: "/tmp/notice.json",
 			update_control: {
 				node: process.execPath,
+				runtime_args: bunIsolationArgs(),
 				entry: path.resolve("bin/codelia.js"),
 			},
 			startup_confirmations: ["update-mode"],
@@ -286,5 +295,14 @@ describe("resolveTuiCommand", () => {
 				isExecutableCandidate: () => false,
 			}),
 		).toBe("codelia-tui");
+	});
+});
+
+describe("resolveCliPackageRoot", () => {
+	test("resolves the CLI package root from both src/index.ts and module location", () => {
+		const expectedRoot = path.resolve(import.meta.dir, "..");
+		const srcEntry = path.join(expectedRoot, "src", "index.ts");
+		expect(resolveCliPackageRoot(srcEntry)).toBe(expectedRoot);
+		expect(resolveModuleCliPackageRoot()).toBe(expectedRoot);
 	});
 });

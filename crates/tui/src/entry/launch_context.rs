@@ -21,6 +21,8 @@ pub(crate) struct RuntimeLaunch {
 pub(crate) struct UpdateControl {
     pub(crate) node: String,
     #[serde(default)]
+    pub(crate) runtime_args: Vec<String>,
+    #[serde(default)]
     pub(crate) entry: Option<String>,
 }
 
@@ -137,6 +139,7 @@ mod tests {
             context.update_control,
             Some(UpdateControl {
                 node: "/n".to_owned(),
+                runtime_args: Vec::new(),
                 entry: Some("/e".to_owned()),
             })
         );
@@ -219,7 +222,27 @@ mod tests {
             context.update_control,
             Some(UpdateControl {
                 node: "/opt/codelia/bin/codelia".to_owned(),
+                runtime_args: Vec::new(),
                 entry: None,
+            })
+        );
+    }
+
+    #[test]
+    fn parses_update_control_runtime_args() {
+        let context = parse_launch_context_from_args([
+            r#"--internal-launch-context={"update_control":{"node":"/opt/bun","runtime_args":["--no-env-file","--config=/opt/bunfig.empty.toml"],"entry":"/repo/packages/cli/src/index.ts"}}"#,
+        ])
+        .expect("update_control with runtime_args");
+        assert_eq!(
+            context.update_control,
+            Some(UpdateControl {
+                node: "/opt/bun".to_owned(),
+                runtime_args: vec![
+                    "--no-env-file".to_owned(),
+                    "--config=/opt/bunfig.empty.toml".to_owned(),
+                ],
+                entry: Some("/repo/packages/cli/src/index.ts".to_owned()),
             })
         );
     }

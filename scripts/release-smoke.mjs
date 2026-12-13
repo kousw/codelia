@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertPackedTypesPresent } from "./package-exports-types.mjs";
 import {
 	checkInstalledAutoReview,
 	checkInstalledLinuxMxcPackage,
@@ -85,10 +86,24 @@ const packPackage = (packageDir, env, packDestination) => {
 		throw new Error(`Unexpected npm pack output for ${packageDir}: ${stdout}`);
 	}
 	const parsed = JSON.parse(match[0]);
-	const filename = parsed?.[0]?.filename;
+	const entry = parsed?.[0];
+	const filename = entry?.filename;
 	if (!filename) {
 		throw new Error(`Unexpected npm pack output for ${packageDir}`);
 	}
+	if (!Array.isArray(entry?.files)) {
+		throw new Error(
+			`Unexpected npm pack output for ${packageDir}: missing files list`,
+		);
+	}
+	const packageJson = JSON.parse(
+		readFileSync(path.resolve(rootDir, packageDir, "package.json"), "utf8"),
+	);
+	assertPackedTypesPresent(
+		packageJson.name ?? packageDir,
+		packageJson,
+		entry.files,
+	);
 	return path.resolve(packDestination, filename);
 };
 

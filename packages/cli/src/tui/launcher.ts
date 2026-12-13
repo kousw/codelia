@@ -305,11 +305,13 @@ export const runTui = async (
 		standalone || process.versions.bun
 			? selfInvocationEnv(process.env)
 			: { ...process.env };
+	// CODELIA_TUI_CMD/_ARGS apply only to this launcher invocation; strip them so
+	// child shells inside Codelia do not inherit a dev TUI override.
+	delete tuiEnv.CODELIA_TUI_CMD;
+	delete tuiEnv.CODELIA_TUI_ARGS;
 	if (standalone) {
 		delete tuiEnv.CODELIA_RUNTIME_CMD;
 		delete tuiEnv.CODELIA_RUNTIME_ARGS;
-		delete tuiEnv.CODELIA_TUI_CMD;
-		delete tuiEnv.CODELIA_TUI_ARGS;
 	}
 	// The re-exec marker is for this launcher only; nested launches make their own decision.
 	delete tuiEnv[UPDATE_REEXEC_ENV];

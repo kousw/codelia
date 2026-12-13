@@ -424,9 +424,18 @@ exec node "$FIXTURE_CHILD_ENTRY"
 					running: async () => {},
 				};
 				const bun = path.join(f.root, "bin", "bun");
+				const emptyBunfig = path.resolve(
+					import.meta.dir,
+					"../../storage/bunfig.empty.toml",
+				);
 				await fs.writeFile(
 					bun,
-					`#!/bin/sh\n${rejectBunEnv}\nexec node "$@"\n`,
+					`#!/bin/sh
+${rejectBunEnv}
+[ "$1" = "--no-env-file" ] && [ "$2" = "--config=${emptyBunfig}" ] || exit 23
+shift 2
+exec node "$@"
+`,
 					{
 						mode: 0o700,
 					},

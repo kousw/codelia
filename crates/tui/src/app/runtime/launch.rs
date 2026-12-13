@@ -190,6 +190,7 @@ fn pin_arguments(args: &[String], cwd: &Path) -> Result<Vec<OsString>, &'static 
             | "--hot"
             | "--watch"
             | "--no-clear-screen"
+            | "--no-env-file"
             | "--silent"
             | "--expose-gc"
             | "--no-deprecation"

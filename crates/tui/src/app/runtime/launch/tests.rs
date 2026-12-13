@@ -86,6 +86,36 @@ fn initial_command_preserves_original_binary_and_args_and_only_respawn_pins_path
     let respawn = bundled.respawn_command(cwd).unwrap();
     assert!(Path::new(respawn.get_program()).is_absolute());
     assert!(Path::new(respawn.get_args().next().unwrap()).is_absolute());
+
+    let empty_config = cwd.join("bunfig.empty.toml");
+    fs::write(&empty_config, "").unwrap();
+    let isolated_args = vec![
+        "--no-env-file".into(),
+        format!("--config={}", empty_config.display()),
+        "packages/runtime/src/index.ts".into(),
+    ];
+    let isolated = RuntimeLaunch::resolve(
+        Some(&RuntimeLaunchConfig {
+            command: "./bin/bun",
+            args: &isolated_args,
+        }),
+        cwd.clone(),
+        None,
+        None,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(isolated.availability, WorktreeOpenAvailability::Available);
+    let isolated_respawn = isolated.respawn_command(&cwd.join("checkout")).unwrap();
+    assert_eq!(
+        isolated_respawn.get_args().collect::<Vec<_>>(),
+        [
+            OsStr::new("--no-env-file"),
+            OsStr::new(&format!("--config={}", empty_config.display())),
+            cwd.join("packages/runtime/src/index.ts").as_os_str(),
+        ]
+    );
 }
 
 #[test]

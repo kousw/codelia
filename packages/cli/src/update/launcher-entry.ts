@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import fsSync from "node:fs";
 import path from "node:path";
-import { selfInvocationEnv } from "@codelia/storage";
+import { bunIsolationArgs, selfInvocationEnv } from "@codelia/storage";
 import { isValidVersion } from "./semver";
 
 export const UPDATE_REEXEC_ENV = "CODELIA_UPDATE_REEXEC";
@@ -31,9 +31,16 @@ export type Reexec = (options: {
 export const reexecLauncher: Reexec = (options) =>
 	new Promise((resolve) => {
 		const command = options.direct ? options.entry : process.execPath;
-		const args = options.direct
-			? options.args
-			: [options.entry, ...options.args];
+		let args: string[];
+		try {
+			args = options.direct
+				? options.args
+				: [...bunIsolationArgs(), options.entry, ...options.args];
+		} catch {
+			// Preserve the Reexec contract: fail closed as null when launch flags cannot be built.
+			resolve(null);
+			return;
+		}
 		const env =
 			options.direct || process.versions.bun
 				? selfInvocationEnv(options.env)

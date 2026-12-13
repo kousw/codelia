@@ -13,9 +13,10 @@
 		"tools/protocol-codegen"
 	],
 	"scripts": {
-		"build": "bun run --filter @codelia/* build && bun run tui:build",
+		"build": "bun scripts/build-workspace.mjs",
 		"build:standalone": "node scripts/build-standalone.mjs",
 		"smoke:standalone": "node scripts/smoke-standalone.mjs",
+		"cli:dev": "bun --no-env-file --config=packages/storage/bunfig.empty.toml scripts/run-cli-dev.mjs",
 		"tui": "cargo run --manifest-path crates/tui/Cargo.toml",
 		"tui:build": "cargo build --release --locked --manifest-path crates/tui/Cargo.toml && bun run mxc:build && bun run helper:build",
 		"mxc:build": "node scripts/build-mxc-launcher.mjs",
@@ -42,7 +43,7 @@
 		"cache:audit": "tools/prompt-cache-audit/scripts/run-docker.sh",
 		"cache:analyze": "bun tools/prompt-cache-audit/scripts/analyze-cache.mjs",
 		"test:cache-audit": "bun test tools/prompt-cache-audit/scripts",
-		"test:js": "bun run helper:build && bun test packages/*/tests tools/protocol-codegen scripts/windows-mxc-qualification.test.mjs",
+		"test:js": "bun run helper:build && bun test packages/*/tests tools/protocol-codegen scripts/windows-mxc-qualification.test.mjs scripts/package-exports-types.test.mjs scripts/build-workspace.test.mjs scripts/run-cli-dev.test.mjs",
 		"test:standalone": "node --test scripts/standalone-build.test.mjs scripts/sqlite-compiled.test.mjs",
 		"test:deps": "node --test scripts/check-workspace-deps.test.mjs",
 		"test:docs": "node --test scripts/check-docs.test.mjs",

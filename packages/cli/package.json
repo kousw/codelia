@@ -39,7 +39,7 @@
 		"gaxios": "7.1.4"
 	},
 	"scripts": {
-		"build": "tsup --config tsup.config.ts",
+		"build": "tsup --config tsup.config.ts && node ../../scripts/write-empty-dts.mjs dist/index",
 		"typecheck": "tsc --noEmit"
 	},
 	"publishConfig": {
