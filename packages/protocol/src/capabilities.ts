@@ -37,6 +37,8 @@ export const ServerCapabilitiesSchema = z
 		supports_scoped_logout: flag(),
 		/** auth.status/login/login.complete/login.cancel and auth.logout `confirmed`. */
 		supports_auth_management: flag(),
+		/** `session.get` reads a persisted session snapshot without binding the runtime. */
+		supports_session_get: flag(),
 		/** `session.open` binds the runtime to an existing session. */
 		supports_session_open: flag(),
 		supports_session_list_repository: flag(),

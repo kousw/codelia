@@ -57,6 +57,7 @@ capability the sender checks before sending.
 | `sandbox.get` | UI → runtime | request | `SandboxGetParams` | `SandboxGetResult` | server `supports_sandbox_mode_management` |
 | `sandbox.set` | UI → runtime | request | `SandboxSetParams` | `SandboxGetResult` | server `supports_sandbox_mode_management` |
 | `session.delete` | UI → runtime | request | `SessionDeleteParams` | `SessionDeleteResult` | server `supports_session_delete` |
+| `session.get` | UI → runtime | request | `SessionGetParams` | `SessionGetResult` | server `supports_session_get` |
 | `session.history` | UI → runtime | request | `SessionHistoryParams` | `SessionHistoryResult` | - |
 | `session.list` | UI → runtime | request | `SessionListParams` | `SessionListResult` | - |
 | `session.open` | UI → runtime | request | `SessionOpenParams` | `SessionOpenResult` | server `supports_session_open` |

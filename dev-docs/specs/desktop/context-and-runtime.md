@@ -54,7 +54,7 @@ Desktop should expose the following protocol-backed surfaces:
 - `mcp.list`
 - `skills.list`
 - `context.inspect`
-- `session.list` / `session.history`
+- `session.list` / `session.get` / `session.history`
 
 These may appear as dialogs, side panels, or inline controls as long as they remain easy to discover.
 

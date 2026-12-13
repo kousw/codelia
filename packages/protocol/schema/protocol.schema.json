@@ -165,6 +165,17 @@
 				"$ref": "#/$defs/SessionListResult"
 			}
 		},
+		"session.get": {
+			"kind": "request",
+			"from": "ui",
+			"params": {
+				"$ref": "#/$defs/SessionGetParams"
+			},
+			"result": {
+				"$ref": "#/$defs/SessionGetResult"
+			},
+			"capability": "supports_session_get"
+		},
 		"worktree.list": {
 			"kind": "request",
 			"from": "ui",
@@ -5998,6 +6009,9 @@
 				"supports_auth_management": {
 					"type": "boolean"
 				},
+				"supports_session_get": {
+					"type": "boolean"
+				},
 				"supports_session_open": {
 					"type": "boolean"
 				},
@@ -6184,6 +6198,37 @@
 				"failed_file_count"
 			]
 		},
+		"SessionGetParams": {
+			"type": "object",
+			"properties": {
+				"session_id": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"session_id"
+			]
+		},
+		"SessionGetResult": {
+			"type": "object",
+			"properties": {
+				"session": {
+					"$ref": "#/$defs/SessionStateSummary"
+				},
+				"context_usage": {
+					"$ref": "#/$defs/ContextUsage"
+				},
+				"model_override": {
+					"$ref": "#/$defs/SessionModelInfo"
+				},
+				"last_run_model": {
+					"$ref": "#/$defs/SessionModelInfo"
+				}
+			},
+			"required": [
+				"session"
+			]
+		},
 		"SessionHistoryParams": {
 			"type": "object",
 			"properties": {
@@ -6272,6 +6317,30 @@
 				"current_workspace",
 				"repository",
 				"all"
+			]
+		},
+		"SessionModelInfo": {
+			"type": "object",
+			"properties": {
+				"provider": {
+					"type": "string"
+				},
+				"name": {
+					"type": "string"
+				},
+				"reasoning": {
+					"$ref": "#/$defs/ModelReasoningLevel"
+				},
+				"fast": {
+					"$ref": "#/$defs/ModelFastMode"
+				},
+				"source": {
+					"$ref": "#/$defs/ModelSelectionSource"
+				}
+			},
+			"required": [
+				"provider",
+				"name"
 			]
 		},
 		"SessionOpenParams": {

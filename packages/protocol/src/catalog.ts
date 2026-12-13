@@ -108,6 +108,8 @@ import {
 	SessionDeleteErrorDataSchema,
 	SessionDeleteParamsSchema,
 	SessionDeleteResultSchema,
+	SessionGetParamsSchema,
+	SessionGetResultSchema,
 	SessionHistoryParamsSchema,
 	SessionHistoryResultSchema,
 	SessionListParamsSchema,
@@ -311,6 +313,12 @@ export const protocolMethods = defineMethods({
 		from: "ui",
 		params: SessionListParamsSchema,
 		result: SessionListResultSchema,
+	}),
+	"session.get": request({
+		from: "ui",
+		params: SessionGetParamsSchema,
+		result: SessionGetResultSchema,
+		capability: "supports_session_get",
 	}),
 	"worktree.list": request({
 		from: "ui",

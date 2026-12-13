@@ -50,6 +50,8 @@
 {"case":"invalid repository workspace root","expect":"error","ts":"invalid","route":"ui_to_runtime_request","method":"session.list","message":{"jsonrpc":"2.0","id":"1","method":"session.list","params":{"scope":"repository","workspace_root":[]}}}
 {"case":"defaults","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.list","message":{"jsonrpc":"2.0","id":"1","method":"session.list","params":{}}}
 {"case":"unknown scope","expect":"typed","ts":"invalid","route":"ui_to_runtime_request","method":"session.list","message":{"jsonrpc":"2.0","id":"1","method":"session.list","params":{"scope":"everything"}}}
+{"case":"get","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.get","message":{"jsonrpc":"2.0","id":"1","method":"session.get","params":{"session_id":"session-1"}}}
+{"case":"missing session id","expect":"error","ts":"invalid","route":"ui_to_runtime_request","method":"session.get","message":{"jsonrpc":"2.0","id":"1","method":"session.get","params":{}}}
 {"case":"bounded","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.history","message":{"jsonrpc":"2.0","id":"1","method":"session.history","params":{"session_id":"session-1","max_events":500}}}
 {"case":"with user images","expect":"typed","ts":"valid","route":"ui_to_runtime_request","method":"session.history","message":{"jsonrpc":"2.0","id":"1","method":"session.history","params":{"session_id":"session-1","include_user_images":true}}}
 {"case":"non-boolean user images opt-in","expect":"error","ts":"invalid","route":"ui_to_runtime_request","method":"session.history","message":{"jsonrpc":"2.0","id":"1","method":"session.history","params":{"session_id":"session-1","include_user_images":"yes"}}}

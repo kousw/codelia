@@ -146,7 +146,10 @@ export {
 	type SessionRunRecorder,
 	scanSessionRunLogs,
 } from "./session-run-index";
-export { SessionStateStoreImpl } from "./session-state";
+export {
+	type SessionStateSnapshot,
+	SessionStateStoreImpl,
+} from "./session-state";
 export { SessionStoreWriterImpl } from "./session-store";
 export { openSqlite, type SqliteAdapter } from "./sqlite";
 export {

@@ -124,6 +124,40 @@ export const sessionSamples: Sample[] = [
 			sessions: [{ session_id: "s3" }],
 		}),
 	]),
+	...group("ui_to_runtime_request", "session.get", [
+		typed("get", { session_id: "session-1" }),
+		invalid("missing session id", {}),
+	]),
+	...group("runtime_to_ui_response", "session.get", [
+		typed("minimal", { session: summary }),
+		typed("full snapshot", {
+			session: { ...summary, pinned: true },
+			context_usage: {
+				provider: "openai",
+				model: "gpt-6.3-astra",
+				limit_tokens: 1_000_000,
+				used_tokens: 300_000,
+				input_tokens: 298_000,
+				left_percent: 70,
+				basis: "provider",
+				breakdown: [{ category: "system", tokens: 9_000 }],
+			},
+			model_override: {
+				provider: "openai",
+				name: "gpt-6.3-astra",
+				reasoning: "high",
+				fast: "ultrafast",
+			},
+			last_run_model: {
+				provider: "openai",
+				name: "gpt-6.3-astra",
+				reasoning: "high",
+				fast: false,
+				source: "session",
+			},
+		}),
+		invalid("missing session", {}),
+	]),
 	...group("ui_to_runtime_request", "session.history", [
 		typed("bounded", { session_id: "session-1", max_events: 500 }),
 		typed("with user images", {

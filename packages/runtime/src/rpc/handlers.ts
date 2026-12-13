@@ -88,6 +88,7 @@ import {
 } from "./resume-context";
 import { createRunHandlers } from "./run";
 import { handleSandbox, supportsSandboxModeManagement } from "./sandbox";
+import { createSessionGetHandler } from "./session-get";
 import {
 	createSessionDeleteHandler,
 	type SessionDataDeleter,
@@ -475,6 +476,11 @@ export const createRuntimeHandlers = ({
 			return diff.summary;
 		},
 	});
+	const handleSessionGet = createSessionGetHandler({
+		sessionStateStore,
+		readRunLogs: environment.persistence.mode === "runtime",
+		log,
+	});
 	const { handleModelList, handleModelSet } = createModelHandlers({
 		state,
 		log,
@@ -593,6 +599,7 @@ export const createRuntimeHandlers = ({
 					environment.auth.model === "runtime-default" ||
 					Boolean(environment.adapters.credentialProvider?.clearProviderAuth),
 				supports_auth_management: supportsAuthManagement(state),
+				supports_session_get: true,
 				supports_session_open: true,
 				supports_session_list_repository:
 					environment.workspace.filesystem === "enabled",
@@ -794,6 +801,11 @@ export const createRuntimeHandlers = ({
 				if (!parsed.ok) return sendError(req.id, parsed.error);
 				const params = parsed.params;
 				return handleSessionList(req.id, params);
+			}
+			case "session.get": {
+				const parsed = parseRequestParams("session.get", req.params);
+				if (!parsed.ok) return sendError(req.id, parsed.error);
+				return handleSessionGet(req.id, parsed.params);
 			}
 			case "session.history": {
 				const parsed = parseRequestParams("session.history", req.params);

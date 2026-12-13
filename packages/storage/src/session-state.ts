@@ -82,6 +82,15 @@ type SessionStateSummaryDbRow = {
 	archived_at: string | null;
 };
 
+type SessionStateSnapshotDbRow = SessionStateSummaryDbRow & {
+	meta_json: string | null;
+};
+
+export type SessionStateSnapshot = {
+	summary: SessionStateSummary;
+	meta?: Record<string, unknown>;
+};
+
 type SqliteTableInfoRow = {
 	name?: string;
 };
@@ -450,22 +459,39 @@ export class SessionStateStoreImpl
 
 	private async loadLegacy(sessionId: string): Promise<SessionState | null> {
 		try {
-			const file = await fs.readFile(this.resolveLegacyPath(sessionId), "utf8");
-			const parsed = JSON.parse(file) as SessionState;
-			if (!parsed || typeof parsed !== "object") return null;
-			if (!parsed.session_id || !parsed.updated_at) return null;
-			const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+			const legacyPath = this.resolveLegacyPath(sessionId);
+			const stat = await fs.lstat(legacyPath);
+			if (!stat.isFile() || stat.isSymbolicLink()) {
+				throw new Error("Legacy session state must be a regular file");
+			}
+			const file = await fs.readFile(legacyPath, "utf8");
+			const parsed = JSON.parse(file) as Record<string, unknown>;
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+				return null;
+			if (
+				typeof parsed.session_id !== "string" ||
+				!parsed.session_id.trim() ||
+				typeof parsed.updated_at !== "string" ||
+				!parsed.updated_at.trim()
+			) {
+				return null;
+			}
+			const messages = Array.isArray(parsed.messages)
+				? (parsed.messages as SessionState["messages"])
+				: [];
 			return {
-				schema_version:
-					typeof parsed.schema_version === "number" ? parsed.schema_version : 1,
+				schema_version: 1,
 				session_id: parsed.session_id,
 				updated_at: parsed.updated_at,
-				run_id: parsed.run_id,
-				invoke_seq: parsed.invoke_seq,
+				run_id: typeof parsed.run_id === "string" ? parsed.run_id : undefined,
+				invoke_seq:
+					typeof parsed.invoke_seq === "number" ? parsed.invoke_seq : undefined,
 				messages,
 				meta:
-					parsed.meta && typeof parsed.meta === "object"
-						? parsed.meta
+					parsed.meta &&
+					typeof parsed.meta === "object" &&
+					!Array.isArray(parsed.meta)
+						? (parsed.meta as Record<string, unknown>)
 						: undefined,
 			};
 		} catch (error) {
@@ -521,20 +547,7 @@ export class SessionStateStoreImpl
 			}
 		}
 
-		let meta: Record<string, unknown> | undefined;
-		if (row.meta_json) {
-			try {
-				const parsed = JSON.parse(row.meta_json) as Record<string, unknown>;
-				if (parsed && typeof parsed === "object") {
-					meta = parsed;
-				}
-			} catch (error) {
-				this.onError?.(error, {
-					action: "index.meta.parse",
-					detail: sessionId,
-				});
-			}
-		}
+		const meta = this.parseMetaJson(row.meta_json, sessionId);
 
 		return {
 			schema_version: 1,
@@ -545,6 +558,25 @@ export class SessionStateStoreImpl
 			messages,
 			meta,
 		};
+	}
+
+	private parseMetaJson(
+		metaJson: string | null,
+		sessionId: string,
+	): Record<string, unknown> | undefined {
+		if (!metaJson) return undefined;
+		try {
+			const parsed = JSON.parse(metaJson) as unknown;
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				return parsed as Record<string, unknown>;
+			}
+		} catch (error) {
+			this.onError?.(error, {
+				action: "index.meta.parse",
+				detail: sessionId,
+			});
+		}
+		return undefined;
 	}
 
 	private async saveToIndex(
@@ -727,6 +759,43 @@ export class SessionStateStoreImpl
 			[sessionId],
 		);
 		return row ? fromSummaryRow(row) : null;
+	}
+
+	/**
+	 * Read-only session summary + metadata without loading the message archive
+	 * or migrating legacy files. Respects deletion tombstones.
+	 */
+	async getSnapshot(sessionId: string): Promise<SessionStateSnapshot | null> {
+		const db = await this.requireDb("snapshot", sessionId);
+		const row = db.get<SessionStateSnapshotDbRow>(
+			`SELECT s.session_id, s.updated_at, s.run_id, s.message_count, s.last_user_message, s.workspace_root, s.pinned, s.archived_at, s.meta_json
+			FROM session_state s
+			WHERE s.session_id = ?
+				AND NOT EXISTS (SELECT 1 FROM deleted_sessions t WHERE t.session_id = s.session_id)`,
+			[sessionId],
+		);
+		if (row) {
+			return {
+				summary: fromSummaryRow(row),
+				meta: this.parseMetaJson(row.meta_json, sessionId),
+			};
+		}
+		if (isDeletedSession(db, sessionId)) return null;
+		let safeId: string;
+		try {
+			safeId = validateRunLogId(sessionId);
+		} catch {
+			// Invalid IDs cannot match any legacy state file; refuse path traversal.
+			return null;
+		}
+		const legacy = await this.loadLegacy(safeId);
+		// Re-check tombstone after async legacy read in case deletion committed mid-read.
+		if (isDeletedSession(db, sessionId)) return null;
+		if (!legacy || legacy.session_id !== sessionId) return null;
+		return {
+			summary: toSummary(legacy),
+			meta: legacy.meta,
+		};
 	}
 
 	/** Serializes pin changes with the final, synchronous unlink decision. */
@@ -1015,6 +1084,21 @@ export class SessionStateStoreImpl
 					[sessionId, latest, new Date().toISOString()],
 				);
 		}
+		return db.all<SessionRunEntry>(
+			`SELECT session_id, run_id, rel_path, started_at
+			FROM session_runs
+			WHERE session_id = ?
+			ORDER BY started_at DESC, rel_path DESC`,
+			[sessionId],
+		);
+	}
+
+	/**
+	 * Read-only query against already-indexed `session_runs` rows. Never scans
+	 * run logs on disk or writes backfill metadata to SQLite.
+	 */
+	async listIndexedSessionRuns(sessionId: string): Promise<SessionRunEntry[]> {
+		const db = await this.requireDb("runs.list.readonly", sessionId);
 		return db.all<SessionRunEntry>(
 			`SELECT session_id, run_id, rel_path, started_at
 			FROM session_runs

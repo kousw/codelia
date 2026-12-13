@@ -4,13 +4,19 @@ import {
 	mkdtemp,
 	readFile,
 	rm,
+	symlink,
 	unlink,
 	writeFile,
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { SessionState } from "@codelia/core";
-import { resolveStoragePaths, SessionStateStoreImpl } from "../src";
+import {
+	deleteStoredSessions,
+	openSqlite,
+	resolveStoragePaths,
+	SessionStateStoreImpl,
+} from "../src";
 
 describe("@codelia/storage SessionStateStoreImpl", () => {
 	test("save/load uses indexed state + message JSONL and formats summary", async () => {
@@ -309,6 +315,197 @@ describe("@codelia/storage SessionStateStoreImpl", () => {
 				},
 			});
 			await expect(store.close()).rejects.toThrow("sqlite close boom");
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	test("getSnapshot returns indexed summary and meta without reading message checkpoints", async () => {
+		const root = await mkdtemp(
+			path.join(os.tmpdir(), "codelia-storage-snapshot-"),
+		);
+		try {
+			const paths = resolveStoragePaths({ rootOverride: root });
+			const store = new SessionStateStoreImpl({ paths });
+			await store.save({
+				schema_version: 1,
+				session_id: "snap-1",
+				updated_at: "2026-12-13T01:00:00.000Z",
+				run_id: "run-1",
+				messages: [{ role: "user", content: "snapshot hello" }],
+				meta: {
+					codelia_workspace_root: "/tmp/ws-snap",
+					codelia_model_override: {
+						provider: "openai",
+						name: "gpt-6.3-astra",
+						reasoning: "high",
+					},
+				},
+			});
+			await store.updateMetadata("snap-1", { pinned: true, archived: true });
+			// Removing the active checkpoint proves getSnapshot does not read message files.
+			await rm(path.join(paths.sessionsDir, "contexts", "snap-1.json"), {
+				force: true,
+			});
+
+			const snap = await store.getSnapshot("snap-1");
+			expect(snap).not.toBeNull();
+			expect(snap?.summary.session_id).toBe("snap-1");
+			expect(snap?.summary.pinned).toBe(true);
+			expect(snap?.summary.archived_at).toBeTruthy();
+			expect(snap?.summary.workspace_root).toBe("/tmp/ws-snap");
+			expect(snap?.summary.last_user_message).toBe("snapshot hello");
+			expect(snap?.meta?.codelia_model_override).toEqual({
+				provider: "openai",
+				name: "gpt-6.3-astra",
+				reasoning: "high",
+			});
+			await store.close();
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	test("getSnapshot reads legacy state read-only and refuses invalid IDs or tombstones", async () => {
+		const root = await mkdtemp(
+			path.join(os.tmpdir(), "codelia-storage-snapshot-legacy-"),
+		);
+		try {
+			const paths = resolveStoragePaths({ rootOverride: root });
+			const store = new SessionStateStoreImpl({ paths });
+			const legacyDir = path.join(paths.sessionsDir, "state");
+			await mkdir(legacyDir, { recursive: true });
+			await writeFile(
+				path.join(legacyDir, "legacy-snap.json"),
+				JSON.stringify({
+					schema_version: 1,
+					session_id: "legacy-snap",
+					updated_at: "2026-12-13T01:05:00.000Z",
+					messages: [{ role: "user", content: "from legacy" }],
+					meta: { codelia_workspace_root: "/tmp/legacy-ws" },
+				}),
+				"utf8",
+			);
+
+			const legacy = await store.getSnapshot("legacy-snap");
+			expect(legacy?.summary.session_id).toBe("legacy-snap");
+			expect(legacy?.summary.workspace_root).toBe("/tmp/legacy-ws");
+			// Read-only: did not migrate into SQLite session_state.
+			expect(await store.getSummary("legacy-snap")).toBeNull();
+
+			// Path traversal is refused safely.
+			expect(await store.getSnapshot("../legacy-snap")).toBeNull();
+			expect(await store.getSnapshot("missing-session")).toBeNull();
+
+			// Deleted tombstone suppresses even a leftover legacy file.
+			await store.save({
+				schema_version: 1,
+				session_id: "tombstoned-snap",
+				updated_at: "2026-12-13T01:06:00.000Z",
+				messages: [{ role: "user", content: "to delete" }],
+			});
+			await deleteStoredSessions({
+				paths,
+				sessions: store,
+				sessionIds: ["tombstoned-snap"],
+			});
+			await writeFile(
+				path.join(legacyDir, "tombstoned-snap.json"),
+				JSON.stringify({
+					schema_version: 1,
+					session_id: "tombstoned-snap",
+					updated_at: "2026-12-13T01:06:00.000Z",
+					messages: [{ role: "user", content: "stale legacy" }],
+				}),
+				"utf8",
+			);
+			expect(await store.getSnapshot("tombstoned-snap")).toBeNull();
+
+			// Symlink legacy files are rejected rather than followed.
+			const targetFile = path.join(root, "outside.json");
+			await writeFile(
+				targetFile,
+				JSON.stringify({
+					schema_version: 1,
+					session_id: "symlink-snap",
+					updated_at: "2026-12-13T01:07:00.000Z",
+					messages: [],
+				}),
+				"utf8",
+			);
+			await symlink(targetFile, path.join(legacyDir, "symlink-snap.json"));
+			await expect(store.getSnapshot("symlink-snap")).rejects.toThrow(
+				"Legacy session state must be a regular file",
+			);
+			await store.close();
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	test("getSnapshot handles corrupt meta_json and listIndexedSessionRuns does not backfill", async () => {
+		const root = await mkdtemp(
+			path.join(os.tmpdir(), "codelia-storage-readonly-runs-"),
+		);
+		const errors: string[] = [];
+		try {
+			const paths = resolveStoragePaths({ rootOverride: root });
+			const store = new SessionStateStoreImpl({
+				paths,
+				onError: (_err, ctx) => errors.push(ctx.action),
+			});
+			await store.save({
+				schema_version: 1,
+				session_id: "corrupt-meta-1",
+				updated_at: "2026-12-13T01:10:00.000Z",
+				run_id: "unindexed-run",
+				messages: [{ role: "user", content: "hello" }],
+			});
+			// Write an unindexed run log on disk; listIndexedSessionRuns must NOT backfill it.
+			const runDir = path.join(paths.sessionsDir, "2026", "12", "13");
+			await mkdir(runDir, { recursive: true });
+			await writeFile(
+				path.join(runDir, "unindexed-run.jsonl"),
+				`${JSON.stringify({
+					type: "header",
+					schema_version: 1,
+					run_id: "unindexed-run",
+					session_id: "corrupt-meta-1",
+					started_at: "2026-12-13T01:10:00.000Z",
+				})}\n`,
+				"utf8",
+			);
+			await store.close();
+
+			const db = await openSqlite(path.join(paths.sessionsDir, "state.db"));
+			db.run("UPDATE session_state SET meta_json = ? WHERE session_id = ?", [
+				"{bad-json",
+				"corrupt-meta-1",
+			]);
+			db.close();
+
+			const snap = await store.getSnapshot("corrupt-meta-1");
+			expect(snap?.summary.session_id).toBe("corrupt-meta-1");
+			expect(snap?.meta).toBeUndefined();
+			expect(errors).toContain("index.meta.parse");
+
+			// Pure read-only: returns empty without backfilling disk logs or writing storage_meta.
+			expect(await store.listIndexedSessionRuns("corrupt-meta-1")).toEqual([]);
+			await store.close();
+
+			const dbCheck = await openSqlite(
+				path.join(paths.sessionsDir, "state.db"),
+			);
+			const backfillFlag = dbCheck.get<{ value: string }>(
+				"SELECT value FROM storage_meta WHERE key = 'session_runs_backfilled_at'",
+			);
+			const indexedRows = dbCheck.all<{ run_id: string }>(
+				"SELECT run_id FROM session_runs WHERE session_id = ?",
+				["corrupt-meta-1"],
+			);
+			dbCheck.close();
+			expect(backfillFlag).toBeUndefined();
+			expect(indexedRows).toEqual([]);
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}

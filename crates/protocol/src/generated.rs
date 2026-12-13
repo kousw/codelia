@@ -6144,6 +6144,8 @@ pub struct ServerCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_auth_management: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub supports_session_get: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_session_open: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
     pub supports_session_list_repository: Option<bool>,
@@ -6335,6 +6337,26 @@ impl_object_serde!(SessionDeleteResult);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
+pub struct SessionGetParams {
+    pub session_id: String,
+}
+impl_object_serde!(SessionGetParams);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct SessionGetResult {
+    pub session: SessionStateSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub context_usage: Option<ContextUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub model_override: Option<SessionModelInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub last_run_model: Option<SessionModelInfo>,
+}
+impl_object_serde!(SessionGetResult);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct SessionHistoryParams {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
@@ -6420,6 +6442,20 @@ impl From<SessionListScope> for String {
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct SessionModelInfo {
+    pub provider: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub reasoning: Option<ModelReasoningLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub fast: Option<ModelFastMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    pub source: Option<ModelSelectionSource>,
+}
+impl_object_serde!(SessionModelInfo);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
@@ -9252,6 +9288,15 @@ pub mod methods {
         type Result = SessionDeleteResult;
     }
 
+    /// `session.get` request (UI -> runtime).
+    pub struct SessionGet;
+    impl ClientRequest for SessionGet {
+        const METHOD: &'static str = "session.get";
+        const CAPABILITY: Option<&'static str> = Some("supports_session_get");
+        type Params = SessionGetParams;
+        type Result = SessionGetResult;
+    }
+
     /// `session.history` request (UI -> runtime).
     pub struct SessionHistory;
     impl ClientRequest for SessionHistory {
@@ -9704,6 +9749,7 @@ pub mod fixture_support {
             "sandbox.get" => roundtrip::<SandboxGetParams>(value),
             "sandbox.set" => roundtrip::<SandboxSetParams>(value),
             "session.delete" => roundtrip::<SessionDeleteParams>(value),
+            "session.get" => roundtrip::<SessionGetParams>(value),
             "session.history" => roundtrip::<SessionHistoryParams>(value),
             "session.list" => roundtrip::<SessionListParams>(value),
             "session.open" => roundtrip::<SessionOpenParams>(value),
@@ -9778,6 +9824,7 @@ pub mod fixture_support {
             "sandbox.get" => roundtrip::<SandboxGetResult>(value),
             "sandbox.set" => roundtrip::<SandboxGetResult>(value),
             "session.delete" => roundtrip::<SessionDeleteResult>(value),
+            "session.get" => roundtrip::<SessionGetResult>(value),
             "session.history" => roundtrip::<SessionHistoryResult>(value),
             "session.list" => roundtrip::<SessionListResult>(value),
             "session.open" => roundtrip::<SessionOpenResult>(value),

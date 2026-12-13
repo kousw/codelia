@@ -1,9 +1,13 @@
 import {
+	ContextUsageSchema,
+	ModelFastModeSchema,
+	ModelReasoningLevelSchema,
 	SessionStateSummarySchema,
 	wireCount,
 	wireInt,
 } from "@codelia/shared-types";
 import { z } from "zod";
+import { ModelSelectionSourceSchema } from "./model";
 
 export const SessionListScopeSchema = z
 	.enum(["current_workspace", "repository", "all"])
@@ -119,6 +123,43 @@ export const SessionHistoryResultSchema = z
 	})
 	.meta({ id: "SessionHistoryResult" });
 export type SessionHistoryResult = z.infer<typeof SessionHistoryResultSchema>;
+
+export const SessionGetParamsSchema = z
+	.object({
+		session_id: z.string(),
+	})
+	.meta({ id: "SessionGetParams" });
+export type SessionGetParams = z.infer<typeof SessionGetParamsSchema>;
+
+/** Persisted model selection or last-run model identity for a session. */
+export const SessionModelInfoSchema = z
+	.object({
+		provider: z.string(),
+		name: z.string(),
+		reasoning: ModelReasoningLevelSchema.optional(),
+		fast: ModelFastModeSchema.optional(),
+		/** Present on `last_run_model` when recorded in the run header. */
+		source: ModelSelectionSourceSchema.optional(),
+	})
+	.meta({ id: "SessionModelInfo" });
+export type SessionModelInfo = z.infer<typeof SessionModelInfoSchema>;
+
+/**
+ * Read-only persisted snapshot of one session (`session.get`). Never binds
+ * the runtime, triggers onboarding, or constructs an Agent.
+ */
+export const SessionGetResultSchema = z
+	.object({
+		session: SessionStateSummarySchema,
+		/** Saved provider-backed context usage snapshot from the session's last model call. */
+		context_usage: ContextUsageSchema.optional(),
+		/** Explicit session-scope model override (`codelia_model_override`); applies to the next run. */
+		model_override: SessionModelInfoSchema.optional(),
+		/** Model recorded in the session's latest run header; historical record, not an override. */
+		last_run_model: SessionModelInfoSchema.optional(),
+	})
+	.meta({ id: "SessionGetResult" });
+export type SessionGetResult = z.infer<typeof SessionGetResultSchema>;
 
 /**
  * Bind the runtime to an existing session before its next run, so
