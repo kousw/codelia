@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/tui-linux-x64",
-	"version": "0.1.106",
+	"version": "0.1.107",
 	"license": "MIT",
 	"description": "Platform binary package for codelia TUI (linux x64)",
 	"files": [

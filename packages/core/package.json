@@ -1,6 +1,6 @@
 {
 	"name": "@codelia/core",
-	"version": "0.1.106",
+	"version": "0.1.107",
 	"license": "MIT",
 	"type": "module",
 	"files": [
@@ -26,9 +26,9 @@
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^0.110.0",
-		"@codelia/config": "0.1.106",
-		"@codelia/logger": "0.1.106",
-		"@codelia/shared-types": "0.1.106",
+		"@codelia/config": "0.1.107",
+		"@codelia/logger": "0.1.107",
+		"@codelia/shared-types": "0.1.107",
 		"@google/genai": "2.32.0",
 		"image-size": "^2.0.2",
 		"json-schema": "^0.4.0",
