@@ -340,6 +340,38 @@ fn help_panel_keeps_search_header_at_top_when_filtered() {
 }
 
 #[test]
+fn alternate_help_panel_keeps_search_header_at_row_zero_when_filtered() {
+    let mut terminal = Terminal::new(TestBackend::new(40, HEIGHT)).unwrap();
+    let mut app = AppState::default();
+    app.push_line(LogKind::Assistant, "short message");
+    terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+    assert_eq!(buffer_rows(terminal.backend().buffer())[0], "short message");
+
+    app.overlays.local_panel = Some(crate::app::LocalPanel::Help(Default::default()));
+    terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+    assert!(buffer_rows(terminal.backend().buffer())[0].contains("Commands"));
+
+    let help = crate::app::state::ui::palette::HelpPanel {
+        query: "/stats".into(),
+        ..Default::default()
+    };
+    app.overlays.local_panel = Some(crate::app::LocalPanel::Help(help));
+    terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+    assert!(
+        buffer_rows(terminal.backend().buffer())[0].contains("/stats"),
+        "expected help search header pinned at row 0 in alternate mode"
+    );
+
+    app.overlays.local_panel = None;
+    terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+    let rows = buffer_rows(terminal.backend().buffer());
+    assert_eq!(rows[0], "short message");
+    assert!(rows[7].contains("idle"), "{}", rows[7]);
+    assert!(rows[10].contains('>'), "{}", rows[10]);
+    assert!(rows[12].contains("model:"), "{}", rows[12]);
+}
+
+#[test]
 fn alternate_draws_keep_all_log_content_available_without_committing() {
     let mut terminal = Terminal::new(TestBackend::new(40, HEIGHT)).unwrap();
     let mut app = logs();

@@ -206,10 +206,17 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
     let wrapped = cached_wrap_log_lines(app, log_width);
     let wrapped_total = wrapped.len();
     let inserted_until = wrapped.partition_point(|row| row.source_end <= committed);
+    // Keep full-height browsing panels like /help and /indicator anchored to the
+    // viewport top in both inline and alternate modes so filtering never jumps
+    // their header downward or brings transcript rows back above them.
+    let top_panel = panel.input.is_none() && layout::top_anchored_panel(app);
     // Closing a panel can free rows that have already moved into native
     // scrollback. Only the pending suffix occupies space above the composer.
-    let desired_log_height =
-        (wrapped_total - inserted_until).min(usize::from(max_log_height)) as u16;
+    let desired_log_height = if top_panel {
+        0
+    } else {
+        (wrapped_total - inserted_until).min(usize::from(max_log_height)) as u16
+    };
 
     // Keep scroll stable while the user is in scrollback mode.
     if app.log_changed && app.scroll_from_bottom > 0 && app.last_wrap_width == log_width {
@@ -300,10 +307,8 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
         }
     }
 
-    // Keep full-height browsing panels like /help and /indicator anchored to the
-    // top of the available area so filtering doesn't drop their header downward.
-    let footer_top = if panel.input.is_none() && layout::top_anchored_panel(app) {
-        size.y + desired_log_height
+    let footer_top = if top_panel {
+        size.y
     } else {
         size.y + max_log_height
     };
