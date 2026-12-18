@@ -96,6 +96,9 @@ pub(super) fn composer_panel_layout(
     })
 }
 
+pub(super) use super::panels::top_anchored_panel;
+
+/// Minimum content height needed to fit pending logs and chrome (not the bottom-pinned frame height).
 #[cfg(test)]
 pub(crate) fn desired_height(app: &mut AppState, width: u16, height: u16) -> u16 {
     if width == 0 || height == 0 {

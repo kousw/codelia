@@ -254,12 +254,88 @@ fn layout_only_changes_commit_content_once() {
     settle(&mut terminal, &mut app);
     let rows = buffer_rows(terminal.backend().buffer());
     let last = rows.iter().position(|row| row.starts_with("19-")).unwrap();
-    assert!(rows[last + 1].is_empty());
-    assert!(rows[last + 2].contains("idle"));
+    assert_eq!(last, 3);
+    assert!(rows[4].is_empty());
+    assert!(rows[5].is_empty());
+    assert!(rows[6].is_empty());
+    assert!(rows[7].contains("idle"), "{}", rows[7]);
+    assert!(rows[8].is_empty());
+    assert!(rows[10].contains('>'), "{}", rows[10]);
+    assert!(rows[12].contains("model:"), "{}", rows[12]);
     assert_eq!(buffer_rows(terminal.backend().scrollback()), history);
     assert_eq!(
         format!("{}{}", history.concat(), visible(&mut app).concat()),
         expected_logs(0..20)
+    );
+}
+
+#[test]
+fn closing_full_height_panel_keeps_composer_pinned_to_bottom() {
+    let mut terminal = terminal(40);
+    let mut app = logs();
+    settle(&mut terminal, &mut app);
+    let initial_rows = buffer_rows(terminal.backend().buffer());
+    assert!(initial_rows[7].contains("idle"));
+    assert!(initial_rows[10].contains('>'));
+    assert!(initial_rows[12].contains("model:"));
+
+    app.overlays.local_panel = Some(crate::app::LocalPanel::Help(Default::default()));
+    settle(&mut terminal, &mut app);
+    let history = buffer_rows(terminal.backend().scrollback());
+    assert_eq!(history.concat(), expected_logs(0..20));
+
+    app.overlays.local_panel = None;
+    settle(&mut terminal, &mut app);
+    let rows = buffer_rows(terminal.backend().buffer());
+    assert!(visible(&mut app).is_empty());
+    for row in &rows[..7] {
+        assert!(row.is_empty(), "expected blank area above footer: {row:?}");
+    }
+    assert!(rows[7].contains("idle"), "{}", rows[7]);
+    assert!(rows[8].is_empty());
+    assert!(rows[10].contains('>'), "{}", rows[10]);
+    assert!(rows[12].contains("model:"), "{}", rows[12]);
+    assert_eq!(terminal.backend().cursor_position().y, 10);
+    assert_eq!(buffer_rows(terminal.backend().scrollback()), history);
+
+    app.push_line(LogKind::Assistant, "after-panel");
+    settle(&mut terminal, &mut app);
+    let rows = buffer_rows(terminal.backend().buffer());
+    assert_eq!(rows[0], "after-panel");
+    for row in &rows[1..7] {
+        assert!(row.is_empty(), "expected blank area above footer: {row:?}");
+    }
+    assert!(rows[7].contains("idle"), "{}", rows[7]);
+    assert!(rows[10].contains('>'), "{}", rows[10]);
+    assert!(rows[12].contains("model:"), "{}", rows[12]);
+    assert_eq!(terminal.backend().cursor_position().y, 10);
+    assert_eq!(buffer_rows(terminal.backend().scrollback()), history);
+}
+
+#[test]
+fn help_panel_keeps_search_header_at_top_when_filtered() {
+    let mut terminal = terminal(40);
+    let mut app = logs();
+    settle(&mut terminal, &mut app);
+
+    app.overlays.local_panel = Some(crate::app::LocalPanel::Help(Default::default()));
+    settle(&mut terminal, &mut app);
+    assert!(
+        buffer_rows(terminal.backend().buffer())[0].contains("Commands"),
+        "expected help search header at row 0"
+    );
+
+    let help = crate::app::state::ui::palette::HelpPanel {
+        query: "/stats".into(),
+        ..Default::default()
+    };
+    app.overlays.local_panel = Some(crate::app::LocalPanel::Help(help));
+    settle(&mut terminal, &mut app);
+
+    let rows = buffer_rows(terminal.backend().buffer());
+    assert!(
+        rows[0].contains("/stats"),
+        "expected help search header at row 0 after filtering, got: {rows:?}"
     );
 }
 

@@ -195,8 +195,9 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
         return;
     }
 
-    // Place the input directly after the visible log lines. This avoids a large empty
-    // gap between the last log line and the input when the conversation is short.
+    // Keep pending log rows at the top so they remain contiguous with native
+    // scrollback, and pin the run indicator, composer, and footer to the bottom
+    // so closing a panel or shrinking input never jumps the composer upward.
     let available = remaining_height - reserved_height;
     let (above, below) = layout::run_gaps(app, run_height, available);
     let run_rows = above + run_height.min(1) + below;
@@ -299,9 +300,16 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
         }
     }
 
+    // Keep full-height browsing panels like /help and /indicator anchored to the
+    // top of the available area so filtering doesn't drop their header downward.
+    let footer_top = if panel.input.is_none() && layout::top_anchored_panel(app) {
+        size.y + desired_log_height
+    } else {
+        size.y + max_log_height
+    };
     let input_area = Rect {
         x: size.x,
-        y: size.y + desired_log_height + run_rows,
+        y: footer_top + run_rows,
         width: size.width,
         height: input_total_height,
     };
@@ -324,7 +332,7 @@ pub fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut AppState) {
 
     let run_area = Rect {
         x: size.x,
-        y: size.y + desired_log_height + above,
+        y: footer_top + above,
         width: size.width,
         height: run_height.min(1),
     };
@@ -387,16 +395,21 @@ mod tests {
                     .collect::<String>()
             };
             assert_eq!(row(0).trim(), "result");
-            assert!(row(1).trim().is_empty());
-            assert!(row(2).contains(status), "{}", row(2));
-            assert!(row(3).trim().is_empty());
+            for y in 1..=5 {
+                assert!(row(y).trim().is_empty(), "row {y}: {}", row(y));
+            }
+            assert!(row(6).contains(status), "{}", row(6));
+            assert!(row(7).trim().is_empty());
+            assert!(row(9).contains('>'), "{}", row(9));
+            assert!(row(11).contains("model:"), "{}", row(11));
             assert_eq!(app.transcript_hit_map.unwrap().log_area.height, 1);
+            assert_eq!(app.last_log_viewport_height, 5);
             assert_eq!(app.log.len(), 1);
         }
         app.push_line(LogKind::Space, "");
         terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+        assert_eq!(app.last_log_viewport_height, 6);
         assert_eq!(super::desired_height(&mut app, 64, 12), 8);
-        assert!(terminal.backend().buffer()[(1, 2)].symbol() != " ");
     }
 
     #[test]

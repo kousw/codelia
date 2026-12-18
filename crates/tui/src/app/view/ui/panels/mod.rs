@@ -123,14 +123,17 @@ pub(super) fn build_panel_view(app: &AppState) -> Option<PanelView> {
     }
 }
 
+pub(super) fn top_anchored_panel(app: &AppState) -> bool {
+    app.overlays.runtime_dialogs.top().is_none()
+        && matches!(
+            app.overlays.local_panel,
+            Some(LocalPanel::Help(_) | LocalPanel::Indicator(_))
+        )
+}
+
 // Focus owns the input area. Even a one-row terminal shows the current item.
 pub(super) fn panel_owns_input(app: &AppState) -> bool {
-    app.queue_picker_focused()
-        || (app.overlays.runtime_dialogs.top().is_none()
-            && matches!(
-                app.overlays.local_panel,
-                Some(LocalPanel::Help(_) | LocalPanel::Indicator(_))
-            ))
+    app.queue_picker_focused() || top_anchored_panel(app)
 }
 
 pub(super) fn focused_panel_lines(
