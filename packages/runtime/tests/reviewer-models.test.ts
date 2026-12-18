@@ -62,7 +62,7 @@ test("review selection accepts only registered pairs and elides single-model cho
 	expect(selectLocalReviewModel(registry)?.model).toBe("gpt-6-luna");
 	expect(selectLocalReviewModel(registry, "openai")?.model).toBe("gpt-6-luna");
 	expect(selectLocalReviewModel(registry, "google")).toMatchObject({
-		model: "gemini-4-hydrogen",
+		model: "gemini-helium",
 		experimental: true,
 	});
 	expect(selectLocalReviewModel(registry, alternate.provider)).toBeUndefined();

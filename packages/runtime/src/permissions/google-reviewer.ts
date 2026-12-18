@@ -13,7 +13,7 @@ import {
 
 export const googleApprovalReviewEndpoint =
 	"https://generativelanguage.googleapis.com/v1beta/interactions";
-export const googleApprovalReviewModel = "gemini-4-hydrogen";
+export const googleApprovalReviewModel = "gemini-helium";
 const responseShape = z.object({
 	status: z.literal("completed"),
 	steps: z.array(

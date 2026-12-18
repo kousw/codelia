@@ -218,7 +218,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 	"retained local TUI review path uses the selected %s reviewer for eligible requests",
 	async (provider) => {
 		const google = provider === "google";
-		const googleId = "google/gemini-4-hydrogen";
+		const googleId = "google/gemini-helium";
 		let cancelPicker = false;
 		let changeConfigDuringSetup = false;
 		let googleResponse = "valid";
@@ -466,7 +466,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 						expect(body.automatic_continuation).toBeUndefined();
 						expect(headers.get("api-revision")).toBe("2026-05-20");
 						expect(body).toMatchObject({
-							model: "gemini-4-hydrogen",
+							model: "gemini-helium",
 							generation_config: {
 								thinking_level: "low",
 							},
@@ -848,7 +848,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 					state: "unavailable",
 					issue: "review_auth_unavailable",
 					provider: "google",
-					model: "gemini-4-hydrogen",
+					model: "gemini-helium",
 				});
 				expect(
 					(await call("auto_review.configure", { action: "auto" })).error,
@@ -857,7 +857,7 @@ test.skipIf(typeof process.geteuid !== "function").each(["openai", "google"])(
 				expect(JSON.parse(readFileSync(configFile, "utf8"))).toEqual({
 					...settings,
 					provider: "google",
-					model: "gemini-4-hydrogen",
+					model: "gemini-helium",
 				});
 				expect(readFileSync(credential, "utf8")).toBe("fixture-legacy-key");
 				setEnv("GEMINI_API_KEY", "fixture-google-chat-key");

@@ -111,7 +111,7 @@ The eight assigned reviewers are experimental. The global Review model (`/auto-a
   and the account's Codex usage limits. OpenAI API-key authentication uses the
   public Responses API and standard API billing. When the stored sign-in is
   bound to a known account, review can refresh it. If refresh fails, use the normal Codelia sign-in flow.
-- **Google** · `gemini-4-hydrogen`. The public Gemini Interactions API runs with interaction storage
+- **Google** · `gemini-helium`. The public Gemini Interactions API runs with interaction storage
   disabled. Codelia cannot verify the API project's billing tier. Depending on
   region, unpaid terms may allow content use for product improvement and human
   review. Paid terms exclude product improvement and allow limited safety and

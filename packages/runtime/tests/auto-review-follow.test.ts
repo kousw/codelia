@@ -274,7 +274,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 						expect(headers.get("x-goog-api-key")).toBe(
 							"fixture-google-chat-key",
 						);
-						expect(body.model).toBe("gemini-4-hydrogen");
+						expect(body.model).toBe("gemini-helium");
 						reviews.push("google");
 						return Response.json({
 							status: "completed",
@@ -805,7 +805,7 @@ test.skipIf(typeof process.geteuid !== "function")(
 				["MOONSHOT_BASE_URL", "moonshot/kimi-k3.1-pro"],
 				["XAI_BASE_URL", "xai/grok-4.7"],
 				["ANTHROPIC_BASE_URL", "anthropic/claude-haiku-5-5"],
-				["GOOGLE_GEMINI_BASE_URL", "google/gemini-4-hydrogen"],
+				["GOOGLE_GEMINI_BASE_URL", "google/gemini-helium"],
 			]) {
 				set(baseEnv, "https://different-api.invalid");
 				expect((await setReviewModel(pinned)).result).toMatchObject({

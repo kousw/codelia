@@ -44,8 +44,8 @@ keys. No silent gcloud, Vertex AI, consumer login, or Antigravity auth.
 ## Chat model catalog
 
 Register these stable text-output, function-calling models for native chat.
-Use `gemini-4-hydrogen` as the Google chat default and Auto approve model. A static catalog is not an account
-entitlement check. For a saved Flash 3.8 or Flash-Lite 3.5 chat selection, choose a Gemini 4 or Helium model. For an Auto approve configuration pinned to the retired entry, select Hydrogen or Follow in the picker.
+Use `gemini-4-hydrogen` as the Google chat default and `gemini-helium` as the Auto approve model. A static catalog is not an account
+entitlement check. For a saved Flash 3.8 or Flash-Lite 3.5 chat selection, choose a Gemini 4 or Helium model. For an Auto approve configuration pinned to a retired entry (including `gemini-4-hydrogen`), select Helium or Follow in the picker.
 
 | Model | Role | Published limits | Thinking | Decision |
 | --- | --- | --- | --- | --- |
