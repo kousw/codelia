@@ -1031,3 +1031,131 @@ test("image_generate file mask is bound for read authority even when base is an 
 	).toContain("outside_read_authority");
 	expect(paidCalls).toBe(0);
 });
+
+test("Google image-model picker selects only the model without forcing static size/ratio/format, and image_generate accepts per-call options", async () => {
+	setEnv("GOOGLE_API_KEY", "google-test-key");
+	let sentGoogleFormat: Record<string, unknown> | undefined;
+	const priorFetch = globalThis.fetch;
+	globalThis.fetch = Object.assign(
+		async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+			const href = url instanceof Request ? url.url : String(url);
+			if (href.includes("generativelanguage.googleapis.com")) {
+				const rawBody =
+					init?.body !== undefined
+						? await new Response(init.body).text()
+						: url instanceof Request
+							? await url.clone().text()
+							: "";
+				const body = JSON.parse(rawBody);
+				sentGoogleFormat = body.response_format;
+				return Response.json({
+					status: "completed",
+					model: "gemini-nano-banana-3",
+					steps: [
+						{
+							type: "model_output",
+							content: [{ type: "image", mime_type: "image/png", data: png64 }],
+						},
+					],
+				});
+			}
+			return priorFetch(url, init);
+		},
+		{ preconnect: priorFetch.preconnect },
+	) as typeof fetch;
+
+	const handlers = createRuntimeHandlers({
+		state,
+		getAgent: createAgentFactory(state),
+		log: () => {},
+	});
+	const selected = await capture(
+		() =>
+			handlers.processMessage({
+				jsonrpc: "2.0",
+				id: "choose-google",
+				method: "image.model.configure",
+				params: {},
+			}),
+		["custom", "google", "gemini-nano-banana-3"],
+	);
+	const pickRequests = selected.filter((m) => m.method === "ui.pick.request");
+	expect(pickRequests).toHaveLength(3);
+	expect(selected.find((m) => m.id === "choose-google")).toMatchObject({
+		result: {
+			state: "available",
+			provider: "google",
+			requested_model: "gemini-nano-banana-3",
+		},
+	});
+	const globalConfig = JSON.parse(
+		await readFile(path.join(root, "global.json"), "utf8"),
+	);
+	expect(globalConfig.image_generation).toEqual({
+		mode: "custom",
+		provider: "google",
+		model: "gemini-nano-banana-3",
+	});
+
+	const generated = await capture(() =>
+		handlers.processMessage({
+			jsonrpc: "2.0",
+			id: "generate-google",
+			method: "tool.call",
+			params: {
+				name: "image_generate",
+				arguments: {
+					prompt: "Wide landscape",
+					aspect_ratio: "16:9",
+					resolution: "2K",
+					provider_options: { google: { output_format: "png" } },
+				},
+			},
+		}),
+	);
+	expect(generated.find((m) => m.id === "generate-google")).toMatchObject({
+		result: { ok: true },
+	});
+	expect(sentGoogleFormat).toEqual({
+		type: "image",
+		image_size: "2K",
+		aspect_ratio: "16:9",
+		mime_type: "image/png",
+	});
+
+	// Approval preview retains compact per-call options ahead of long prompts.
+	state.approvalMode = "minimal";
+	const approved = await capture(
+		() =>
+			handlers.processMessage({
+				jsonrpc: "2.0",
+				id: "generate-google-approval",
+				method: "tool.call",
+				params: {
+					name: "image_generate",
+					arguments: {
+						prompt: "x".repeat(10_000),
+						aspect_ratio: "16:9",
+						resolution: "4K",
+						provider_options: { google: { output_format: "png" } },
+					},
+				},
+			}),
+		[],
+		true,
+	);
+	const approvalMessage = String(
+		(
+			approved.find((m) => m.method === "ui.pick.request")?.params as
+				| { message?: string }
+				| undefined
+		)?.message ?? "",
+	);
+	expect(approvalMessage).toContain('"resolution":"4K"');
+	expect(approvalMessage).toContain('"aspect_ratio":"16:9"');
+	expect(
+		approved.find((m) => m.id === "generate-google-approval"),
+	).toMatchObject({
+		result: { ok: true },
+	});
+});

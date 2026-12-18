@@ -149,7 +149,6 @@ export function createImageHandlers(
 		if (!provider) return null;
 		let model: string | undefined;
 		let endpoint: string | undefined;
-		let googleOptions: Record<string, string> | undefined;
 		if (provider === "openai") {
 			const chat = mode === "builtin" ? await currentChat() : undefined;
 			if (mode === "builtin" && chat?.provider !== "openai")
@@ -176,39 +175,19 @@ export function createImageHandlers(
 			);
 		} else if (provider === "google") {
 			model = await pick(
-				"Gemini image model",
-				GOOGLE_IMAGE_MODELS.map((id) => ({ id, label: id })),
+				"Gemini image model (size/aspect ratio can be chosen per generation)",
+				GOOGLE_IMAGE_MODELS.map((id) => {
+					const caps = getGoogleImageModelCapabilities(id);
+					const details = [
+						caps.sizes.join("/"),
+						...(caps.supportsEditControls
+							? ["PNG/JPEG", "background/mask"]
+							: []),
+					];
+					return { id, label: id, detail: details.join(" · ") };
+				}),
 			);
 			if (!model) return null;
-			const caps = getGoogleImageModelCapabilities(model);
-			const image_size = await pick(
-				"Image size",
-				caps.sizes.map((id) => ({ id, label: id })),
-			);
-			if (!image_size) return null;
-			const aspect_ratio = await pick(
-				"Image aspect ratio",
-				caps.aspectRatios.map((id) => ({ id, label: id })),
-			);
-			if (!aspect_ratio) return null;
-			const format = await pick("Image output format", [
-				{
-					id: "default",
-					label: "Google default (returned PNG or JPEG is preserved)",
-				},
-				...caps.outputFormats.map((id) => ({
-					id,
-					label: id === "png" ? "Request PNG" : "Request JPEG",
-				})),
-			]);
-			if (!format) return null;
-			googleOptions = {
-				image_size,
-				aspect_ratio,
-				...(format === "png" || format === "jpeg"
-					? { output_format: format }
-					: {}),
-			};
 		} else {
 			const listing = await catalog.list();
 			model = await pick(
@@ -239,9 +218,7 @@ export function createImageHandlers(
 						model,
 						...(endpoint
 							? { provider_options: { openrouter: { endpoint } } }
-							: googleOptions
-								? { provider_options: { google: googleOptions } }
-								: {}),
+							: {}),
 					},
 		);
 	};

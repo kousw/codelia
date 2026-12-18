@@ -7,9 +7,11 @@ import { ImageArtifactStore } from "@codelia/storage";
 import { generateImage } from "../src/image-generation/adapter";
 import { exportImageBytes } from "../src/image-generation/export";
 import {
+	generateGoogleImage,
 	jsonStringUtf8ByteLength,
 	parseGoogleImageInteraction,
 } from "../src/image-generation/google";
+import { describeRouteCapabilities } from "../src/image-generation/options";
 import { validateImageReference } from "../src/image-generation/references";
 import { resolveImageRoute } from "../src/image-generation/route";
 import { referenceJpeg64, referencePng64 } from "./image-source-fixtures";
@@ -640,4 +642,195 @@ test("jsonStringUtf8ByteLength matches JSON.stringify and rejects heavily escape
 		}),
 	).rejects.toThrow("100 MB");
 	expect(calls).toBe(0);
+});
+
+test("Google per-call aspect_ratio, resolution, and provider_options override defaults and reject unsupported values before request", async () => {
+	const nb3Bare = await resolveImageRoute(
+		parseImageGenerationConfig({
+			mode: "custom",
+			provider: "google",
+			model: "gemini-nano-banana-3",
+		}),
+		{ storedKey: async () => "fixture", env: () => undefined },
+	);
+	const nb3WithDefaults = await resolveImageRoute(
+		parseImageGenerationConfig({
+			mode: "custom",
+			provider: "google",
+			model: "gemini-nano-banana-3",
+			provider_options: {
+				google: {
+					image_size: "2K",
+					aspect_ratio: "1:1",
+					output_format: "jpeg",
+				},
+			},
+		}),
+		{ storedKey: async () => "fixture", env: () => undefined },
+	);
+	const lite = await resolveImageRoute(
+		parseImageGenerationConfig({
+			mode: "custom",
+			provider: "google",
+			model: "gemini-3.1-flash-lite-image",
+		}),
+		{ storedKey: async () => "fixture", env: () => undefined },
+	);
+	const pro = await resolveImageRoute(
+		parseImageGenerationConfig({
+			mode: "custom",
+			provider: "google",
+			model: "gemini-3-pro-image",
+		}),
+		{ storedKey: async () => "fixture", env: () => undefined },
+	);
+	const nb21 = await resolveImageRoute(
+		parseImageGenerationConfig({
+			mode: "custom",
+			provider: "google",
+			model: "gemini-nano-banana-2.1",
+		}),
+		{ storedKey: async () => "fixture", env: () => undefined },
+	);
+	if (!nb3Bare || !nb3WithDefaults || !lite || !pro || !nb21)
+		throw new Error("missing route");
+
+	const sentFormats: Array<Record<string, unknown>> = [];
+	const okFetch =
+		(mime: "image/png" | "image/jpeg" = "image/png") =>
+		async (_url: string, init?: RequestInit) => {
+			const body = JSON.parse(await new Response(init?.body).text());
+			sentFormats.push(body.response_format);
+			return Response.json({
+				status: "completed",
+				model: body.model,
+				steps: [
+					{
+						type: "model_output",
+						content: [
+							{
+								type: "image",
+								mime_type: mime,
+								data: mime === "image/png" ? referencePng64 : referenceJpeg64,
+							},
+						],
+					},
+				],
+			});
+		};
+
+	// Bare config: defaults to 1K with no aspect_ratio or mime_type.
+	await generateImage(nb3Bare, "default", [], undefined, okFetch("image/png"));
+	expect(sentFormats[0]).toEqual({ type: "image", image_size: "1K" });
+
+	// Per-call resolution, aspect_ratio, and output_format on bare config.
+	await generateImage(nb3Bare, "banner", [], undefined, okFetch("image/png"), {
+		resolution: "4K",
+		aspect_ratio: "16:9",
+		provider_options: { google: { output_format: "png" } },
+	});
+	expect(sentFormats[1]).toEqual({
+		type: "image",
+		image_size: "4K",
+		aspect_ratio: "16:9",
+		mime_type: "image/png",
+	});
+
+	// Per-call aspect_ratio="auto" clears configured aspect_ratio default,
+	// and per-call output_format="png" overrides configured "jpeg" for transparent background.
+	await generateImage(
+		nb3WithDefaults,
+		"transparent sticker",
+		[],
+		undefined,
+		okFetch("image/png"),
+		{
+			aspect_ratio: "auto",
+			resolution: "8K",
+			background: "transparent",
+			provider_options: { google: { output_format: "png" } },
+		},
+	);
+	expect(sentFormats[2]).toEqual({
+		type: "image",
+		image_size: "8K",
+		mime_type: "image/png",
+		background: "transparent",
+	});
+
+	// All invalid combinations reject before sending any HTTP request and report valid options.
+	let badCalls = 0;
+	const neverFetch = async () => {
+		badCalls++;
+		throw new Error("must not send");
+	};
+	await expect(
+		generateImage(lite, "draw", [], undefined, neverFetch, {
+			resolution: "2K",
+		}),
+	).rejects.toThrow("Supported resolutions: 1K");
+	await expect(
+		generateImage(pro, "draw", [], undefined, neverFetch, {
+			aspect_ratio: "1:8",
+		}),
+	).rejects.toThrow("Supported aspect_ratio values: auto, 1:1");
+	await expect(
+		generateImage(nb21, "draw", [], undefined, neverFetch, {
+			resolution: "8K",
+		}),
+	).rejects.toThrow("Supported resolutions: 1K, 2K, 4K");
+	await expect(
+		generateImage(nb21, "draw", [], undefined, neverFetch, {
+			provider_options: { google: { output_format: "png" } },
+		}),
+	).rejects.toThrow("Supported explicit formats: jpeg");
+	await expect(
+		generateImage(nb3Bare, "draw", [], undefined, neverFetch, {
+			provider_options: { openai: { quality: "high" } },
+		}),
+	).rejects.toThrow("provider_options.openai is not valid");
+	await expect(
+		generateImage(nb3Bare, "draw", [], undefined, neverFetch, {
+			resolution: "2K",
+			provider_options: { google: { image_size: "4K" } },
+		}),
+	).rejects.toThrow("Conflicting resolution");
+	await expect(
+		generateImage(nb3Bare, "draw", [], undefined, neverFetch, {
+			aspect_ratio: "16:9",
+			provider_options: { google: { aspect_ratio: "1:1" } },
+		}),
+	).rejects.toThrow("Conflicting aspect_ratio");
+	await expect(
+		generateImage(nb3Bare, "draw", [], undefined, neverFetch, {
+			aspect_ratio: "auto",
+			provider_options: { google: { aspect_ratio: "16:9" } },
+		}),
+	).rejects.toThrow("Conflicting aspect_ratio");
+	await expect(
+		generateImage(nb3Bare, "draw", [], undefined, neverFetch, {
+			resolution: "512",
+		}),
+	).rejects.toThrow("Supported resolutions: 1K, 2K, 4K, 8K");
+	await expect(
+		generateImage(nb3Bare, "draw", [], undefined, neverFetch, {
+			background: "transparent",
+			provider_options: { google: { output_format: "jpeg" } },
+		}),
+	).rejects.toThrow("Transparent background cannot be combined with JPEG");
+	await expect(
+		generateImage(nb3WithDefaults, "draw", [], undefined, neverFetch, {
+			background: "transparent",
+		}),
+	).rejects.toThrow('provider_options.google.output_format="png"');
+	if (pro.provider !== "google") throw new Error("expected google route");
+	await expect(
+		generateGoogleImage(pro, "direct bad ratio", [], undefined, neverFetch, {
+			resolvedOptions: { image_size: "1K", aspect_ratio: "1:8" },
+		}),
+	).rejects.toThrow('does not support aspect_ratio "1:8"');
+	expect(describeRouteCapabilities(nb3WithDefaults)).toContain(
+		"resolution (1K, 2K, 4K, 8K; default 2K)",
+	);
+	expect(badCalls).toBe(0);
 });

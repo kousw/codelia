@@ -42,8 +42,9 @@ is not Codelia implementation status; see the dated
 ### 1.1 Implemented public API slice
 
 - `/image-model` opens a mode/provider/model picker and, for OpenRouter, an
-  endpoint picker. `/image-model status`, `off`, `builtin [model]`,
-  `openai <model>`, `openrouter <model> <endpoint>`, and
+  endpoint picker (Google selects the model directly without forcing static
+  size/aspect-ratio/format dialogs). `/image-model status`, `off`,
+  `builtin [model]`, `openai <model>`, `openrouter <model> <endpoint>`, and
   `google <model> [size [ratio [png|jpeg]]]` are explicit alternatives.
   Selection never changes `/model` or chat auth. Save requires confirmation for
   enabled modes and an idle runtime. First-time selections and updates to inherited
@@ -71,17 +72,26 @@ is not Codelia implementation status; see the dated
   write credentials while resolving image keys. A stored chat OAuth session
   coexists with both stored API keys and environment image keys; a dedicated UI
   for adding an image-only stored key remains planned.
-- Allowed options: OpenAI `model` (builtin only), `size`, `quality`; OpenRouter
-  `endpoint`, `quality`, `resolution`, `aspect_ratio`; Google `image_size`,
-  `aspect_ratio`, and explicit `output_format` (`jpeg`, or `png` on
-  `gemini-nano-banana-3`). Google default output accepts returned PNG or JPEG;
-  explicit PNG requests remain rejected locally on older Google models where the
-  live API returned HTTP 400 for `image/png`. `image_generate` also supports
-  generic per-call `background` (`auto|transparent|opaque`) and lossless PNG
-  `mask` editing on public OpenAI API and Google `gemini-nano-banana-3`
-  (rejected before reading/charging on unsupported routes). See
-  `packages/config/src/image-generation.ts` for the strict accepted values.
-  Literal keys, arbitrary URLs, headers and unknown options are rejected.
+- Allowed config defaults: OpenAI `model` (builtin only), `size`, `quality`;
+  OpenRouter `endpoint`, `quality`, `resolution`, `aspect_ratio`; Google
+  `image_size`, `aspect_ratio`, and explicit `output_format` (`jpeg`, or `png`
+  on `gemini-nano-banana-3`). Google default output accepts returned PNG or
+  JPEG; explicit PNG requests remain rejected locally on older Google models
+  where the live API returned HTTP 400 for `image/png`. `image_generate` exposes
+  a fixed cross-route schema with common per-call `aspect_ratio` (`"auto"` or
+  `"W:H"`, mapping losslessly on OpenAI and clearing configured static ratios on
+  Google/OpenRouter when `"auto"`), `resolution` (`512|1K|2K|4K|8K`), `background`
+  (`auto|transparent|opaque`), lossless PNG `mask` editing (public OpenAI API
+  and Google `gemini-nano-banana-3`), and provider-namespaced `provider_options`
+  (`openai`, `google`, `openrouter`), overriding configured defaults per call.
+  The tool description includes a concise summary of active-route capabilities,
+  and preflight rejects unsupported, foreign-provider, or conflicting options
+  before reading/charging with an actionable list of valid options for the
+  active route or OpenRouter endpoint. See
+  `packages/config/src/image-generation.ts` and
+  `packages/runtime/src/image-generation/options.ts` for the strict accepted
+  values. Literal keys, arbitrary URLs, headers and unknown options are
+  rejected.
 - `image_generate` requests one image, or uses explicit ordered URL/file/artifact
   references subject to route-specific limits (section 1.3); `image_inspect`
   revisits an artifact; `image_export` creates a new

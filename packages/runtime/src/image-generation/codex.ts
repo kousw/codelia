@@ -15,6 +15,7 @@ export async function requestCodexImage(
 	references: ImageReference[],
 	signal: AbortSignal | undefined,
 	fetcher: ImageFetch,
+	resolvedOptions?: Record<string, string>,
 ): Promise<unknown> {
 	if (route.endpoint !== `${OPENAI_OAUTH_BASE_URL}/images/generations`)
 		throw new ImageGenerationError(
@@ -48,14 +49,15 @@ export async function requestCodexImage(
 			? { "ChatGPT-Account-ID": credentials.accountId }
 			: {}),
 	};
+	const effectiveOptions = resolvedOptions ?? route.options;
 	// Follow Codex's typed request. In particular, edits are JSON and output_format
 	// is not part of this route's contract; saved output is validated as PNG later.
 	const body = {
 		model: route.model,
 		prompt,
 		background: "auto",
-		quality: route.options.quality ?? "auto",
-		size: route.options.size ?? "auto",
+		quality: effectiveOptions.quality ?? "auto",
+		size: effectiveOptions.size ?? "auto",
 		...(references.length
 			? {
 					images: references.map((reference) => ({

@@ -55,7 +55,7 @@ async function oauthRoute(connection = chat, model?: string) {
 		publicAuth,
 		connection,
 	);
-	if (!route || route.authMode !== "codex_oauth")
+	if (route?.authMode !== "codex_oauth")
 		throw new Error("Expected Codex OAuth route");
 	return route;
 }
@@ -228,4 +228,61 @@ test("explicit OAuth image model is transmitted unchanged without claiming effec
 	expect(JSON.stringify(agent.getHistoryMessages())).toContain(
 		"effective model: unknown",
 	);
+});
+
+test("Codex OAuth maps per-call aspect_ratio and provider_options.openai and rejects unsupported options before refresh", async () => {
+	let refreshes = 0;
+	let sentBody: Record<string, unknown> | undefined;
+	const route = await oauthRoute({
+		...chat,
+		getOpenAiAccessToken: async () => {
+			refreshes++;
+			return { token: "fresh-token", accountId: "account-fixture" };
+		},
+	});
+	await generateImage(
+		route,
+		"wide shot",
+		[],
+		undefined,
+		async (_url, init) => {
+			sentBody = JSON.parse(String(init?.body));
+			return Response.json({ data: [{ b64_json: png64 }] });
+		},
+		{
+			aspect_ratio: "3:2",
+			provider_options: { openai: { quality: "high" } },
+		},
+	);
+	expect(sentBody).toMatchObject({
+		size: "1536x1024",
+		quality: "high",
+	});
+	expect(refreshes).toBe(1);
+
+	await expect(
+		generateImage(
+			route,
+			"unsupported ratio",
+			[],
+			undefined,
+			async () => {
+				throw new Error("must not send");
+			},
+			{ aspect_ratio: "16:9" },
+		),
+	).rejects.toThrow("Supported aspect_ratio values: auto, 1:1");
+	await expect(
+		generateImage(
+			route,
+			"unsupported resolution",
+			[],
+			undefined,
+			async () => {
+				throw new Error("must not send");
+			},
+			{ resolution: "4K" },
+		),
+	).rejects.toThrow("does not support tiered resolution");
+	expect(refreshes).toBe(1);
 });

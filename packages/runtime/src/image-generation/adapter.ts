@@ -7,6 +7,14 @@ import { requestCodexImage } from "./codex";
 import { generateGoogleImage } from "./google";
 import { type ImageFetch, ImageGenerationError, imageJson } from "./http";
 import {
+	type ImageBackground,
+	type ImageCallProviderOptions,
+	type ImageRequestOptions,
+	type ImageResolution,
+	imageRequestOptionsKey,
+	resolveImageRequestOptions,
+} from "./options";
+import {
 	IMAGE_REFERENCE_MAX_COUNT,
 	IMAGE_REFERENCE_TOTAL_BYTES,
 	type ImageReference,
@@ -16,13 +24,16 @@ import {
 } from "./references";
 import type { ImageRoute } from "./route";
 
-export type ImageBackground = "auto" | "transparent" | "opaque";
-export type ImageGenerationPrepareOptions = {
-	background?: ImageBackground;
+export type {
+	ImageBackground,
+	ImageCallProviderOptions,
+	ImageRequestOptions,
+	ImageResolution,
+};
+export type ImageGenerationPrepareOptions = ImageRequestOptions & {
 	hasMask?: boolean;
 };
-export type ImageGenerationCallOptions = {
-	background?: ImageBackground;
+export type ImageGenerationCallOptions = ImageRequestOptions & {
 	mask?: ImageReference;
 	timeoutMs?: number;
 };
@@ -148,24 +159,16 @@ export async function prepareImageGeneration(
 				: `Selected image route supports at most ${max} references; no generation was attempted.`,
 		);
 	const supportsExtendedControls = routeSupportsEditControls(route);
-	if (background !== undefined) {
-		if (!supportsExtendedControls)
-			throw new ImageGenerationError(
-				"Selected image route does not support the background option; no generation was attempted.",
-			);
-		if (
-			route.provider === "google" &&
-			background === "transparent" &&
-			route.options.output_format === "jpeg"
-		)
-			throw new ImageGenerationError(
-				"Transparent background cannot be combined with JPEG output format; no generation was attempted.",
-			);
-	}
+	if (background !== undefined && !supportsExtendedControls)
+		throw new ImageGenerationError(
+			"Selected image route does not support the background option; no generation was attempted.",
+		);
 	if (hasMask && !supportsExtendedControls)
 		throw new ImageGenerationError(
 			"Selected image route does not support mask editing; no generation was attempted.",
 		);
+	// Validate route/conflict/foreign-namespace options before reading sources or making network calls.
+	let resolved = resolveImageRequestOptions(route, requestOptions);
 	let endpoint: ImageEndpoint | undefined;
 	if (route.provider === "openrouter") {
 		endpoint = (
@@ -179,11 +182,7 @@ export async function prepareImageGeneration(
 			throw new ImageGenerationError(
 				"Selected image endpoint does not support a single image.",
 			);
-		for (const [key, value] of Object.entries(route.options))
-			if (!acceptsParameter(endpoint, key, value))
-				throw new ImageGenerationError(
-					`Selected image endpoint does not support configured ${key}.`,
-				);
+		resolved = resolveImageRequestOptions(route, requestOptions, endpoint);
 		if (
 			referenceCount &&
 			!acceptsParameter(endpoint, "input_references", referenceCount)
@@ -192,14 +191,17 @@ export async function prepareImageGeneration(
 				"Selected image endpoint does not support this reference count; no generation was attempted.",
 			);
 	}
+	const preparedOptionsKey = imageRequestOptionsKey(requestOptions);
 	return async (prompt, references, callOptions) => {
 		if (references.length !== referenceCount)
 			throw new ImageGenerationError(
 				"Image reference count changed after preparation; no generation was attempted.",
 			);
 		if (
-			callOptions?.background !== background ||
-			Boolean(callOptions?.mask) !== hasMask
+			imageRequestOptionsKey({
+				...(callOptions ?? {}),
+				hasMask: Boolean(callOptions?.mask),
+			}) !== preparedOptionsKey
 		)
 			throw new ImageGenerationError(
 				"Image generation options changed after preparation; no generation was attempted.",
@@ -227,6 +229,7 @@ export async function prepareImageGeneration(
 			route,
 			prompt,
 			references,
+			resolved.options,
 			signal,
 			fetcher,
 			endpoint,
@@ -245,6 +248,15 @@ export async function generateImage(
 ) {
 	return (
 		await prepareImageGeneration(route, references.length, signal, fetcher, {
+			...(options?.aspect_ratio !== undefined
+				? { aspect_ratio: options.aspect_ratio }
+				: {}),
+			...(options?.resolution !== undefined
+				? { resolution: options.resolution }
+				: {}),
+			...(options?.provider_options !== undefined
+				? { provider_options: options.provider_options }
+				: {}),
 			...(options?.background !== undefined
 				? { background: options.background }
 				: {}),
@@ -257,6 +269,7 @@ async function sendImage(
 	route: ImageRoute,
 	prompt: string,
 	references: ImageReference[],
+	resolvedOptions: Record<string, string>,
 	signal?: AbortSignal,
 	fetcher: ImageFetch = fetch,
 	endpoint?: ImageEndpoint,
@@ -275,7 +288,7 @@ async function sendImage(
 			references,
 			signal,
 			fetcher,
-			options,
+			{ ...options, resolvedOptions },
 		);
 		const primary = result.images.at(-1);
 		if (!primary)
@@ -284,7 +297,14 @@ async function sendImage(
 	}
 	if (route.authMode === "codex_oauth")
 		return parseImageResponse(
-			await requestCodexImage(route, prompt, references, signal, fetcher),
+			await requestCodexImage(
+				route,
+				prompt,
+				references,
+				signal,
+				fetcher,
+				resolvedOptions,
+			),
 		);
 	let url = route.endpoint;
 	let body: BodyInit;
@@ -299,7 +319,7 @@ async function sendImage(
 		form.set("n", "1");
 		form.set("output_format", "png");
 		if (options?.background) form.set("background", options.background);
-		for (const [key, value] of Object.entries(route.options))
+		for (const [key, value] of Object.entries(resolvedOptions))
 			form.set(key, value);
 		for (const [i, reference] of references.entries())
 			form.append(
@@ -323,7 +343,7 @@ async function sendImage(
 			n: 1,
 			output_format: "png",
 			...(options?.background ? { background: options.background } : {}),
-			...route.options,
+			...resolvedOptions,
 		};
 		if (route.provider === "openrouter") {
 			url = "https://openrouter.ai/api/v1/images";

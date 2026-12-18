@@ -1,4 +1,5 @@
 import {
+	type GoogleImageAspectRatio,
 	type GoogleImageOutputFormat,
 	type GoogleImageSize,
 	getGoogleImageModelCapabilities,
@@ -18,6 +19,7 @@ export type GoogleImageRequestOptions = {
 	background?: "auto" | "transparent" | "opaque";
 	mask?: ImageReference;
 	timeoutMs?: number;
+	resolvedOptions?: Record<string, string>;
 };
 const MAX_GOOGLE_RESPONSE_BYTES = 384 * 1024 * 1024;
 const MAX_GOOGLE_INLINE_REQUEST_BYTES = 100 * 1000 * 1000;
@@ -260,10 +262,20 @@ export async function generateGoogleImage(
 	options?: GoogleImageRequestOptions,
 ): Promise<GoogleImageResult> {
 	const caps = getGoogleImageModelCapabilities(route.model);
-	const size = (route.options.image_size ?? "1K") as GoogleImageSize;
+	const effectiveOptions = options?.resolvedOptions ?? route.options;
+	const size = (effectiveOptions.image_size ?? "1K") as GoogleImageSize;
 	if (!caps.sizes.includes(size))
 		throw new ImageGenerationError(
 			`Selected Google image model does not support ${size}; no generation was attempted.`,
+		);
+	if (
+		effectiveOptions.aspect_ratio !== undefined &&
+		!caps.aspectRatios.includes(
+			effectiveOptions.aspect_ratio as GoogleImageAspectRatio,
+		)
+	)
+		throw new ImageGenerationError(
+			`Selected Google image model does not support aspect_ratio "${effectiveOptions.aspect_ratio}"; no generation was attempted.`,
 		);
 	const mask = options?.mask;
 	const background = options?.background;
@@ -279,11 +291,11 @@ export async function generateGoogleImage(
 		throw new ImageGenerationError(
 			"Image mask editing requires at least one base image; no generation was attempted.",
 		);
-	if (background === "transparent" && route.options.output_format === "jpeg")
+	if (background === "transparent" && effectiveOptions.output_format === "jpeg")
 		throw new ImageGenerationError(
 			"Transparent background cannot be combined with JPEG output format; no generation was attempted.",
 		);
-	const requestedFormat = (route.options.output_format ??
+	const requestedFormat = (effectiveOptions.output_format ??
 		(background === "transparent" ? "png" : undefined)) as
 		| GoogleImageOutputFormat
 		| undefined;
@@ -314,8 +326,8 @@ export async function generateGoogleImage(
 	const responseFormat = {
 		type: "image" as const,
 		image_size: size,
-		...(route.options.aspect_ratio
-			? { aspect_ratio: route.options.aspect_ratio }
+		...(effectiveOptions.aspect_ratio
+			? { aspect_ratio: effectiveOptions.aspect_ratio }
 			: {}),
 		...(requestedFormat ? { mime_type: `image/${requestedFormat}` } : {}),
 		...(background ? { background } : {}),

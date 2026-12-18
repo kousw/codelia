@@ -9,9 +9,11 @@ Hydrogen completed two live chat/tool scenarios and five Auto approve rule sugge
 - `ChatGoogle` streams through Interactions, preserves signed thought/call steps
   in local history, and requires a terminal completion event. Runtime admits
   Google API-key auth, lists the static chat catalog, and creates the connector.
-- The custom image route uses Interactions with explicit model, size, aspect
-  ratio and optional JPEG output selection. Final PNG/JPEG blocks are saved as
-  separate immutable originals. `/image-model` selects the route.
+- The custom image route uses Interactions with explicit model selection via
+  `/image-model` (without mandatory static size/ratio/format pickers) and
+  supports per-call `aspect_ratio`, `resolution`, and `provider_options.google`
+  overriding optional config defaults. Final PNG/JPEG blocks are saved as
+  separate immutable originals.
 - Static catalogs establish local selection only. Account/model availability,
   billing, quality and latency require live checks.
 - Named HTTP providers speak Responses; a Gemini URL cannot be substituted
@@ -112,7 +114,7 @@ acceptance. The Codelia adapter supports both returned formats, while
 The live API previously rejected explicit `image/png` with HTTP 400 `invalid_request`
 on older Google image models while Nano Banana 3 (`gemini-nano-banana-3`) accepts
 `mime_type: "image/png"` (required for `background: "transparent"`) and `8K`. The
-picker and config validator therefore permit explicit `png` and `8K` only for
+config validator and per-call validation therefore permit explicit `png` and `8K` only for
 `gemini-nano-banana-3`, keeping Google default or explicit JPEG (and up to 4K)
 for older models.
 Returned PNG/JPEG originals remain supported; an explicit PNG/JPEG choice (or

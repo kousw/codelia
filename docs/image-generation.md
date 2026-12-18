@@ -17,8 +17,9 @@ Generation may be charged even if a request times out or is cancelled.
    OAuth.
 2. Run `/image-model builtin` and confirm to use your current OpenAI login, or
    run `/image-model` and choose **Custom** for an independent provider/model.
-   OpenRouter also requires an explicit endpoint, and Google requires an explicit
-   image model. There is no automatic fallback. The selection is saved in your user configuration and applies across projects.
+   OpenRouter also requires an explicit endpoint, and Google selects the image
+   model directly (size, aspect ratio, and output format can be specified per
+   generation rather than locked up front). There is no automatic fallback. The selection is saved in your user configuration and applies across projects.
    If the current project already defines `image_generation`, including `{"mode":"off"}`,
    the command updates that project override.
 3. Ask normally, for example: "Generate an orange-circle icon on a white background."
@@ -92,11 +93,35 @@ OAuth is never used for custom images. Literal keys, arbitrary URLs, headers and
 unknown provider options are rejected. Stored OAuth and API-key credentials for
 the same provider can coexist, though there is no separate image-key entry UI.
 
-For `provider: "google"`, `provider_options.google` accepts `image_size`
-(`1K`, `2K`, `4K`, or `8K` on `gemini-nano-banana-3`), `aspect_ratio` (for example
-`1:1` or `16:9`; `1:4`, `4:1`, `1:8`, and `8:1` on `gemini-nano-banana-3` and
-`gemini-nano-banana-2.1`), and `output_format` (`"jpeg"`, or `"png"` on
-`gemini-nano-banana-3`). `gemini-3.1-flash-lite-image` accepts only `1K`.
+For `provider: "google"`, optional `provider_options.google` defaults accept
+`image_size` (`1K`, `2K`, `4K`, or `8K` on `gemini-nano-banana-3`; defaults to
+`1K` when omitted), `aspect_ratio` (for example `1:1` or `16:9`; `1:4`, `4:1`,
+`1:8`, and `8:1` on `gemini-nano-banana-3` and `gemini-nano-banana-2.1`;
+omitted lets Google choose automatically), and `output_format` (`"jpeg"`, or
+`"png"` on `gemini-nano-banana-3`). `gemini-3.1-flash-lite-image` accepts only
+`1K`.
+
+## Per-call generation options
+
+`image_generate` accepts optional per-call parameters that override configured
+defaults for that single generation:
+
+- `aspect_ratio`: `"auto"` or `"W:H"` (such as `"1:1"`, `"16:9"`, `"9:16"`,
+  `"3:2"`, `"2:3"`). Omit or pass `"auto"` to use automatic/route-default
+  sizing (clearing configured static ratios on Google and on OpenRouter
+  endpoints that do not advertise `"auto"`, and overriding static `size` to
+  `"auto"` on OpenAI). On OpenAI routes, exact ratios map losslessly (`"auto"`
+  → `"auto"`, `"1:1"` → `"1024x1024"`, `"3:2"` → `"1536x1024"`, `"2:3"` →
+  `"1024x1536"`); unsupported ratios are rejected before charging.
+- `resolution`: `"512"`, `"1K"`, `"2K"`, `"4K"`, or `"8K"` for routes with
+  tiered resolution support (Google and supported OpenRouter endpoints).
+- `provider_options`: provider-namespaced overrides (`openai`: `size`/`quality`;
+  `google`: `image_size`/`aspect_ratio`/`output_format`; `openrouter`:
+  `quality`/`resolution`/`aspect_ratio`).
+
+Unsupported options, foreign provider namespaces, and conflicting values are
+rejected before reading references or charging, with an error listing the valid
+options for the active route or OpenRouter endpoint.
 
 ## Use reference images
 

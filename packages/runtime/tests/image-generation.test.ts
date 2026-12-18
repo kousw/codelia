@@ -24,10 +24,14 @@ import {
 	ImageArtifactStore,
 	ImageModelViewUnavailableError,
 } from "@codelia/storage";
-import { generateImage } from "../src/image-generation/adapter";
+import {
+	generateImage,
+	prepareImageGeneration,
+} from "../src/image-generation/adapter";
 import { ImageCatalog } from "../src/image-generation/catalog";
 import { exportImageBytes } from "../src/image-generation/export";
 import { type ImageFetch, imageJson } from "../src/image-generation/http";
+import { resolveImageRequestOptions } from "../src/image-generation/options";
 import { validateImageReference } from "../src/image-generation/references";
 import {
 	type ImageAuthSource,
@@ -940,4 +944,508 @@ test("high-resolution 8K outputs are saved immutably as output-only without atta
 	} finally {
 		modelRefSpy.mockRestore();
 	}
+});
+
+test("per-call aspect_ratio, resolution, and provider_options work across OpenAI and OpenRouter and report actionable supported options on rejection", async () => {
+	const s = await store();
+	const bytes = Buffer.from(png64, "base64");
+	const baseArtifact = await s.save(bytes, {
+		provider: route.provider,
+		requested_model: route.model,
+		endpoint: route.endpoint,
+		parent_artifact_ids: [],
+	});
+
+	// OpenAI public API: exact aspect_ratio mapping and provider_options.openai override configured defaults.
+	const openAiBodies: Array<Record<string, unknown> | FormData> = [];
+	let sourceReads = 0;
+	const openAiTool = createImageTools({
+		store: s,
+		route,
+		authorize: () => ({ decision: "allow" }),
+		readSource: async () => {
+			sourceReads++;
+			return bytes;
+		},
+		fetcher: async (_url, init) => {
+			openAiBodies.push(
+				init?.body instanceof FormData
+					? init.body
+					: (JSON.parse(String(init?.body)) as Record<string, unknown>),
+			);
+			return response();
+		},
+	}).find((t) => t.name === "image_generate");
+	if (!openAiTool) throw Error("missing image_generate tool");
+	if (!("description" in openAiTool.definition))
+		throw Error("expected function tool");
+
+	expect(openAiTool.definition.description).toContain(
+		"aspect_ratio (auto, 1:1, 3:2, 2:3)",
+	);
+	expect(openAiTool.definition.description).toContain(
+		"Configured defaults: quality=low, size=1024x1024",
+	);
+	expect(
+		openAiTool.formatCallDisplay?.({
+			prompt: "hero banner",
+			aspect_ratio: "3:2",
+			background: "transparent",
+			provider_options: { openai: { quality: "high" } },
+		}),
+	).toMatchObject({
+		label: "ImageGenerate",
+		badges: ["3:2", "quality:high", "transparent"],
+	});
+
+	await openAiTool.executeRaw(
+		JSON.stringify({
+			prompt: "landscape",
+			aspect_ratio: "3:2",
+			provider_options: { openai: { quality: "high" } },
+		}),
+		createToolContext(),
+	);
+	expect(openAiBodies[0]).toMatchObject({
+		size: "1536x1024",
+		quality: "high",
+	});
+
+	await openAiTool.executeRaw(
+		JSON.stringify({
+			prompt: "portrait edit",
+			images: [{ type: "artifact", artifact_id: baseArtifact.artifact_id }],
+			aspect_ratio: "2:3",
+		}),
+		createToolContext(),
+	);
+	expect(openAiBodies[1]).toBeInstanceOf(FormData);
+	expect((openAiBodies[1] as FormData).get("size")).toBe("1024x1536");
+	expect((openAiBodies[1] as FormData).get("quality")).toBe("low");
+
+	// Invalid OpenAI options reject before reading sources or sending HTTP requests.
+	await expect(
+		openAiTool.executeRaw(
+			JSON.stringify({
+				prompt: "bad ratio",
+				images: [{ type: "file", file_path: "ref.png" }],
+				aspect_ratio: "16:9",
+			}),
+			createToolContext(),
+		),
+	).rejects.toThrow("Supported aspect_ratio values: auto, 1:1");
+	await expect(
+		openAiTool.executeRaw(
+			JSON.stringify({
+				prompt: "bad res",
+				images: [{ type: "file", file_path: "ref.png" }],
+				resolution: "4K",
+			}),
+			createToolContext(),
+		),
+	).rejects.toThrow("does not support tiered resolution");
+	await expect(
+		openAiTool.executeRaw(
+			JSON.stringify({
+				prompt: "conflict",
+				aspect_ratio: "1:1",
+				provider_options: { openai: { size: "1536x1024" } },
+			}),
+			createToolContext(),
+		),
+	).rejects.toThrow("Conflicting aspect_ratio");
+	await expect(
+		openAiTool.executeRaw(
+			JSON.stringify({
+				prompt: "foreign",
+				provider_options: { google: { image_size: "2K" } },
+			}),
+			createToolContext(),
+		),
+	).rejects.toThrow("provider_options.google is not valid");
+	expect(sourceReads).toBe(0);
+	expect(openAiBodies).toHaveLength(2);
+
+	// OpenRouter: per-call options validated against pinned endpoint; errors list endpoint's supported values.
+	const orRoute: ImageRoute = {
+		authMode: "api_key",
+		provider: "openrouter",
+		model: "owner/image",
+		apiKey: "fixture-key",
+		endpoint: "pinned",
+		options: { aspect_ratio: "1:1", quality: "low" },
+	};
+	const orEndpoint = {
+		provider_tag: "pinned",
+		supported_parameters: {
+			output_format: { type: "enum", values: ["png"] },
+			aspect_ratio: { type: "enum", values: ["1:1", "16:9"] },
+			resolution: { type: "enum", values: ["1K", "2K"] },
+			quality: { type: "enum", values: ["low", "high"] },
+		},
+	};
+	const orRequests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+	const orTool = createImageTools({
+		store: s,
+		route: orRoute,
+		authorize: () => ({ decision: "allow" }),
+		fetcher: async (url, init) => {
+			if (url.endsWith("/endpoints")) {
+				orRequests.push({ url });
+				return Response.json({ endpoints: [orEndpoint] });
+			}
+			orRequests.push({
+				url,
+				body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+			});
+			return response();
+		},
+	}).find((t) => t.name === "image_generate");
+	if (!orTool) throw Error("missing OpenRouter image_generate tool");
+	if (!("description" in orTool.definition))
+		throw Error("expected function tool");
+	expect(orTool.definition.description).toContain('pinned endpoint "pinned"');
+
+	// Foreign namespace rejects before even fetching endpoint catalog.
+	await expect(
+		orTool.executeRaw(
+			JSON.stringify({
+				prompt: "foreign",
+				provider_options: { google: { image_size: "1K" } },
+			}),
+			createToolContext(),
+		),
+	).rejects.toThrow("provider_options.google is not valid");
+	expect(orRequests).toHaveLength(0);
+
+	// Unsupported per-call value rejects before paid request and reports endpoint's valid options.
+	await expect(
+		orTool.executeRaw(
+			JSON.stringify({
+				prompt: "4k",
+				resolution: "4K",
+			}),
+			createToolContext(),
+		),
+	).rejects.toThrow(
+		"Supported endpoint options: aspect_ratio: 1:1, 16:9; resolution: 1K, 2K; quality: low, high.",
+	);
+	expect(orRequests).toHaveLength(1);
+
+	// Valid per-call override with aspect_ratio="auto" clears configured "1:1" when endpoint lacks "auto".
+	await orTool.executeRaw(
+		JSON.stringify({
+			prompt: "auto ratio 2k",
+			aspect_ratio: "auto",
+			resolution: "2K",
+			provider_options: { openrouter: { quality: "high" } },
+		}),
+		createToolContext(),
+	);
+	const sent = orRequests.at(-1)?.body;
+	expect(sent).toMatchObject({
+		resolution: "2K",
+		quality: "high",
+	});
+	expect(sent?.aspect_ratio).toBeUndefined();
+});
+
+test("review edge cases: post-prepare drift, OpenAI prototype/auto/badge guards, and OpenRouter boolean/control-char handling", async () => {
+	const s = await store();
+	const openAiTool = createImageTools({
+		store: s,
+		route,
+		authorize: () => ({ decision: "allow" }),
+		fetcher: async () => response(),
+	}).find((t) => t.name === "image_generate");
+	if (!openAiTool) throw Error("missing image_generate tool");
+
+	// formatCallDisplay ignores malformed/control-char/foreign values and avoids duplicate OpenAI size+ratio chips.
+	expect(
+		openAiTool.formatCallDisplay?.({
+			prompt: "clean chips",
+			aspect_ratio: "1:1",
+			resolution: "999K\nINJECTED",
+			background: "bogus\x1b[31m",
+			provider_options: {
+				openai: { size: "1024x1024", quality: "high" },
+				google: { output_format: "png", image_size: "8K" },
+			},
+		}),
+	).toMatchObject({
+		label: "ImageGenerate",
+		badges: ["1024x1024", "quality:high"],
+	});
+
+	// Direct non-Zod callers cannot hit Object.prototype or bypass OpenAI allowlists.
+	expect(() =>
+		resolveImageRequestOptions(route, { aspect_ratio: "toString" }),
+	).toThrow("Supported aspect_ratio values");
+	expect(() =>
+		resolveImageRequestOptions(route, {
+			provider_options: {
+				openai: { size: "9999x9999" as "auto" },
+			},
+		}),
+	).toThrow("Supported size values");
+	expect(() =>
+		resolveImageRequestOptions(route, {
+			provider_options: {
+				openai: { quality: "ultra" as "high" },
+			},
+		}),
+	).toThrow("Supported quality values");
+	expect(() =>
+		resolveImageRequestOptions(route, {
+			provider_options: {
+				unknown_vendor: { foo: "bar" },
+			} as unknown as Record<string, never>,
+		}),
+	).toThrow("provider_options.unknown_vendor is not valid");
+
+	// OpenAI aspect_ratio="auto" overrides configured static size="1024x1024",
+	// and matching aspect_ratio="1:1" + size="1024x1024" succeeds.
+	expect(
+		resolveImageRequestOptions(route, { aspect_ratio: "auto" }).options,
+	).toMatchObject({ size: "auto", quality: "low" });
+	expect(
+		resolveImageRequestOptions(route, {
+			aspect_ratio: "1:1",
+			provider_options: { openai: { size: "1024x1024" } },
+		}).options,
+	).toMatchObject({ size: "1024x1024", quality: "low" });
+
+	// Post-prepare option drift is rejected before any paid call.
+	let driftCalls = 0;
+	const prepared = await prepareImageGeneration(
+		route,
+		0,
+		undefined,
+		async () => {
+			driftCalls++;
+			return response();
+		},
+		{ aspect_ratio: "1:1" },
+	);
+	await expect(prepared("draw", [], { aspect_ratio: "3:2" })).rejects.toThrow(
+		"options changed after preparation",
+	);
+	expect(driftCalls).toBe(0);
+
+	// OpenRouter: conflict rejects before /endpoints fetch; boolean aspect_ratio omits generic "auto";
+	// enum ["auto"] sends "auto"; empty configurable params and control chars in enum values are safe.
+	const orRoute: ImageRoute = {
+		authMode: "api_key",
+		provider: "openrouter",
+		model: "owner/image",
+		apiKey: "fixture-key",
+		endpoint: "pinned",
+		options: { aspect_ratio: "1:1" },
+	};
+	let endpointFetches = 0;
+	await expect(
+		generateImage(
+			orRoute,
+			"conflict",
+			[],
+			undefined,
+			async () => {
+				endpointFetches++;
+				return response();
+			},
+			{
+				resolution: "1K",
+				provider_options: { openrouter: { resolution: "2K" } },
+			},
+		),
+	).rejects.toThrow("Conflicting resolution");
+	expect(endpointFetches).toBe(0);
+
+	let booleanSentBody: Record<string, unknown> | undefined;
+	await generateImage(
+		orRoute,
+		"boolean auto",
+		[],
+		undefined,
+		async (url, init) => {
+			if (url.endsWith("/endpoints")) {
+				return Response.json({
+					endpoints: [
+						{
+							provider_tag: "pinned",
+							supported_parameters: { aspect_ratio: { type: "boolean" } },
+						},
+					],
+				});
+			}
+			booleanSentBody = JSON.parse(String(init?.body)) as Record<
+				string,
+				unknown
+			>;
+			return response();
+		},
+		{ aspect_ratio: "auto" },
+	);
+	expect(booleanSentBody?.aspect_ratio).toBeUndefined();
+
+	let enumAutoSentBody: Record<string, unknown> | undefined;
+	await generateImage(
+		orRoute,
+		"enum auto",
+		[],
+		undefined,
+		async (url, init) => {
+			if (url.endsWith("/endpoints")) {
+				return Response.json({
+					endpoints: [
+						{
+							provider_tag: "pinned",
+							supported_parameters: {
+								aspect_ratio: { type: "enum", values: ["auto", "1:1"] },
+							},
+						},
+					],
+				});
+			}
+			enumAutoSentBody = JSON.parse(String(init?.body)) as Record<
+				string,
+				unknown
+			>;
+			return response();
+		},
+		{ aspect_ratio: "auto" },
+	);
+	expect(enumAutoSentBody?.aspect_ratio).toBe("auto");
+
+	await expect(
+		generateImage(
+			{ ...orRoute, options: {} },
+			"no options",
+			[],
+			undefined,
+			async () =>
+				Response.json({
+					endpoints: [
+						{
+							provider_tag: "pinned",
+							supported_parameters: {
+								output_format: { type: "enum", values: ["png"] },
+							},
+						},
+					],
+				}),
+			{ resolution: "2K" },
+		),
+	).rejects.toThrow("advertises no configurable");
+
+	let errMessage = "";
+	try {
+		await generateImage(
+			{ ...orRoute, options: {} },
+			"ctrl chars",
+			[],
+			undefined,
+			async () =>
+				Response.json({
+					endpoints: [
+						{
+							provider_tag: "pinned",
+							supported_parameters: {
+								resolution: { type: "enum", values: ["1K\x1b\u009b\n2"] },
+							},
+						},
+					],
+				}),
+			{ resolution: "4K" },
+		);
+	} catch (error) {
+		errMessage = error instanceof Error ? error.message : String(error);
+	}
+	expect(errMessage).toContain("resolution: 1K2");
+	expect(errMessage).not.toContain("\x1b");
+	expect(errMessage).not.toContain("\u009b");
+	expect(errMessage).not.toContain("\n");
+
+	// OpenRouter provider_options.openrouter.aspect_ratio="auto" matches top-level "auto"
+	// (omits aspect_ratio when endpoint does not list "auto" in an enum).
+	let nestedAutoSentBody: Record<string, unknown> | undefined;
+	await generateImage(
+		orRoute,
+		"nested auto",
+		[],
+		undefined,
+		async (url, init) => {
+			if (url.endsWith("/endpoints")) {
+				return Response.json({
+					endpoints: [
+						{
+							provider_tag: "pinned",
+							supported_parameters: { aspect_ratio: { type: "boolean" } },
+						},
+					],
+				});
+			}
+			nestedAutoSentBody = JSON.parse(String(init?.body)) as Record<
+				string,
+				unknown
+			>;
+			return response();
+		},
+		{ provider_options: { openrouter: { aspect_ratio: "auto" } } },
+	);
+	expect(nestedAutoSentBody?.aspect_ratio).toBeUndefined();
+
+	// Non-Zod direct callers cannot bypass OpenRouter allowlists on boolean endpoints.
+	expect(() =>
+		resolveImageRequestOptions(orRoute, {
+			resolution: "99K\u009b" as "1K",
+		}),
+	).toThrow("Supported resolution values");
+	expect(() =>
+		resolveImageRequestOptions(orRoute, {
+			provider_options: { openrouter: { quality: "ultra" as "high" } },
+		}),
+	).toThrow("Supported quality values");
+	expect(() =>
+		resolveImageRequestOptions(orRoute, {
+			provider_options: { openrouter: { aspect_ratio: "bad\u009bratio" } },
+		}),
+	).toThrow("Use 'auto' or an aspect ratio");
+
+	// Approval preview keeps compact per-call options before long images/mask/prompt.
+	let approvalRaw = "";
+	const approvalTool = createImageTools({
+		store: s,
+		route,
+		authorize: (_call, raw) => {
+			approvalRaw = raw;
+			return { decision: "deny", reason: "preview_check" };
+		},
+		fetcher: async () => response(),
+	}).find((t) => t.name === "image_generate");
+	if (!approvalTool) throw Error("missing image_generate tool");
+	const longUrl = `https://example.com/${"a".repeat(7000)}.png`;
+	await expect(
+		approvalTool.executeRaw(
+			JSON.stringify({
+				prompt: "long prompt",
+				images: [{ type: "url", url: longUrl }],
+				aspect_ratio: "1:1",
+				background: "transparent",
+				mask: {
+					type: "url",
+					url: `https://example.com/${"m".repeat(1500)}.png`,
+				},
+				provider_options: { openai: { size: "1024x1024", quality: "high" } },
+			}),
+			createToolContext(),
+		),
+	).rejects.toThrow("preview_check");
+	const previewSlice = approvalRaw.slice(0, 8192);
+	expect(previewSlice).toContain('"aspect_ratio":"1:1"');
+	expect(previewSlice).toContain('"background":"transparent"');
+	expect(previewSlice).toContain('"quality":"high"');
+	expect(previewSlice.indexOf('"provider_options"')).toBeLessThan(
+		previewSlice.indexOf('"images"'),
+	);
 });

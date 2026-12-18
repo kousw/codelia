@@ -19,6 +19,16 @@ import { clipLine, partsResult, textResult } from "../tools/display-helpers";
 import { prepareImageGeneration } from "./adapter";
 import { type ImageFetch, ImageGenerationError } from "./http";
 import {
+	describeRouteCapabilities,
+	GOOGLE_IMAGE_OUTPUT_FORMATS,
+	IMAGE_QUALITIES,
+	IMAGE_RESOLUTIONS,
+	imageAspectRatioSchema,
+	imageCallProviderOptionsSchema,
+	imageResolutionSchema,
+	OPENAI_IMAGE_SIZES,
+} from "./options";
+import {
 	imageArtifactId as artifactId,
 	IMAGE_REFERENCE_MAX_COUNT,
 	type ImageSource,
@@ -248,7 +258,7 @@ export function createImageTools(input: {
 	tools.push(
 		defineTool({
 			name: "image_generate",
-			description: `Generate or edit images using selected ${route.provider}/${route.model} (${route.endpoint}); ${billing}. Only use when the user requests images. Supply images explicitly; viewing an image does not select it. Returns immutable artifacts (and inline image inputs when <= 8000px/side, 20 MP, and 32 MiB; larger outputs such as 8K are saved as output-only artifacts). No automatic retry or fallback; timeout may consume usage. PNG/JPEG output max 128 MiB/24576px/70 MP.`,
+			description: `Generate or edit images using selected ${route.provider}/${route.model} (${route.endpoint}); ${billing}. Only use when the user requests images. Supply images explicitly; viewing an image does not select it. Returns immutable artifacts (and inline image inputs when <= 8000px/side, 20 MP, and 32 MiB; larger outputs such as 8K are saved as output-only artifacts). No automatic retry or fallback; timeout may consume usage. PNG/JPEG output max 128 MiB/24576px/70 MP. ${describeRouteCapabilities(route)}`,
 			input: z
 				.object({
 					prompt: z
@@ -273,16 +283,31 @@ export function createImageTools(input: {
 						.describe(
 							"Legacy artifact-only alternative to images, subject to the same route/count/byte limits. Do not combine with images; prefer images with type=artifact.",
 						),
+					aspect_ratio: imageAspectRatioSchema
+						.optional()
+						.describe(
+							"Optional output aspect ratio ('auto' or 'W:H' such as '1:1', '16:9', '9:16', '3:2', '2:3'). Omit or use 'auto' for route default (clearing any configured static ratio). Validated against the active route before charging.",
+						),
+					resolution: imageResolutionSchema
+						.optional()
+						.describe(
+							"Optional resolution tier ('512', '1K', '2K', '4K', '8K') for routes that support tiered sizes (Google, OpenRouter). Omit for route default (1K on Google). Request 4K/8K only when the user asks for high resolution; rejected on unsupported routes before charging.",
+						),
 					background: z
 						.enum(["auto", "transparent", "opaque"])
 						.optional()
 						.describe(
-							"Optional background mode for supported routes (public OpenAI API and Google gemini-nano-banana-3). Transparent outputs RGBA PNG (cannot combine with a configured Google route output_format=jpeg); rejected on unsupported routes.",
+							"Optional background mode for supported routes (public OpenAI API and Google gemini-nano-banana-3). Transparent outputs RGBA PNG (cannot combine with an effective Google output_format=jpeg); rejected on unsupported routes.",
 						),
 					mask: imageSourceSchema
 						.optional()
 						.describe(
 							"Optional lossless PNG mask matching exact dimensions of the first image in images/reference_artifact_ids (excluded from 1-based images numbering; public OpenAI API and Google gemini-nano-banana-3 only; counts toward reference count and 256 MiB total). Not auto-converted: Google hard mask edits white (#FFFFFF) and preserves black (#000000) on an opaque base image (EXIF-rotated dimensions); OpenAI edits transparent pixels (alpha=0, under 4 MiB).",
+						),
+					provider_options: imageCallProviderOptionsSchema
+						.optional()
+						.describe(
+							"Optional provider-specific per-call overrides namespaced by active provider (openai: size/quality; google: image_size/aspect_ratio/output_format; openrouter: quality/resolution/aspect_ratio). Foreign provider keys, conflicting values, and unsupported route options are rejected before charging.",
 						),
 				})
 				.refine(
@@ -301,9 +326,60 @@ export function createImageTools(input: {
 			formatCallDisplay: (args) => {
 				const prompt =
 					typeof args.prompt === "string" ? args.prompt.trim() : "";
+				const pickAllowed = (
+					value: unknown,
+					allowed: readonly string[],
+				): string | undefined =>
+					typeof value === "string" && allowed.includes(value)
+						? value
+						: undefined;
+				const pickAspectRatio = (value: unknown): string | undefined =>
+					typeof value === "string" &&
+					imageAspectRatioSchema.safeParse(value).success
+						? value
+						: undefined;
+				const badges: string[] = [];
+				const poAll =
+					args.provider_options && typeof args.provider_options === "object"
+						? (args.provider_options as Record<
+								string,
+								Record<string, unknown> | undefined
+							>)
+						: undefined;
+				const po = poAll?.[route.provider];
+				const sizeBadge =
+					route.provider === "openai"
+						? pickAllowed(po?.size, OPENAI_IMAGE_SIZES)
+						: route.provider === "google"
+							? (pickAllowed(args.resolution, IMAGE_RESOLUTIONS) ??
+								pickAllowed(po?.image_size, IMAGE_RESOLUTIONS))
+							: (pickAllowed(args.resolution, IMAGE_RESOLUTIONS) ??
+								pickAllowed(po?.resolution, IMAGE_RESOLUTIONS));
+				if (sizeBadge) badges.push(sizeBadge);
+				const ratioBadge =
+					route.provider === "openai"
+						? sizeBadge
+							? undefined
+							: pickAspectRatio(args.aspect_ratio)
+						: (pickAspectRatio(args.aspect_ratio) ??
+							pickAspectRatio(po?.aspect_ratio));
+				if (ratioBadge) badges.push(ratioBadge);
+				const formatBadge =
+					route.provider === "google"
+						? pickAllowed(po?.output_format, GOOGLE_IMAGE_OUTPUT_FORMATS)
+						: undefined;
+				if (formatBadge) badges.push(formatBadge);
+				const qualityBadge =
+					route.provider === "openai" || route.provider === "openrouter"
+						? pickAllowed(po?.quality, IMAGE_QUALITIES)
+						: undefined;
+				if (qualityBadge) badges.push(`quality:${qualityBadge}`);
+				const bgBadge = pickAllowed(args.background, ["transparent", "opaque"]);
+				if (bgBadge) badges.push(bgBadge);
 				return {
 					label: "ImageGenerate",
 					...(prompt ? { summary: clipLine(prompt, 160) } : {}),
+					...(badges.length ? { badges } : {}),
 					category: "image",
 				};
 			},
@@ -314,13 +390,29 @@ export function createImageTools(input: {
 					);
 				busy = true;
 				try {
+					// Place route identity and compact per-call options before images,
+					// mask, and prompt so long URLs/paths/prompts never truncate
+					// cost/size options out of approval previews.
+					const {
+						prompt: promptArg,
+						images: imagesArg,
+						reference_artifact_ids: referenceArtifactIdsArg,
+						mask: maskArg,
+						...compactOptions
+					} = args;
 					const raw = {
-						...args,
 						provider: route.provider,
 						requested_model: route.model,
 						endpoint: route.endpoint,
 						auth_mode: route.authMode,
 						billing,
+						...compactOptions,
+						...(imagesArg !== undefined ? { images: imagesArg } : {}),
+						...(referenceArtifactIdsArg !== undefined
+							? { reference_artifact_ids: referenceArtifactIdsArg }
+							: {}),
+						...(maskArg !== undefined ? { mask: maskArg } : {}),
+						prompt: promptArg,
 					};
 					const decision = await input.authorize(
 						{
@@ -343,15 +435,27 @@ export function createImageTools(input: {
 							type: "artifact",
 							artifact_id,
 						}));
+					const requestOptions = {
+						...(args.aspect_ratio !== undefined
+							? { aspect_ratio: args.aspect_ratio }
+							: {}),
+						...(args.resolution !== undefined
+							? { resolution: args.resolution }
+							: {}),
+						...(args.provider_options !== undefined
+							? { provider_options: args.provider_options }
+							: {}),
+						...(args.background !== undefined
+							? { background: args.background }
+							: {}),
+					};
 					const generate = await prepareImageGeneration(
 						route,
 						sources.length,
 						ctx.signal,
 						input.fetcher,
 						{
-							...(args.background !== undefined
-								? { background: args.background }
-								: {}),
+							...requestOptions,
 							...(args.mask !== undefined ? { hasMask: true } : {}),
 						},
 					);
@@ -368,9 +472,7 @@ export function createImageTools(input: {
 						source.type === "artifact" ? [source.artifact_id] : [],
 					);
 					const result = await generate(args.prompt, references, {
-						...(args.background !== undefined
-							? { background: args.background }
-							: {}),
+						...requestOptions,
 						...(mask ? { mask } : {}),
 					});
 					ctx.signal?.throwIfAborted();
