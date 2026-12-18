@@ -21,8 +21,18 @@ describe("model reasoning mapping", () => {
 		},
 	);
 
+	test.each(["low", "medium", "high", "xhigh"] as const)(
+		"preserves Helium native %s reasoning",
+		(requested) => {
+			expect(
+				resolveGoogleReasoning({ model: "gemini-helium", requested }),
+			).toMatchObject({ effort: requested, fallbackApplied: false });
+		},
+	);
+
 	test.each([
 		["gemini-4-hydrogen", "max", "xhigh"],
+		["gemini-helium", "max", "xhigh"],
 		["gemini-4-carbon", "xhigh", "high"],
 		["gemini-4-carbon", "max", "high"],
 		["gemini-4-argon", "xhigh", "high"],

@@ -404,7 +404,9 @@ export const resolveGoogleReasoning = ({
 	const resolution = resolveReasoningAgainstSupportedLevels({
 		requested,
 		supportedLevels:
-			model === "gemini-4-hydrogen" || model === "gemini-4-neon"
+			model === "gemini-4-hydrogen" ||
+			model === "gemini-4-neon" ||
+			model === "gemini-helium"
 				? ["low", "medium", "high", "xhigh"]
 				: ["low", "medium", "high"],
 	});

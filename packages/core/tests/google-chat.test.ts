@@ -47,7 +47,7 @@ test("Google streaming EOF without terminal event fails closed", async () => {
 	).rejects.toThrow("before completion");
 });
 
-test.each(["gemini-4-hydrogen", "gemini-4-neon"])(
+test.each(["gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"])(
 	"%s preserves signed thought, call identity and tool result on replay",
 	assertSignedToolReplay,
 );

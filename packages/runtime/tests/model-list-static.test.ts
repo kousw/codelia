@@ -3,7 +3,12 @@ import type { ModelEntry } from "@codelia/core";
 import { buildProviderModelList } from "../src/rpc/model";
 
 describe("model.list static providers", () => {
-	test.each(["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"])(
+	test.each([
+		"gemini-4-carbon",
+		"gemini-4-hydrogen",
+		"gemini-4-neon",
+		"gemini-helium",
+	])(
 		"lists %s with synchronous budgets without external metadata",
 		async (model) => {
 			const result = await buildProviderModelList({

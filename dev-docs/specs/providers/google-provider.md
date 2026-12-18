@@ -2,7 +2,7 @@
 
 Status: **Implemented; chat/tool and image generation live-smoked** (2026-11-02).
 Native chat and custom image routes use `@google/genai` 2.32.0 Interactions.
-Hydrogen completed two live chat/tool scenarios and five Auto approve rule suggestions on 2026-11-22. Carbon and Neon have offline fixture coverage. Neon live chat and tool calls are unverified.
+Hydrogen completed two live chat/tool scenarios and five Auto approve rule suggestions on 2026-11-22. Carbon, Neon, and Helium have offline fixture coverage. Neon and Helium live chat and tool calls are unverified.
 
 ## Implemented Codelia boundary
 
@@ -43,7 +43,7 @@ keys. No silent gcloud, Vertex AI, consumer login, or Antigravity auth.
 
 Register these stable text-output, function-calling models for native chat.
 Use `gemini-4-hydrogen` as the Google chat default and Auto approve model. A static catalog is not an account
-entitlement check. For a saved Flash 3.8 or Flash-Lite 3.5 chat selection, choose a Gemini 4 model. For an Auto approve configuration pinned to the retired entry, select Hydrogen or Follow in the picker.
+entitlement check. For a saved Flash 3.8 or Flash-Lite 3.5 chat selection, choose a Gemini 4 or Helium model. For an Auto approve configuration pinned to the retired entry, select Hydrogen or Follow in the picker.
 
 | Model | Role | Published limits | Thinking | Decision |
 | --- | --- | --- | --- | --- |
@@ -51,10 +51,18 @@ entitlement check. For a saved Flash 3.8 or Flash-Lite 3.5 chat selection, choos
 | [`gemini-4-hydrogen`](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen) | Fast everyday coding/agents | Unified 1,048,576 input + thought + output tokens; synchronous output <=65,536 | low, medium, high (default), xhigh | Include; GA 2026-11-12; no long decode or explicit caching |
 | [`gemini-4-argon`](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon) | Deep coding/reasoning | Unified 1,048,576 input + thought + output tokens; synchronous output <=65,536 | low, medium (default), high | Include; paid tier only; no long decode or explicit caching |
 | [`gemini-4-neon`](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon) | Coding and tool use | Unified 1,048,576 tokens, synchronous output up to 65,536 | low, medium, high (default), xhigh | Paid-tier GA on 2026-11-18 |
+| `gemini-helium` | Fast high-volume coding/agents (Hydrogen successor) | Unified 1,048,576 input + thought + output tokens; synchronous output <=65,536 | minimal (not mapped), low, medium, high (default), xhigh | Include; GA 2026-12-18; no long decode or explicit caching |
 
 Google accepts text, images, video, audio, and PDFs as Neon input. Standard Neon
 pricing per million tokens is $3 for uncached input, $0.15 for implicitly cached
 input, and $15 for output including thinking. [Google pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon).
+
+Google accepts text, images, video, audio, and documents (including PDF) as
+Helium input with text-only output. Standard paid-tier Helium pricing per
+million tokens is $1.50 for uncached input, $0.075 for implicitly cached input
+(minimum 4,096 tokens; no explicit caching), and $7.50 for output including
+thinking. [Model catalog](https://ai.google.dev/gemini-api/docs/models),
+[Google pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
 These models accept image input; the chat route supports text
 and image input, client function tools, and text output. Video/audio/PDF input,
@@ -168,13 +176,15 @@ and provider-reported effective model separately when available.
    success. Preserve cancellation and prevent replay after delivered output.
    [Streaming](https://ai.google.dev/gemini-api/docs/streaming).
 4. **Reasoning and limits.** Map explicit Codelia `low|medium|high` to
-   `thinking_level`. Hydrogen and Neon preserve native `xhigh` and map
-   `max` to `xhigh`. Carbon and Argon map `xhigh|max` to `high`. Log a diagnostic
-   when a fallback occurs. Omit the parameter when effort is unset so Google
-   uses its default (`medium` for Carbon and Argon, `high` for Hydrogen and Neon).
+   `thinking_level`. Hydrogen, Neon, and Helium preserve native `xhigh` and map
+   `max` to `xhigh`. Helium's native `minimal` level is not exposed in Codelia's
+   canonical `model.reasoning` enum (`low|medium|high|xhigh|max`). Carbon and
+   Argon map `xhigh|max` to `high`. Log a diagnostic when a fallback occurs.
+   Omit the parameter when effort is unset so Google uses its default (`medium`
+   for Carbon and Argon, `high` for Hydrogen, Neon, and Helium).
    Do not send deprecated
    `thinking_budget`, `temperature`, `top_p`, `top_k`, or `candidate_count`.
-   For Gemini 4 chat models, reserve synchronous output inside the unified context (a
+   For Gemini 4 and Helium chat models, reserve synchronous output inside the unified context (a
    conservative 983,040 input tokens reserves 65,536 output). Output budget
    covers thoughts and visible output together.
    [Argon](https://ai.google.dev/gemini-api/docs/latest-model),
@@ -190,7 +200,7 @@ and provider-reported effective model separately when available.
    with `fast: true` runs at the displayed `fast:off` setting. Ultrafast remains
    an error.
 
-Gemini 4 output above 65,536 requires a separate long-decode execution path;
+Gemini 4 and Helium output above 65,536 requires a separate long-decode execution path;
 Codelia keeps synchronous output capped at 65,536 with automatic continuation
 disabled. Background execution requires server storage and remains outside
 the stateless chat boundary.

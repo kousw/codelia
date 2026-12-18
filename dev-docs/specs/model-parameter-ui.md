@@ -59,9 +59,9 @@ are included in the output total used for generation speed.
 ### 3.3 Google model-specific mapping
 
 - Preserve explicit `low|medium|high` as `thinking_level` for all registered Google models.
-- Hydrogen and Neon accept native `xhigh`. Canonical `max` maps to `xhigh`.
+- Hydrogen, Neon, and Helium accept native `xhigh`. Canonical `max` maps to `xhigh`. Helium also supports native `minimal` in the Gemini API, which is not exposed in Codelia's canonical `model.reasoning` enum (`low|medium|high|xhigh|max`).
 - Carbon and Argon map `xhigh|max` to `high` with fallback logging.
-- Unset reasoning omits the API field so model defaults remain effective (Carbon and Argon `medium`, Hydrogen and Neon `high`).
+- Unset reasoning omits the API field so model defaults remain effective (Carbon and Argon `medium`, Hydrogen, Neon, and Helium `high`).
 
 ### 3.4 Anthropic model-specific mapping
 
