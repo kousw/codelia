@@ -195,6 +195,28 @@ test.each([
 	],
 	[
 		"anthropic",
+		"claude-opus-5-6",
+		undefined,
+		false,
+		{
+			thinking: { type: "adaptive", display: "summarized" },
+			output_config: { effort: "medium" },
+			max_tokens: 128_000,
+		},
+	],
+	[
+		"anthropic",
+		"claude-sonnet-5-6",
+		"xhigh",
+		false,
+		{
+			thinking: { type: "adaptive", display: "summarized" },
+			output_config: { effort: "xhigh" },
+			max_tokens: 128_000,
+		},
+	],
+	[
+		"anthropic",
 		"claude-sonnet-5-5",
 		"xhigh",
 		false,

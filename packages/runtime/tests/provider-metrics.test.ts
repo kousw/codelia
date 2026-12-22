@@ -267,6 +267,140 @@ test.each([
 	},
 );
 
+test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+	"%s measures a delayed thinking summary and tool call through the SDK",
+	async (model) => {
+		const events = [
+			{
+				type: "message_start",
+				message: {
+					id: "msg-1",
+					type: "message",
+					role: "assistant",
+					model,
+					content: [],
+					stop_reason: null,
+					stop_sequence: null,
+					usage: {
+						input_tokens: 10,
+						cache_read_input_tokens: 40,
+						cache_creation_input_tokens: 5,
+						output_tokens: 0,
+					},
+				},
+			},
+			{
+				type: "content_block_start",
+				index: 0,
+				content_block: { type: "thinking", thinking: "", signature: "" },
+			},
+			{
+				type: "content_block_delta",
+				index: 0,
+				delta: { type: "thinking_delta", thinking: "" },
+			},
+			{
+				type: "content_block_delta",
+				index: 0,
+				delta: { type: "thinking_delta", thinking: "summary" },
+			},
+			{
+				type: "content_block_delta",
+				index: 0,
+				delta: { type: "signature_delta", signature: "signed" },
+			},
+			{ type: "content_block_stop", index: 0 },
+			{
+				type: "content_block_start",
+				index: 1,
+				content_block: {
+					type: "tool_use",
+					id: "call",
+					name: "lookup",
+					input: {},
+				},
+			},
+			{
+				type: "content_block_delta",
+				index: 1,
+				delta: { type: "input_json_delta", partial_json: '{"id":1}' },
+			},
+			{ type: "content_block_stop", index: 1 },
+			{
+				type: "message_delta",
+				delta: { stop_reason: "tool_use", stop_sequence: null },
+				usage: { output_tokens: 100 },
+			},
+			{ type: "message_stop" },
+		];
+		let now = 0;
+		const clock = spyOn(performance, "now").mockImplementation(() => now);
+		try {
+			const chat = new ChatAnthropic({
+				model,
+				clientOptions: {
+					apiKey: "fixture",
+					fetch: Object.assign(
+						async () => {
+							now = 4000;
+							return new Response(
+								events
+									.map(
+										(event) =>
+											`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+									)
+									.join(""),
+								{ headers: { "content-type": "text/event-stream" } },
+							);
+						},
+						{ preconnect: fetch.preconnect },
+					),
+				},
+			});
+			const deltas: string[] = [];
+			const output = await chat.ainvoke({
+				messages: [{ role: "user", content: "lookup" }],
+				onDelta: (delta) => {
+					deltas.push(delta.delta);
+					now += 500;
+				},
+			});
+			expect(deltas).toEqual(["summary"]);
+			expect(output.messages).toMatchObject([
+				{ role: "reasoning", raw_item: { signature: "signed" } },
+				{
+					role: "assistant",
+					tool_calls: [
+						{ id: "call", function: { name: "lookup", arguments: '{"id":1}' } },
+					],
+				},
+			]);
+			expect(output.usage).toMatchObject({
+				model,
+				input_tokens: 55,
+				input_cached_tokens: 40,
+				input_cache_creation_tokens: 5,
+				output_tokens: 100,
+				total_tokens: 155,
+			});
+			expect(
+				buildRunMetrics({
+					type: "llm.response",
+					run_id: "fixture",
+					seq: 1,
+					ts: "2026-12-21T00:00:00Z",
+					output,
+				}),
+			).toMatchObject({
+				timing: { time_to_first_token_ms: 4000, generation_duration_ms: 500 },
+				output_tokens_per_second: 200,
+			});
+		} finally {
+			clock.mockRestore();
+		}
+	},
+);
+
 test.each([
 	"text",
 	"tool",

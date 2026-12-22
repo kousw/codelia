@@ -56,7 +56,25 @@ describe("resolveProviderModelId", () => {
 		});
 	});
 
+	test("keeps Claude 5.6 opt-in with the existing Anthropic default", () => {
+		const registry = createModelRegistry(ANTHROPIC_MODELS);
+		expect(resolveModel(registry, "default", "anthropic")?.id).toBe(
+			"claude-sonnet-4-5",
+		);
+		for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+			expect(resolveModel(registry, id, "anthropic")).toMatchObject({
+				id,
+				supportsVision: true,
+				supportsTools: true,
+				supportsReasoning: true,
+				supportsFast: false,
+			});
+		}
+	});
+
 	test.each([
+		["claude-opus-5-6", false],
+		["claude-sonnet-5-6", false],
 		["claude-fable-5-2", true],
 		["claude-fable-5-1", false],
 		["claude-opus-5-5", true],
@@ -65,6 +83,7 @@ describe("resolveProviderModelId", () => {
 		const registry = createModelRegistry(ANTHROPIC_MODELS);
 		expect(resolveModel(registry, id, "anthropic")).toMatchObject({
 			id,
+			supportsVision: true,
 			contextWindow: 1_000_000,
 			maxInputTokens: 1_000_000,
 			maxOutputTokens: 128_000,

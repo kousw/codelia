@@ -83,6 +83,7 @@ The Anthropic table must include all ids from `packages/core/src/models/anthropi
 - `claude-fable-5-1`
 - `claude-fable-5-2`
 - `claude-fable-5`
+- `claude-opus-5-6`
 - `claude-opus-5-5`
 - `claude-opus-5`
 - `claude-opus-4-8`
@@ -90,10 +91,13 @@ The Anthropic table must include all ids from `packages/core/src/models/anthropi
 - `claude-opus-4-6`
 - `claude-opus-4-5`
 - `claude-opus-4-5-20251201`
+- `claude-sonnet-5-6`
+- `claude-sonnet-5-5`
 - `claude-sonnet-5`
 - `claude-sonnet-4-6`
 - `claude-sonnet-4-5`
 - `claude-sonnet-4-5-20250929`
+- `claude-haiku-5-5`
 - `claude-haiku-4-5`
 - `claude-haiku-4-5-20250929`
 
@@ -116,7 +120,7 @@ Default behavior for unknown Anthropic ids:
 Anthropic model entries select preset ids per level. This is where model-by-model tuning happens.
 Adaptive-thinking models with native support keep provider `xhigh` and `max` distinct. Claude Opus 4.5 uses manual extended thinking, so canonical `max` falls back to `xhigh` and does not emit `output_config.effort`.
 Claude Fable 5 supports all five effort levels and uses adaptive thinking for every request; Codelia sends the selected native effort and never falls it back.
-Claude Fable 5.2 / 5.1, Opus 5.5, and Sonnet 5 also support all five levels with native adaptive thinking in Codelia.
+Claude Fable 5.2 / 5.1, Opus 5.6 / 5.5, Sonnet 5.6 / 5.5 / 5, and Haiku 5.5 also support all five levels with native adaptive thinking in Codelia.
 
 ## 5. TUI behavior
 
