@@ -270,69 +270,94 @@ test.each([
 test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
 	"%s measures a delayed thinking summary and tool call through the SDK",
 	async (model) => {
-		const events = [
+		const timeline: Array<{ at: number; event: Record<string, unknown> }> = [
 			{
-				type: "message_start",
-				message: {
-					id: "msg-1",
-					type: "message",
-					role: "assistant",
-					model,
-					content: [],
-					stop_reason: null,
-					stop_sequence: null,
-					usage: {
-						input_tokens: 10,
-						cache_read_input_tokens: 40,
-						cache_creation_input_tokens: 5,
-						output_tokens: 0,
+				at: 1000,
+				event: {
+					type: "message_start",
+					message: {
+						id: "msg-1",
+						type: "message",
+						role: "assistant",
+						model,
+						content: [],
+						stop_reason: null,
+						stop_sequence: null,
+						usage: {
+							input_tokens: 10,
+							cache_read_input_tokens: 40,
+							cache_creation_input_tokens: 5,
+							output_tokens: 0,
+						},
 					},
 				},
 			},
 			{
-				type: "content_block_start",
-				index: 0,
-				content_block: { type: "thinking", thinking: "", signature: "" },
-			},
-			{
-				type: "content_block_delta",
-				index: 0,
-				delta: { type: "thinking_delta", thinking: "" },
-			},
-			{
-				type: "content_block_delta",
-				index: 0,
-				delta: { type: "thinking_delta", thinking: "summary" },
-			},
-			{
-				type: "content_block_delta",
-				index: 0,
-				delta: { type: "signature_delta", signature: "signed" },
-			},
-			{ type: "content_block_stop", index: 0 },
-			{
-				type: "content_block_start",
-				index: 1,
-				content_block: {
-					type: "tool_use",
-					id: "call",
-					name: "lookup",
-					input: {},
+				at: 1500,
+				event: {
+					type: "content_block_start",
+					index: 0,
+					content_block: { type: "thinking", thinking: "", signature: "" },
 				},
 			},
 			{
-				type: "content_block_delta",
-				index: 1,
-				delta: { type: "input_json_delta", partial_json: '{"id":1}' },
+				at: 2000,
+				event: {
+					type: "content_block_delta",
+					index: 0,
+					delta: { type: "thinking_delta", thinking: "" },
+				},
 			},
-			{ type: "content_block_stop", index: 1 },
 			{
-				type: "message_delta",
-				delta: { stop_reason: "tool_use", stop_sequence: null },
-				usage: { output_tokens: 100 },
+				at: 4000,
+				event: {
+					type: "content_block_delta",
+					index: 0,
+					delta: { type: "thinking_delta", thinking: "summary" },
+				},
 			},
-			{ type: "message_stop" },
+			{
+				at: 4200,
+				event: {
+					type: "content_block_delta",
+					index: 0,
+					delta: { type: "signature_delta", signature: "signed" },
+				},
+			},
+			{ at: 4250, event: { type: "content_block_stop", index: 0 } },
+			{
+				at: 4300,
+				event: {
+					type: "content_block_start",
+					index: 1,
+					content_block: {
+						type: "tool_use",
+						id: "call",
+						name: "lookup",
+						input: {},
+					},
+				},
+			},
+			{
+				at: 4400,
+				event: {
+					type: "content_block_delta",
+					index: 1,
+					delta: { type: "input_json_delta", partial_json: '{"id":1}' },
+				},
+			},
+			{ at: 4450, event: { type: "content_block_stop", index: 1 } },
+			{
+				at: 4480,
+				event: {
+					type: "message_delta",
+					delta: { stop_reason: "tool_use", stop_sequence: null },
+					usage: { output_tokens: 100 },
+				},
+			},
+			{ at: 4500, event: { type: "message_stop" } },
 		];
+		const encoder = new TextEncoder();
 		let now = 0;
 		const clock = spyOn(performance, "now").mockImplementation(() => now);
 		try {
@@ -342,14 +367,27 @@ test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
 					apiKey: "fixture",
 					fetch: Object.assign(
 						async () => {
-							now = 4000;
+							let index = 0;
 							return new Response(
-								events
-									.map(
-										(event) =>
-											`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
-									)
-									.join(""),
+								new ReadableStream<Uint8Array>({
+									async pull(controller) {
+										if (index > 0) {
+											await new Promise((resolve) => setTimeout(resolve, 0));
+										}
+										const step = timeline[index++];
+										if (!step) {
+											now = 9000;
+											controller.close();
+											return;
+										}
+										now = step.at;
+										controller.enqueue(
+											encoder.encode(
+												`event: ${step.event.type}\ndata: ${JSON.stringify(step.event)}\n\n`,
+											),
+										);
+									},
+								}),
 								{ headers: { "content-type": "text/event-stream" } },
 							);
 						},
@@ -362,7 +400,6 @@ test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
 				messages: [{ role: "user", content: "lookup" }],
 				onDelta: (delta) => {
 					deltas.push(delta.delta);
-					now += 500;
 				},
 			});
 			expect(deltas).toEqual(["summary"]);
