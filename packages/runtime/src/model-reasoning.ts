@@ -139,42 +139,26 @@ const ANTHROPIC_OUTPUT_EFFORT_WITHOUT_XHIGH = {
 	Record<CanonicalReasoningLevel, AnthropicOutputEffort>
 >;
 
+const ANTHROPIC_FULL_EFFORT_PROFILE: AnthropicReasoningModelProfile = {
+	supportedLevels: ["low", "medium", "high", "xhigh", "max"],
+	budgetPresetByLevel: {
+		low: "reasoning_low",
+		medium: "reasoning_medium",
+		high: "reasoning_high",
+		xhigh: "reasoning_xhigh",
+		max: "reasoning_xhigh",
+	},
+	outputEffortByLevel: ANTHROPIC_OUTPUT_EFFORT_ALL,
+};
+
 const ANTHROPIC_REASONING_MODEL_TABLE: Readonly<
 	Record<string, AnthropicReasoningModelProfile>
 > = {
-	"claude-fable-5-2": {
-		supportedLevels: ["low", "medium", "high", "xhigh", "max"],
-		budgetPresetByLevel: {
-			low: "reasoning_low",
-			medium: "reasoning_medium",
-			high: "reasoning_high",
-			xhigh: "reasoning_xhigh",
-			max: "reasoning_xhigh",
-		},
-		outputEffortByLevel: ANTHROPIC_OUTPUT_EFFORT_ALL,
-	},
-	"claude-sonnet-5-5": {
-		supportedLevels: ["low", "medium", "high", "xhigh", "max"],
-		budgetPresetByLevel: {
-			low: "reasoning_low",
-			medium: "reasoning_medium",
-			high: "reasoning_high",
-			xhigh: "reasoning_xhigh",
-			max: "reasoning_xhigh",
-		},
-		outputEffortByLevel: ANTHROPIC_OUTPUT_EFFORT_ALL,
-	},
-	"claude-haiku-5-5": {
-		supportedLevels: ["low", "medium", "high", "xhigh", "max"],
-		budgetPresetByLevel: {
-			low: "reasoning_low",
-			medium: "reasoning_medium",
-			high: "reasoning_high",
-			xhigh: "reasoning_xhigh",
-			max: "reasoning_xhigh",
-		},
-		outputEffortByLevel: ANTHROPIC_OUTPUT_EFFORT_ALL,
-	},
+	"claude-opus-5-6": ANTHROPIC_FULL_EFFORT_PROFILE,
+	"claude-sonnet-5-6": ANTHROPIC_FULL_EFFORT_PROFILE,
+	"claude-fable-5-2": ANTHROPIC_FULL_EFFORT_PROFILE,
+	"claude-sonnet-5-5": ANTHROPIC_FULL_EFFORT_PROFILE,
+	"claude-haiku-5-5": ANTHROPIC_FULL_EFFORT_PROFILE,
 	"claude-fable-5-1": {
 		supportedLevels: ["low", "medium", "high", "xhigh", "max"],
 		budgetPresetByLevel: {
@@ -327,6 +311,8 @@ const ANTHROPIC_REASONING_MODEL_TABLE: Readonly<
 };
 
 const ANTHROPIC_ADAPTIVE_THINKING_MODELS = new Set<string>([
+	"claude-opus-5-6",
+	"claude-sonnet-5-6",
 	"claude-fable-5-2",
 	"claude-sonnet-5-5",
 	"claude-haiku-5-5",

@@ -7,10 +7,29 @@ import type { BaseMessage } from "../../types/llm";
 
 const PREFIX_KEY = "codelia_anthropic_prefix_sha256";
 
-export const usesBoundThinking = (model: string): boolean =>
-	model === "claude-sonnet-5-5" ||
-	model === "claude-haiku-5-5" ||
-	model === "claude-fable-5-2";
+type BoundThinkingProfile = {
+	label: string;
+	supportsFast?: boolean;
+	allowsForcedTools?: boolean;
+	allowsDisabledThinking?: boolean;
+};
+
+const boundModels = new Map<string, BoundThinkingProfile>([
+	["claude-opus-5-6", { label: "Claude Opus 5.6" }],
+	["claude-sonnet-5-6", { label: "Claude Sonnet 5.6" }],
+	["claude-sonnet-5-5", { label: "Claude Sonnet 5.5" }],
+	[
+		"claude-haiku-5-5",
+		{
+			label: "Claude Haiku 5.5",
+			allowsForcedTools: true,
+			allowsDisabledThinking: true,
+		},
+	],
+	["claude-fable-5-2", { label: "Claude Fable 5.2", supportsFast: true }],
+]);
+
+export const boundThinkingProfile = (model: string) => boundModels.get(model);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null;

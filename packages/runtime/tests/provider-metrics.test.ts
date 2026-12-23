@@ -267,6 +267,177 @@ test.each([
 	},
 );
 
+test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+	"%s measures a delayed thinking summary and tool call through the SDK",
+	async (model) => {
+		const timeline: Array<{ at: number; event: Record<string, unknown> }> = [
+			{
+				at: 1000,
+				event: {
+					type: "message_start",
+					message: {
+						id: "msg-1",
+						type: "message",
+						role: "assistant",
+						model,
+						content: [],
+						stop_reason: null,
+						stop_sequence: null,
+						usage: {
+							input_tokens: 10,
+							cache_read_input_tokens: 40,
+							cache_creation_input_tokens: 5,
+							output_tokens: 0,
+						},
+					},
+				},
+			},
+			{
+				at: 1500,
+				event: {
+					type: "content_block_start",
+					index: 0,
+					content_block: { type: "thinking", thinking: "", signature: "" },
+				},
+			},
+			{
+				at: 2000,
+				event: {
+					type: "content_block_delta",
+					index: 0,
+					delta: { type: "thinking_delta", thinking: "" },
+				},
+			},
+			{
+				at: 4000,
+				event: {
+					type: "content_block_delta",
+					index: 0,
+					delta: { type: "thinking_delta", thinking: "summary" },
+				},
+			},
+			{
+				at: 4200,
+				event: {
+					type: "content_block_delta",
+					index: 0,
+					delta: { type: "signature_delta", signature: "signed" },
+				},
+			},
+			{ at: 4250, event: { type: "content_block_stop", index: 0 } },
+			{
+				at: 4300,
+				event: {
+					type: "content_block_start",
+					index: 1,
+					content_block: {
+						type: "tool_use",
+						id: "call",
+						name: "lookup",
+						input: {},
+					},
+				},
+			},
+			{
+				at: 4400,
+				event: {
+					type: "content_block_delta",
+					index: 1,
+					delta: { type: "input_json_delta", partial_json: '{"id":1}' },
+				},
+			},
+			{ at: 4450, event: { type: "content_block_stop", index: 1 } },
+			{
+				at: 4480,
+				event: {
+					type: "message_delta",
+					delta: { stop_reason: "tool_use", stop_sequence: null },
+					usage: { output_tokens: 100 },
+				},
+			},
+			{ at: 4500, event: { type: "message_stop" } },
+		];
+		const encoder = new TextEncoder();
+		let now = 0;
+		const clock = spyOn(performance, "now").mockImplementation(() => now);
+		try {
+			const chat = new ChatAnthropic({
+				model,
+				clientOptions: {
+					apiKey: "fixture",
+					fetch: Object.assign(
+						async () => {
+							let index = 0;
+							return new Response(
+								new ReadableStream<Uint8Array>({
+									async pull(controller) {
+										if (index > 0) {
+											await new Promise((resolve) => setTimeout(resolve, 0));
+										}
+										const step = timeline[index++];
+										if (!step) {
+											now = 9000;
+											controller.close();
+											return;
+										}
+										now = step.at;
+										controller.enqueue(
+											encoder.encode(
+												`event: ${step.event.type}\ndata: ${JSON.stringify(step.event)}\n\n`,
+											),
+										);
+									},
+								}),
+								{ headers: { "content-type": "text/event-stream" } },
+							);
+						},
+						{ preconnect: fetch.preconnect },
+					),
+				},
+			});
+			const deltas: string[] = [];
+			const output = await chat.ainvoke({
+				messages: [{ role: "user", content: "lookup" }],
+				onDelta: (delta) => {
+					deltas.push(delta.delta);
+				},
+			});
+			expect(deltas).toEqual(["summary"]);
+			expect(output.messages).toMatchObject([
+				{ role: "reasoning", raw_item: { signature: "signed" } },
+				{
+					role: "assistant",
+					tool_calls: [
+						{ id: "call", function: { name: "lookup", arguments: '{"id":1}' } },
+					],
+				},
+			]);
+			expect(output.usage).toMatchObject({
+				model,
+				input_tokens: 55,
+				input_cached_tokens: 40,
+				input_cache_creation_tokens: 5,
+				output_tokens: 100,
+				total_tokens: 155,
+			});
+			expect(
+				buildRunMetrics({
+					type: "llm.response",
+					run_id: "fixture",
+					seq: 1,
+					ts: "2026-12-21T00:00:00Z",
+					output,
+				}),
+			).toMatchObject({
+				timing: { time_to_first_token_ms: 4000, generation_duration_ms: 500 },
+				output_tokens_per_second: 200,
+			});
+		} finally {
+			clock.mockRestore();
+		}
+	},
+);
+
 test.each([
 	"text",
 	"tool",

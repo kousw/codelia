@@ -106,21 +106,23 @@ describe("model fast mode resolution", () => {
 		).toEqual({ enabled: false });
 	});
 
-	test.each(["claude-sonnet-5-5", "claude-haiku-5-5"])(
-		"does not enable Fast for %s",
-		(model) => {
-			expect(
-				resolveFastMode({ provider: "anthropic", model, requested: true }),
-			).toEqual({ enabled: false });
-			expect(() =>
-				resolveFastMode({
-					provider: "anthropic",
-					model,
-					requested: "ultrafast",
-				}),
-			).toThrow("Ultrafast requires OpenAI");
-		},
-	);
+	test.each([
+		"claude-opus-5-6",
+		"claude-sonnet-5-6",
+		"claude-sonnet-5-5",
+		"claude-haiku-5-5",
+	])("does not enable Fast for %s", (model) => {
+		expect(
+			resolveFastMode({ provider: "anthropic", model, requested: true }),
+		).toEqual({ enabled: false });
+		expect(() =>
+			resolveFastMode({
+				provider: "anthropic",
+				model,
+				requested: "ultrafast",
+			}),
+		).toThrow("Ultrafast requires OpenAI");
+	});
 
 	test("keeps fast mode disabled when the flag is not requested", () => {
 		expect(

@@ -96,6 +96,8 @@ describe("model.list static providers", () => {
 	});
 
 	test.each([
+		"claude-opus-5-6",
+		"claude-sonnet-5-6",
 		"claude-fable-5-2",
 		"claude-fable-5-1",
 		"claude-opus-5-5",

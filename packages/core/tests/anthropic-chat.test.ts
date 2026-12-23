@@ -380,6 +380,109 @@ describe("ChatAnthropic", () => {
 		).toBe(true);
 	});
 
+	test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+		"%s discards earlier tool calls on streamed schema failure without retry",
+		async (model) => {
+			let calls = 0;
+			const events = [
+				{
+					type: "message_start",
+					message: {
+						...buildMockMessage(),
+						model,
+						content: [],
+						stop_reason: null,
+					},
+				},
+				{
+					type: "content_block_start",
+					index: 0,
+					content_block: {
+						type: "tool_use",
+						id: "first",
+						name: "lookup",
+						input: {},
+					},
+				},
+				{ type: "content_block_stop", index: 0 },
+				{
+					type: "content_block_start",
+					index: 1,
+					content_block: {
+						type: "tool_use",
+						id: "partial",
+						name: "lookup",
+						input: {},
+					},
+				},
+				{
+					type: "content_block_delta",
+					index: 1,
+					delta: { type: "input_json_delta", partial_json: '{"private":' },
+				},
+				{
+					type: "message_delta",
+					delta: {
+						stop_reason: "schema_enforcement_failed",
+						stop_sequence: null,
+					},
+					usage: { output_tokens: 15 },
+				},
+				{ type: "message_stop" },
+			];
+			const chat = new ChatAnthropic({
+				model,
+				clientOptions: {
+					apiKey: "test-key",
+					fetch: Object.assign(
+						async () => {
+							calls++;
+							return new Response(
+								events
+									.map(
+										(event) =>
+											`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+									)
+									.join(""),
+								{ headers: { "content-type": "text/event-stream" } },
+							);
+						},
+						{ preconnect: fetch.preconnect },
+					),
+				},
+			});
+			await expect(
+				chat.ainvoke({ messages: [{ role: "user", content: "start" }] }),
+			).rejects.toMatchObject({
+				failure: {
+					provider: "anthropic",
+					retryable: false,
+					safeMessage: expect.stringContaining("schema_enforcement_failed"),
+				},
+			});
+			expect(calls).toBe(1);
+		},
+	);
+
+	test("rejects a schema failure reported only by finalMessage", async () => {
+		const client = streamingMockClient({
+			messages: {
+				create: async () => ({
+					...buildMockMessage(),
+					stop_reason: "schema_enforcement_failed",
+					content: [],
+				}),
+			},
+		});
+		const chat = new ChatAnthropic({
+			client: client as never,
+			model: "claude-sonnet-5-6",
+		});
+		await expect(
+			chat.ainvoke({ messages: [{ role: "user", content: "start" }] }),
+		).rejects.toThrow("schema_enforcement_failed");
+	});
+
 	test("surfaces Fable refusal details and discards partial output", async () => {
 		const mockClient = {
 			messages: {
@@ -545,6 +648,8 @@ describe("ChatAnthropic", () => {
 });
 
 describe("Claude prefix-bound thinking", () => {
+	const claude56 = ["claude-opus-5-6", "claude-sonnet-5-6"];
+	const adaptiveOnly = [...claude56, "claude-sonnet-5-5", "claude-fable-5-2"];
 	const tools = [
 		{
 			type: "function",
@@ -615,7 +720,7 @@ describe("Claude prefix-bound thinking", () => {
 					),
 		);
 
-	test.each(["claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"])(
+	test.each([...adaptiveOnly, "claude-haiku-5-5"])(
 		"%s replays signed blocks in exact order after durable resume",
 		async (model) => {
 			const { chat, requests, responses } = makeClient(model);
@@ -657,11 +762,8 @@ describe("Claude prefix-bound thinking", () => {
 			"tool-result",
 			"assistant-text",
 			"thinking-gap",
-		].flatMap((edit) =>
-			["claude-sonnet-5-5", "claude-fable-5-2"].map(
-				(model) => [edit, model] as const,
-			),
-		),
+			"compaction",
+		].flatMap((edit) => adaptiveOnly.map((model) => [edit, model] as const)),
 	)(
 		"removes invalid reasoning after a %s edit on %s and preserves new reasoning",
 		async (edit, model) => {
@@ -675,6 +777,11 @@ describe("Claude prefix-bound thinking", () => {
 			const second = await chat.ainvoke({ messages, tools });
 			messages.push(...second.messages, result(2));
 			let currentTools = tools;
+			if (edit === "compaction") {
+				// Replace the first turn, retaining the later tool exchange.
+				const lastTurn = messages.indexOf(second.messages[0]);
+				messages.splice(1, lastTurn - 1, { role: "user", content: "summary" });
+			}
 			if (edit === "system")
 				messages[0] = { role: "system", content: "changed" };
 			if (edit === "user") messages[1] = { role: "user", content: "changed" };
@@ -704,8 +811,15 @@ describe("Claude prefix-bound thinking", () => {
 						block.type === "thinking" && block.signature === "signature-2",
 				),
 			).toBe(false);
-			if (["system", "tools", "user", "thinking-gap"].includes(edit))
+			if (
+				["system", "tools", "user", "thinking-gap", "compaction"].includes(edit)
+			)
 				expect(sentThinking(requests[2])).toHaveLength(0);
+			if (edit === "tool-result" || edit === "assistant-text") {
+				expect(sentThinking(requests[2])[0]).toMatchObject({
+					signature: "signature-1",
+				});
+			}
 			messages.push(...third.messages, result(3));
 			await chat.ainvoke({ messages, tools: currentTools });
 			expect(
@@ -725,9 +839,7 @@ describe("Claude prefix-bound thinking", () => {
 
 	test.each(
 		["required", "lookup"].flatMap((toolChoice) =>
-			["claude-sonnet-5-5", "claude-fable-5-2"].map(
-				(model) => [toolChoice, model] as const,
-			),
+			adaptiveOnly.map((model) => [toolChoice, model] as const),
 		),
 	)(
 		"rejects forced tool choice before transport (%j, %s)",
@@ -770,11 +882,11 @@ describe("Claude prefix-bound thinking", () => {
 		const { chat, requests } = makeClient("claude-haiku-5-5");
 		await expect(
 			chat.ainvoke({ messages: [{ role: "user", content: "start" }], options }),
-		).rejects.toThrow("Claude Sonnet/Haiku 5.5");
+		).rejects.toThrow("Claude Haiku 5.5");
 		expect(requests).toHaveLength(0);
 	});
 
-	test.each(["claude-sonnet-5-5", "claude-fable-5-2"])(
+	test.each(adaptiveOnly)(
 		"%s rejects assistant prefill and drops unbound foreign reasoning",
 		async (model) => {
 			const { chat, requests } = makeClient(model);
@@ -829,6 +941,52 @@ describe("Claude prefix-bound thinking", () => {
 				}),
 			).rejects.toThrow("Claude Fable 5.2");
 			expect(requests).toHaveLength(0);
+		},
+	);
+
+	test.each(claude56)(
+		"%s rejects incompatible settings before transport",
+		async (model) => {
+			const { chat, requests } = makeClient(model);
+			for (const options of [
+				{ temperature: 0 },
+				{ top_k: 1 },
+				{ top_p: 0.5 },
+				{ thinking: { type: "enabled", budget_tokens: 1024 } },
+				{ thinking: { type: "disabled" } },
+				{ speed: "fast" },
+			] as const) {
+				await expect(
+					chat.ainvoke({
+						messages: [{ role: "user", content: "start" }],
+						options,
+					}),
+				).rejects.toMatchObject({
+					failure: { retryable: false, kind: "validation" },
+				});
+			}
+			expect(requests).toHaveLength(0);
+		},
+	);
+
+	test.each(claude56)(
+		"%s honors omitted display and auto or no tools",
+		async (model) => {
+			const { chat, requests } = makeClient(model);
+			for (const toolChoice of ["auto", "none"] as const) {
+				await chat.ainvoke({
+					messages: [{ role: "user", content: "start" }],
+					tools,
+					toolChoice,
+					options: { thinking: { type: "adaptive", display: "omitted" } },
+				});
+			}
+			expect(requests[0]).toMatchObject({
+				thinking: { type: "adaptive", display: "omitted" },
+				tool_choice: { type: "auto" },
+			});
+			expect(requests[1]?.tools).toBeUndefined();
+			expect(requests[1]?.tool_choice).toBeUndefined();
 		},
 	);
 

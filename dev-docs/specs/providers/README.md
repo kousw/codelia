@@ -3,13 +3,13 @@
 This document is a specification that aligns providers (OpenAI / Anthropic / Gemini / DeepSeek / OpenRouter / Moonshot / Z.ai / xAI) into a "common interface".
 The goal is to make the Agent loop unaware of provider differences.
 
-Implementation status (as of 2026-11-28):
+## Implementation status
 - Implemented connectors: OpenAI (`ChatOpenAI`), Anthropic (`ChatAnthropic`), OpenRouter (`ChatOpenRouter`), Google (`ChatGoogle`), DeepSeek (`ChatDeepSeek`), Moonshot (`ChatMoonshot`), Z.ai (`ChatZai`), xAI (`ChatXai`), plus configured named HTTP Responses endpoints (`ChatResponses`).
 - Configured named HTTP Responses endpoints: [Named Responses endpoints](./responses-endpoints.md).
 - DeepSeek uses stateless Responses with API-key auth; only Flash and V4-Pro are registered. See [DeepSeek provider](./deepseek-provider.md).
 - Google Interactions chat/function calling and custom image adapters are fixture-tested and partially live verified; see [Google provider contract](./google-provider.md).
 - OpenRouter behavior details: [OpenRouter provider](./openrouter.md).
-- Anthropic Sonnet/Haiku 5.5 contracts and signed replay: [Anthropic provider](./anthropic-provider.md).
+- The [Anthropic provider](./anthropic-provider.md) covers Claude model selection, signed thinking and schema failures.
 - Moonshot implementation details: [Moonshot provider](./moonshot-provider.md).
 - Z.ai implementation details: [Z.ai provider](./zai-provider.md).
 - xAI implementation details: [xAI provider](./xai-provider.md).

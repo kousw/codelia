@@ -32,8 +32,8 @@ import {
 } from "./serializer";
 import {
 	bindResponseThinking,
+	boundThinkingProfile,
 	filterBoundThinking,
-	usesBoundThinking,
 } from "./thinking";
 
 /**
@@ -76,6 +76,16 @@ const DEFAULT_PROMPT_CACHE_CONTROL: CacheControlEphemeral = {
 	type: "ephemeral",
 };
 const FAST_MODE_BETA = "fast-mode-2026-02-01" as const;
+
+// The SDK can report a new stop reason before adding it to its type union.
+const checkStopReason = (reason: string | null): void => {
+	if (reason === "schema_enforcement_failed") {
+		throw createProviderValidationError(
+			PROVIDER_NAME,
+			"Claude returned schema_enforcement_failed. Output and tool calls were discarded. Check the prompt and schema before retrying.",
+		);
+	}
+};
 
 export type AnthropicOutputEffort =
 	| NonNullable<OutputConfig["effort"]>
@@ -169,10 +179,10 @@ export class ChatAnthropic
 			onDelta,
 		} = input;
 		const requestModel = model ?? this.model;
-		const boundThinking = usesBoundThinking(requestModel);
+		const profile = boundThinkingProfile(requestModel);
 		const { system, messages: anthropicMessages } = toAnthropicMessages(
 			messages,
-			{ replayThinking: boundThinking },
+			{ replayThinking: !!profile },
 		);
 		const enableTools = toolChoice !== "none";
 		const tools = enableTools ? toAnthropicTools(toolDefs) : undefined;
@@ -194,13 +204,15 @@ export class ChatAnthropic
 			...(tools ? { tools } : {}),
 			...(tool_choice ? { tool_choice } : {}),
 		};
-		if (boundThinking) {
-			const fable52 = requestModel === "claude-fable-5-2";
-			const label = fable52 ? "Claude Fable 5.2" : "Claude Sonnet/Haiku 5.5";
-			if (!fable52 && (this.fastMode || request.speed === "fast")) {
+		if (profile) {
+			const { label } = profile;
+			if (
+				!profile.supportsFast &&
+				(this.fastMode || request.speed === "fast")
+			) {
 				throw createProviderValidationError(
 					PROVIDER_NAME,
-					"Claude Sonnet/Haiku 5.5 do not support Fast mode.",
+					`${label} requests do not support Fast mode on the Claude API.`,
 				);
 			}
 			if (
@@ -220,21 +232,22 @@ export class ChatAnthropic
 				);
 			}
 			if (
-				(requestModel === "claude-sonnet-5-5" || fable52) &&
+				!profile.allowsForcedTools &&
 				(tool_choice?.type === "any" || tool_choice?.type === "tool")
 			) {
 				throw createProviderValidationError(
 					PROVIDER_NAME,
-					`${fable52 ? "Claude Fable 5.2" : "Claude Sonnet 5.5"} does not support required or named tool choice. Use auto tool choice.`,
+					`${label} does not support required or named tool choice. Use auto tool choice.`,
 				);
 			}
 			if (
-				(requestModel === "claude-sonnet-5-5" || fable52) &&
-				request.thinking?.type === "disabled"
+				!profile.allowsDisabledThinking &&
+				request.thinking &&
+				request.thinking.type !== "adaptive"
 			) {
 				throw createProviderValidationError(
 					PROVIDER_NAME,
-					`${fable52 ? "Claude Fable 5.2" : "Claude Sonnet 5.5"} requires adaptive thinking.`,
+					`${label} requires adaptive thinking.`,
 				);
 			}
 			if (!request.thinking || request.thinking.type === "adaptive") {
@@ -276,20 +289,24 @@ export class ChatAnthropic
 				);
 		const observeDelta = onDelta ? createAnthropicDeltaObserver(onDelta) : null;
 		for await (const event of stream) {
+			// A failed schema can leave an incomplete tool block or unparseable JSON.
+			if (event.type === "message_delta")
+				checkStopReason(event.delta.stop_reason);
 			timing.observeAnthropicEvent(event);
 			observeDelta?.(event);
 		}
 		const response = (await stream.finalMessage()) as unknown as Message;
 		const measuredTiming = timing.finish();
+		checkStopReason(response.stop_reason);
 		await this.debugResponseIfEnabled(response, debugSeq);
 		const completion = toChatInvokeCompletion(response, {
 			reasoning_requested: this.reasoningLevelMeta.requested,
 			reasoning_applied: this.reasoningLevelMeta.applied,
 			reasoning_fallback: this.reasoningLevelMeta.fallbackApplied,
 			reasoning_budget_preset: this.reasoningLevelMeta.budgetPreset,
-			preserveBlocks: boundThinking,
+			preserveBlocks: !!profile,
 		});
-		if (boundThinking)
+		if (profile)
 			bindResponseThinking(request, response.content, completion.messages);
 		return {
 			...completion,

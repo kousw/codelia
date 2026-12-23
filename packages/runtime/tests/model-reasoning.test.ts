@@ -356,6 +356,8 @@ describe("model reasoning mapping", () => {
 
 	test("maps new Claude models to all five native adaptive efforts", () => {
 		for (const model of [
+			"claude-opus-5-6",
+			"claude-sonnet-5-6",
 			"claude-fable-5-2",
 			"claude-sonnet-5-5",
 			"claude-haiku-5-5",
