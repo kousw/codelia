@@ -18,7 +18,7 @@ Current built-in providers:
 - `openrouter` (API key only)
 - `google` (API key only; native Gemini chat and image generation)
 - `deepseek` (API key only; native `deepseek-flash` and `deepseek-v4-pro`)
-- `moonshot` (API key only; native Kimi K3 / K3.1 support)
+- `moonshot` (API key only, native Kimi K3 / K3.1 and opt-in `kimi-k3.2-flash`)
 - `zai` (API key only; native GLM-5.x support)
 - `xai` (API key only; native Grok 4.x Responses API support)
 

@@ -299,8 +299,8 @@ export const createRuntimeModel = async ({
 			resolvedModelName: modelName,
 		};
 	}
-	const requestedReasoning =
-		resolveReasoningEffort(config.reasoning) ?? "medium";
+	const configuredReasoning = resolveReasoningEffort(config.reasoning);
+	const requestedReasoning = configuredReasoning ?? "medium";
 	switch (provider) {
 		case "deepseek": {
 			const llm = new ChatDeepSeek({
@@ -489,7 +489,7 @@ export const createRuntimeModel = async ({
 			const modelName = config.name ?? MOONSHOT_DEFAULT_MODEL;
 			const reasoning = resolveMoonshotReasoning({
 				model: modelName,
-				requested: requestedReasoning,
+				requested: configuredReasoning,
 			});
 			return {
 				llm: new ChatMoonshot({

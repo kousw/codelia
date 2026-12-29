@@ -1,5 +1,6 @@
 import type { ModelReasoningLevel } from "@codelia/shared-types";
 import { stringifyContent } from "../../content/stringify";
+import { MOONSHOT_K3_2_FLASH } from "../../models/moonshot";
 import type {
 	BaseMessage,
 	ChatInvokeCompletion,
@@ -60,7 +61,11 @@ export type MoonshotUsage = {
 	completion_tokens?: number;
 	total_tokens?: number;
 	cached_tokens?: number;
-	prompt_tokens_details?: { cached_tokens?: number } | null;
+	prompt_tokens_details?: {
+		cached_tokens?: number;
+		cache_write_tokens?: number;
+	} | null;
+	completion_tokens_details?: { reasoning_tokens?: number } | null;
 };
 
 export type MoonshotChatCompletionChunk = {
@@ -349,8 +354,9 @@ export function appendMoonshotChatCompletionChunk(
 export function toMoonshotChatInvokeCompletion(
 	accumulator: MoonshotStreamAccumulator,
 	meta: {
+		model?: string;
 		reasoningRequested: ModelReasoningLevel;
-		reasoningApplied?: "low" | "high" | "max";
+		reasoningApplied?: ModelReasoningLevel;
 		reasoningFallback: boolean;
 	},
 ): ChatInvokeCompletion {
@@ -376,7 +382,7 @@ export function toMoonshotChatInvokeCompletion(
 	}
 	return {
 		messages,
-		usage: normalizeUsage(accumulator),
+		usage: normalizeUsage(accumulator, meta.model),
 		stop_reason: accumulator.finishReason ?? null,
 		provider_meta: {
 			response_id: accumulator.id,
@@ -414,6 +420,7 @@ const normalizeNumber = (value: unknown): number =>
 
 const normalizeUsage = (
 	accumulator: MoonshotStreamAccumulator,
+	requestModel?: string,
 ): ChatInvokeUsage | null => {
 	const usage = accumulator.usage;
 	if (!usage) return null;
@@ -421,13 +428,22 @@ const normalizeUsage = (
 	const outputTokens = normalizeNumber(usage.completion_tokens);
 	const rawCachedTokens =
 		usage.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens;
+	const flash = (requestModel ?? accumulator.model) === MOONSHOT_K3_2_FLASH;
+	const cacheWrite = usage.prompt_tokens_details?.cache_write_tokens;
+	const reasoning = usage.completion_tokens_details?.reasoning_tokens;
 	return {
-		model: accumulator.model ?? "",
+		model: accumulator.model ?? (flash ? MOONSHOT_K3_2_FLASH : ""),
 		input_tokens: inputTokens,
 		...(typeof rawCachedTokens === "number"
 			? { input_cached_tokens: normalizeNumber(rawCachedTokens) }
 			: {}),
+		...(flash && typeof cacheWrite === "number"
+			? { input_cache_creation_tokens: normalizeNumber(cacheWrite) }
+			: {}),
 		output_tokens: outputTokens,
+		...(flash && typeof reasoning === "number"
+			? { output_reasoning_tokens: normalizeNumber(reasoning) }
+			: {}),
 		total_tokens:
 			typeof usage.total_tokens === "number"
 				? normalizeNumber(usage.total_tokens)

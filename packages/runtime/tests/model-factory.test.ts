@@ -238,6 +238,27 @@ test.each([
 		},
 	],
 	["xai", "grok-4.7", "xhigh", false, { reasoning: { effort: "xhigh" } }],
+	[
+		"moonshot",
+		"kimi-k3.2-flash",
+		undefined,
+		false,
+		{ reasoning_effort: "max" },
+	],
+	[
+		"moonshot",
+		"kimi-k3.2-flash",
+		"medium",
+		false,
+		{ reasoning_effort: "medium" },
+	],
+	[
+		"moonshot",
+		"kimi-k3.2-flash",
+		"xhigh",
+		false,
+		{ reasoning_effort: "xhigh" },
+	],
 	["moonshot", "kimi-k3.1-pro", "low", false, { reasoning_effort: "low" }],
 	[
 		"moonshot",
@@ -488,8 +509,9 @@ test.each([
 			expect(completion.messages.at(-1)).toMatchObject({ role: "assistant" });
 			if (provider === "moonshot")
 				expect(completion.provider_meta).toMatchObject({
-					reasoning_applied: reasoning,
-					reasoning_effort: reasoning,
+					reasoning_requested: reasoning ?? "max",
+					reasoning_applied: reasoning ?? "max",
+					reasoning_effort: reasoning ?? "max",
 					reasoning_fallback: false,
 				});
 		} finally {

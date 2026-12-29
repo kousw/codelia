@@ -174,5 +174,7 @@ mocked responses. Live Codelia OAuth entitlement and performance are unverified.
 
 - Grok 4.7: low/medium/high/xhigh; max falls back to xhigh. Grok 4.5 remains
   low/medium/high with xhigh/max falling back to high.
+- Kimi K3.2 Flash passes all five levels through unchanged. When no level is
+  configured or inherited, the runtime uses the API default `max`.
 - Kimi K3.1 Pro/Highspeed and GLM-5.3: low/high/max; medium falls back to low and
   xhigh to high. Kimi K3 remains max-only; GLM-5.2 keeps its prior mapping.

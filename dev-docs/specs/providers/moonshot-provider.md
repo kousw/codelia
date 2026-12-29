@@ -1,23 +1,11 @@
 # Moonshot Native Provider Spec
 
 Status: Implemented
-Date: 2026-07-17
-
-## October 2026 model addition (implemented)
-
-`kimi-k3.1-pro` and `kimi-k3.1-pro-highspeed` are selectable with static 1,048,576
-context/input/max-output limits and text/image input. The default remains
-`kimi-k3`. New models accept low/high/max reasoning; runtime maps medium to low
-and xhigh to high. K3 remains max-only. The adapter now sends the resolved effort
-and records the actual applied value, retaining the same complete assistant and
-reasoning replay. Highspeed is an explicit model id, never a silent fallback.
-Live access/performance has not been verified.
-[Official K3.1 Pro contract](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart).
-
+Updated 2026-12-29
 
 ## Goal
 
-Provide native Moonshot API access for Kimi K3 without routing through
+Provide native Moonshot API access for the Kimi K3 family without routing through
 OpenRouter. Core owns the Chat Completions adapter; runtime owns auth, config,
 model selection, onboarding, and static model listing.
 
@@ -30,14 +18,37 @@ model selection, onboarding, and static model listing.
 - Auth: `Authorization: Bearer <MOONSHOT_API_KEY>`
 - Context window: 1,048,576 tokens
 - Maximum `max_completion_tokens`: 1,048,576 (server default: 131,072)
-- Kimi K3 always thinks and currently accepts only
-  `reasoning_effort: "max"`; the K2.x `thinking` field must not be sent.
-- Streaming requests set `stream_options.include_usage=true`, so the terminal
-  chunk emits usage alongside `reasoning_content`, final `content`, and
-  tool-call deltas. Moonshot reports cache hits as `usage.cached_tokens`.
+- All K3 models always think. Send top-level `reasoning_effort` and omit `thinking`.
+- Streaming requests set `stream_options.include_usage=true`. Read the final
+  usage chunk even when `choices` is empty. Cache reads can appear in
+  `usage.cached_tokens` or `usage.prompt_tokens_details.cached_tokens`.
 - Vision input supports `png`, `jpeg`, `webp`, and `gif` images supplied as
   base64 `data:image/...` URLs or existing `ms://<file-id>` references. Public
   HTTP(S) image URLs are not supported.
+
+## Model selection and reasoning
+
+Select `kimi-k3.2-flash` explicitly in `/model moonshot` or set
+`model.provider=moonshot` and `model.name=kimi-k3.2-flash`. All four IDs
+have static 1,048,576-token context, input and maximum output limits.
+The API reduces the completion budget to fit the remaining context.
+
+| Model | Efforts sent by Codelia | Mapping |
+| --- | --- | --- |
+| `kimi-k3.2-flash` | low, medium, high, xhigh, max | Preserve configured or inherited effort. Default to max when unset. |
+| `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` | low, high, max | Map medium to low and xhigh to high. |
+| `kimi-k3` (default) | max | Keep Codelia’s existing max-only behavior. |
+
+For Flash, the adapter accepts `response_format` (including `json_schema`)
+and optional `max_completion_tokens`. It rejects values above 1,048,576 locally
+and leaves the default to the API. It omits fixed fields `temperature` (1),
+`top_p` (0.95), `n` (1), and both presence and frequency penalties (0).
+
+Flash usage includes cache writes from `prompt_tokens_details.cache_write_tokens`
+and reasoning from `completion_tokens_details.reasoning_tokens` when reported.
+These are subsets of the input and output totals respectively. The first
+nonempty reasoning delta marks reasoning activity. Generation timing ends at
+`finish_reason` so waiting for usage does not affect tokens per second.
 
 ## Core behavior
 
@@ -79,9 +90,8 @@ replayed into Moonshot requests.
 - `MOONSHOT_API_KEY` or saved api-key auth
 - optional `MOONSHOT_BASE_URL`
 - `/model moonshot` and onboarding provider selection
-- static `kimi-k3` model listing/details when models.dev has no Moonshot entry
-- canonical reasoning levels all resolve to Kimi K3 `max`; runtime records a
-  fallback when the configured level is not `max`
+- static model listing and token limits when models.dev has no Moonshot entry
+- provider metadata records requested and applied effort and any fallback
 - `search.mode=auto` uses the local search tool; Moonshot Formula/web-search is
   not exposed as a hosted tool
 - TUI `Alt+V` clipboard images arrive as inline PNG data URLs (up to three
@@ -101,6 +111,11 @@ below the body ceiling, but the adapter does not rescale images automatically.
 
 ## Official references
 
+- [Model list](https://platform.kimi.ai/docs/models)
+- [K3.2 Flash quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart)
+- [K3.1 Pro quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart)
+- [Pricing and context limits](https://platform.kimi.ai/docs/pricing/chat)
+- [Structured output](https://platform.kimi.ai/docs/guide/response_format)
 - `https://platform.kimi.ai/docs/guide/kimi-k3-quickstart`
 - `https://platform.kimi.ai/docs/api/chat`
 - `https://platform.kimi.ai/docs/api/list-models`

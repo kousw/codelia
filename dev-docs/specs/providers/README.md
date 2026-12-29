@@ -89,7 +89,7 @@ requested strict flag; they do not rewrite shared tool schemas.
 - Gemini (Implemented): convert to Interactions function steps and preserve signed thought/call metadata for stateless replay.
 - DeepSeek (Implemented): stateless HTTP Responses with function calling and plaintext reasoning/tool replay.
 - OpenRouter (Implemented): dedicated connector on Responses API path; provider-specific behavior is allowed on top of the shared Responses baseline.
-- Moonshot (Implemented): OpenAI-compatible Chat Completions connector (`kimi-k3` max-only and `kimi-k3.1-pro*` `low`/`high`/`max`); preserves `reasoning_content` on assistant replay.
+- Moonshot uses Chat Completions and replays assistant `reasoning_content`. Codelia sends `max` for `kimi-k3`, three effort levels for K3.1 Pro and Highspeed, and all five for `kimi-k3.2-flash`.
 - Z.ai (Implemented): native Chat Completions connector with provider-specific tool and reasoning serialization.
 - xAI (Implemented): Responses API connector (`grok-4.5`, `grok-4.7`) with encrypted reasoning replay, image input, prompt-cache affinity, and xAI native web/X search.
 

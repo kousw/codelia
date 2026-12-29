@@ -1,4 +1,4 @@
-import { MOONSHOT_K3_1_MODELS } from "@codelia/core";
+import { MOONSHOT_K3_1_MODELS, MOONSHOT_K3_2_FLASH } from "@codelia/core";
 import {
 	MODEL_REASONING_LEVELS,
 	type ModelReasoningLevel,
@@ -43,7 +43,7 @@ export type ZaiReasoningResolution = {
 };
 
 export type MoonshotReasoningResolution = ReasoningResolution & {
-	effort: "low" | "high" | "max";
+	effort: CanonicalReasoningLevel;
 };
 
 export type XaiReasoningResolution = ReasoningResolution & {
@@ -557,17 +557,16 @@ export const resolveMoonshotReasoning = ({
 	model?: string;
 	requested?: CanonicalReasoningLevel;
 }): MoonshotReasoningResolution => {
+	const flash = model === MOONSHOT_K3_2_FLASH;
 	const resolution = resolveReasoningAgainstSupportedLevels({
-		requested,
-		supportedLevels:
-			model && MOONSHOT_K3_1_MODELS.has(model)
+		requested: flash ? (requested ?? "max") : requested,
+		supportedLevels: flash
+			? REASONING_LEVEL_ORDER
+			: model && MOONSHOT_K3_1_MODELS.has(model)
 				? ["low", "high", "max"]
 				: ["max"],
 	});
-	return {
-		...resolution,
-		effort: resolution.applied as "low" | "high" | "max",
-	};
+	return { ...resolution, effort: resolution.applied };
 };
 
 export const resolveXaiReasoning = ({
