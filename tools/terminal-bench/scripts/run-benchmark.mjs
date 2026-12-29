@@ -18,7 +18,13 @@ import {
 
 const nowIso = () => new Date().toISOString();
 
-const SUPPORTED_REASONING_LEVELS = new Set(["low", "medium", "high", "xhigh"]);
+const SUPPORTED_REASONING_LEVELS = new Set([
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+]);
 const SUPPORTED_EXPERIMENTAL_OPENAI_WEBSOCKET_MODES = new Set([
 	"off",
 	"auto",
@@ -31,7 +37,7 @@ const parseArgs = (argv) => {
 		approvalMode: undefined,
 		sandboxMode: undefined,
 		artifactsRoot: path.resolve("tmp/terminal-bench"),
-		datasetId: "terminal-bench@2.0",
+		datasetId: "terminal-bench/terminal-bench@4.1.0",
 		taskId: undefined,
 		modelProvider: undefined,
 		modelName: undefined,
@@ -168,7 +174,7 @@ const parseArgs = (argv) => {
 		if (!normalized) {
 			out.reasoning = undefined;
 		} else if (!SUPPORTED_REASONING_LEVELS.has(normalized)) {
-			throw new Error("--reasoning must be one of: low|medium|high|xhigh");
+			throw new Error("--reasoning must be one of: low|medium|high|xhigh|max");
 		} else {
 			out.reasoning = normalized;
 		}
@@ -213,12 +219,12 @@ const printHelp = () => {
 		"  --artifacts-root <path>                         (default: tmp/terminal-bench)",
 	);
 	console.log(
-		"  --dataset <id>                                  (default: terminal-bench@2.0)",
+		"  --dataset <id>                                  (default: terminal-bench/terminal-bench@4.1.0)",
 	);
 	console.log("  --task-id <id>");
 	console.log("  --model-provider <name>");
 	console.log("  --model-name <name>");
-	console.log("  --reasoning <low|medium|high|xhigh>");
+	console.log("  --reasoning <low|medium|high|xhigh|max>");
 	console.log("  --experimental-openai-websocket-mode <off|auto|on>");
 	console.log(
 		"  --runtime-cmd <cmd>                             (default: bun)",

@@ -19,7 +19,7 @@ Current state in Codelia:
 
 External baseline:
 
-- Harbor documents Terminal-Bench 2.0 as `harbor run -d terminal-bench@2.0 ...` and uses Docker for local runs.
+- Harbor distributes Terminal-Bench 4.1 via Harbor Hub as `harbor run -d terminal-bench/terminal-bench@4.1.0 ...` (supporting Modal for GPU tasks and Docker for local runs; legacy `terminal-bench@2.0` remains compatible).
 - Harbor docs define two integration styles for custom agents:
   - external agents (`BaseAgent`)
   - installed headless agents (`BaseInstalledAgent`) where run commands are typically one headless command.
@@ -133,7 +133,7 @@ Required layout (Codelia-side logical contract):
 1. `timestamp_utc`
 2. `codelia_commit_sha`
 3. `codelia_version` (if available)
-4. `dataset_id` (e.g., `terminal-bench@2.0`)
+4. `dataset_id` (e.g., `terminal-bench/terminal-bench@4.1.0`)
 5. `task_id` (if available)
 6. `model_provider` / `model_name`
 7. Requested and resolved sandbox modes (legacy `approval_mode` is retained as input metadata)

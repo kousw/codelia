@@ -185,6 +185,40 @@ const trialToTaskName = (trialName) => {
 	return trialName.slice(0, idx).trim();
 };
 
+const normalizeNonEmpty = (value) =>
+	typeof value === "string" && value.trim().length > 0
+		? value.trim()
+		: undefined;
+
+const resolveTaskNameFromTrialResult = (trialResult, trialName) => {
+	const taskOrg = normalizeNonEmpty(trialResult?.task_id?.org);
+	const taskNameFromId = normalizeNonEmpty(trialResult?.task_id?.name);
+	if (taskOrg && taskNameFromId) {
+		return `${taskOrg}/${taskNameFromId}`;
+	}
+	if (taskNameFromId) {
+		return taskNameFromId;
+	}
+	return (
+		normalizeNonEmpty(trialResult?.task_name) ?? trialToTaskName(trialName)
+	);
+};
+
+const resolveTrialTaskNames = async (jobDir, trialNames) =>
+	Promise.all(
+		trialNames.map(async (trialName) => {
+			if (typeof trialName !== "string" || !trialName.trim()) return "";
+			const trialResultPath = path.join(jobDir, trialName, "result.json");
+			try {
+				const trialResult = await loadJson(trialResultPath);
+				return resolveTaskNameFromTrialResult(trialResult, trialName);
+			} catch {
+				// Legacy or summary-only jobs may not have per-trial result.json on disk.
+				return trialToTaskName(trialName);
+			}
+		}),
+	);
+
 const uniqSorted = (items) =>
 	[
 		...new Set(
@@ -196,7 +230,12 @@ const uniqSorted = (items) =>
 
 const selectTrialsByScope = (evalStats, scope) => {
 	if (scope === "failed") {
-		return evalStats?.reward_stats?.reward?.["0.0"] ?? [];
+		const rewardBuckets = evalStats?.reward_stats?.reward;
+		if (!rewardBuckets || typeof rewardBuckets !== "object") return [];
+		return [
+			...(Array.isArray(rewardBuckets["0.0"]) ? rewardBuckets["0.0"] : []),
+			...(Array.isArray(rewardBuckets["0"]) ? rewardBuckets["0"] : []),
+		];
 	}
 	if (scope === "timeout") {
 		return evalStats?.exception_stats?.AgentTimeoutError ?? [];
@@ -211,6 +250,17 @@ const selectTrialsByScope = (evalStats, scope) => {
 	return [];
 };
 
+const sanitizeDatasetRefConflict = (dataset) => {
+	if (
+		dataset &&
+		typeof dataset === "object" &&
+		dataset.version != null &&
+		dataset.ref != null
+	) {
+		dataset.ref = null;
+	}
+};
+
 const buildRerunConfig = (originalConfig, taskNames, { jobName, jobsDir }) => {
 	const rerunConfig = JSON.parse(JSON.stringify(originalConfig));
 
@@ -222,6 +272,7 @@ const buildRerunConfig = (originalConfig, taskNames, { jobName, jobsDir }) => {
 	}
 
 	for (const dataset of rerunConfig.datasets) {
+		sanitizeDatasetRefConflict(dataset);
 		dataset.task_names = taskNames;
 		dataset.exclude_task_names = null;
 		dataset.n_tasks = null;
@@ -265,7 +316,11 @@ const run = async () => {
 	const evalKey = chooseEvalKey(result, options.evalKey);
 	const evalStats = result.stats.evals[evalKey];
 	const selectedTrials = selectTrialsByScope(evalStats, options.scope);
-	const taskNames = uniqSorted(selectedTrials.map(trialToTaskName));
+	const resolvedTaskNames = await resolveTrialTaskNames(
+		options.jobDir,
+		selectedTrials,
+	);
+	const taskNames = uniqSorted(resolvedTaskNames);
 
 	if (taskNames.length === 0) {
 		throw new Error(

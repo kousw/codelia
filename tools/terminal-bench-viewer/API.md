@@ -17,9 +17,9 @@ Fetch [`/api/schema`](http://localhost:3310/api/schema) first.
 ```bash
 curl http://localhost:3310/api/schema | jq
 curl http://localhost:3310/api/config | jq
-curl "http://localhost:3310/api/jobs?dataset_label=terminal-bench%2Fterminal-bench-2-1" | jq '.jobs[:3]'
-curl "http://localhost:3310/api/tasks?dataset_label=terminal-bench%2Fterminal-bench-2-1&recent_window=10" | jq '.tasks[:10]'
-curl "http://localhost:3310/api/tasks/query-optimize/history?dataset_label=terminal-bench%2Fterminal-bench-2-1" | jq '.history[:5]'
+curl "http://localhost:3310/api/jobs?dataset_label=terminal-bench%2Fterminal-bench%404.1.0" | jq '.jobs[:3]'
+curl "http://localhost:3310/api/tasks?dataset_label=terminal-bench%2Fterminal-bench%404.1.0&recent_window=10" | jq '.tasks[:10]'
+curl "http://localhost:3310/api/tasks/query-optimize/history?dataset_label=terminal-bench%2Fterminal-bench%404.1.0" | jq '.history[:5]'
 ```
 
 ### `fetch` from Bun / Node
@@ -38,7 +38,7 @@ const fetchJson = async <T>(path: string): Promise<T> => {
 const schema = await fetchJson("/api/schema");
 const config = await fetchJson("/api/config");
 const jobs = await fetchJson("/api/jobs");
-const dataset = encodeURIComponent("terminal-bench/terminal-bench-2-1");
+const dataset = encodeURIComponent("terminal-bench/terminal-bench@4.1.0");
 const tasks = await fetchJson(`/api/tasks?dataset_label=${dataset}&recent_window=10`);
 const history = await fetchJson(`/api/tasks/query-optimize/history?dataset_label=${dataset}`);
 ```
@@ -52,7 +52,7 @@ const tasksPayload = await fetchJson<{ tasks: Array<{
   windowSuccessRate: number | null;
   windowSuccessDelta: number | null;
   windowExecutionDeltaSec: number | null;
-}> }>("/api/tasks?dataset_label=terminal-bench%2Fterminal-bench-2-1&recent_window=10");
+}> }>("/api/tasks?dataset_label=terminal-bench%2Fterminal-bench%404.1.0&recent_window=10");
 
 const degraded = tasksPayload.tasks
   .filter((task) => typeof task.windowSuccessDelta === "number")
@@ -190,10 +190,15 @@ Response shape:
 ## Notes for agents
 
 - Default behavior excludes partial jobs from task history and task aggregate responses.
-- Terminal-Bench benchmark datasets are separate analysis scopes. Pass
-  `dataset_label` when comparing jobs, task aggregates, or task history. Task
-  aggregate and history routes reject unscoped requests to avoid mixing
-  `terminal-bench@2.0` with `terminal-bench/terminal-bench-2-1`.
+- Terminal-Bench benchmark datasets are separate analysis scopes. Call
+  `GET /api/jobs` first to inspect each job's actual `datasetLabel` (Harbor Hub
+  runs resolved by content digest may appear as `terminal-bench/terminal-bench@<digest>`
+  rather than `@4.1.0`), then pass that exact `dataset_label` to `/api/tasks` or
+  `/api/tasks/{taskName}/history`. Multi-dataset jobs expose `datasetLabel: null`
+  and are excluded from scoped aggregates/history. Task aggregate and history
+  routes reject unscoped requests to avoid mixing datasets such as
+  `terminal-bench/terminal-bench@4.1.0`, `terminal-bench@2.0`, and
+  `terminal-bench/terminal-bench-2-1`.
 - `include_partial` accepts `1`, `true`, `yes`, or `on`.
 - `recent_window` and `recent_days` are mutually optional. If neither is set, the server uses its default recent window.
 - The canonical field list lives in [`src/server/api-schema.ts`](./src/server/api-schema.ts).

@@ -8,7 +8,7 @@ export const viewerApiSchema = {
 		"Fetch /api/schema first if you need endpoint discovery.",
 		"All responses are JSON. No authentication is required.",
 		"Task history and task aggregates default to completed jobs only unless include_partial=1 is passed.",
-		"Benchmark datasets such as terminal-bench@2.0 and terminal-bench/terminal-bench-2-1 are separate analysis scopes; task aggregates and task history require dataset_label.",
+		"Benchmark datasets such as terminal-bench/terminal-bench@4.1.0, terminal-bench@2.0, and terminal-bench/terminal-bench-2-1 are separate analysis scopes; task aggregates and task history require dataset_label.",
 	],
 	recommendedFlow: [
 		"GET /api/schema",
@@ -243,7 +243,7 @@ export const viewerApiSchema = {
 		{
 			name: "recent task degradation scan",
 			request:
-				"/api/tasks?dataset_label=terminal-bench%2Fterminal-bench-2-1&recent_window=10&model_name=openai/gpt-5.3-codex",
+				"/api/tasks?dataset_label=terminal-bench%2Fterminal-bench%404.1.0&recent_window=10&model_name=openai/gpt-5.5",
 			note: "Sort by windowSuccessDelta ascending to find recently degraded tasks for one model within one benchmark dataset.",
 		},
 		{

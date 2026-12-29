@@ -348,4 +348,158 @@ describe("loadJobsSnapshot", () => {
 		expect(history[0]?.jobId).toBe("job-21");
 		expect(history[0]?.datasetLabel).toBe("terminal-bench/terminal-bench-2-1");
 	});
+
+	it("separates Terminal-Bench 4.0 and 4.1 Harbor Hub datasets including content-hash refs and excludes multi-dataset jobs", async () => {
+		const tempRoot = await mkdtemp(path.join(os.tmpdir(), "tbv-dataset-41-"));
+		tempDirs.push(tempRoot);
+
+		const jobs = [
+			{
+				jobId: "job-40",
+				datasets: [
+					{
+						name: "terminal-bench/terminal-bench",
+						version: "4.0.0",
+						ref: null,
+					},
+				],
+				startedAt: "2026-09-01T03:00:00Z",
+				reward: 0,
+			},
+			{
+				jobId: "job-41",
+				datasets: [
+					{
+						name: "terminal-bench/terminal-bench",
+						version: null,
+						ref: "sha256:410digest0123456789",
+					},
+				],
+				startedAt: "2026-11-10T03:00:00Z",
+				reward: 1,
+			},
+			{
+				jobId: "job-multi",
+				datasets: [
+					{
+						name: "terminal-bench/terminal-bench",
+						version: null,
+						ref: "sha256:410digest0123456789",
+					},
+					{
+						name: "terminal-bench/terminal-bench",
+						version: "4.0.0",
+						ref: null,
+					},
+				],
+				startedAt: "2026-11-11T03:00:00Z",
+				reward: 0,
+			},
+			{
+				jobId: "job-mixed-local",
+				datasets: [
+					{
+						name: "terminal-bench/terminal-bench",
+						version: null,
+						ref: "sha256:410digest0123456789",
+					},
+					{
+						path: "local",
+					},
+				],
+				startedAt: "2026-11-12T03:00:00Z",
+				reward: 0,
+			},
+		];
+
+		for (const job of jobs) {
+			await writeJson(path.join(tempRoot, job.jobId, "config.json"), {
+				job_name: job.jobId,
+				agents: [{ model_name: "openai/gpt-5.5" }],
+				datasets: job.datasets,
+			});
+			await writeJson(path.join(tempRoot, job.jobId, "result.json"), {
+				started_at: job.startedAt,
+				finished_at: "2026-11-12T03:10:00Z",
+				n_total_trials: 1,
+				stats: {
+					n_trials: 1,
+					n_errors: 0,
+					evals: { test: { metrics: [{ mean: job.reward }] } },
+				},
+			});
+			await writeJson(path.join(tempRoot, job.jobId, "shared/result.json"), {
+				task_name: "shared",
+				trial_name: `${job.jobId}__shared`,
+				started_at: job.startedAt,
+				finished_at: "2026-11-12T03:10:00Z",
+				verifier_result: { rewards: { reward: job.reward } },
+			});
+		}
+
+		const snapshot = await loadJobsSnapshot(tempRoot);
+		expect(snapshot.jobs.map((job) => job.job.datasetLabel)).toEqual([
+			null,
+			null,
+			"terminal-bench/terminal-bench@sha256:410digest0123456789",
+			"terminal-bench/terminal-bench@4.0.0",
+		]);
+
+		const aggregates41 = await listTaskAggregates(tempRoot, false, {
+			datasetLabel: "terminal-bench/terminal-bench@sha256:410digest0123456789",
+		});
+		expect(aggregates41).toHaveLength(1);
+		expect(aggregates41[0]?.runs).toBe(1);
+		expect(aggregates41[0]?.meanReward).toBe(1);
+	});
+
+	it("reads Harbor schema v2 trial/error counts and skips helper subdirs like rerun", async () => {
+		const tempRoot = await mkdtemp(path.join(os.tmpdir(), "tbv-schema-v2-"));
+		tempDirs.push(tempRoot);
+
+		await writeJson(path.join(tempRoot, "job-v2", "config.json"), {
+			schema_version: 2,
+			job_name: "job-v2",
+			agents: [{ model_name: "openai/gpt-6.1-terra" }],
+			datasets: [
+				{
+					name: "terminal-bench/terminal-bench",
+					version: null,
+					ref: "sha256:5881c1b1",
+				},
+			],
+		});
+		await writeJson(path.join(tempRoot, "job-v2", "result.json"), {
+			started_at: "2026-12-29T10:00:00Z",
+			finished_at: "2026-12-29T10:10:00Z",
+			n_total_trials: 3,
+			stats: {
+				n_completed_trials: 2,
+				n_errored_trials: 1,
+				evals: {
+					"codelia__gpt-6.1-terra__terminal-bench/terminal-bench": {
+						metrics: [{ mean: 0.5 }],
+					},
+				},
+			},
+		});
+		await writeJson(path.join(tempRoot, "job-v2", "task-a__1", "result.json"), {
+			task_name: "terminal-bench/task-a",
+			trial_name: "task-a__1",
+			started_at: "2026-12-29T10:00:00Z",
+			finished_at: "2026-12-29T10:05:00Z",
+			verifier_result: { rewards: { reward: 1 } },
+		});
+		await writeJson(
+			path.join(tempRoot, "job-v2", "rerun", "generated.config.json"),
+			{ schema_version: 2 },
+		);
+
+		const snapshot = await loadJobsSnapshot(tempRoot);
+		expect(snapshot.jobs).toHaveLength(1);
+		expect(snapshot.jobs[0]?.job.nTrials).toBe(2);
+		expect(snapshot.jobs[0]?.job.nTotalTrials).toBe(3);
+		expect(snapshot.jobs[0]?.job.errorCount).toBe(1);
+		expect(snapshot.jobs[0]?.job.unreadableTaskCount).toBe(0);
+	});
 });

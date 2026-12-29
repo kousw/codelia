@@ -47,14 +47,23 @@ interface JobResultFile {
 	stats?: {
 		n_trials?: unknown;
 		n_errors?: unknown;
+		n_completed_trials?: unknown;
+		n_errored_trials?: unknown;
 		evals?: Record<string, EvalStatsEntry | null> | null;
 	} | null;
+}
+
+interface JobConfigDatasetEntry {
+	name?: unknown;
+	version?: unknown;
+	ref?: unknown;
+	path?: unknown;
 }
 
 interface JobConfigFile {
 	job_name?: unknown;
 	agents?: Array<{ model_name?: unknown } | null> | null;
-	datasets?: Array<{ name?: unknown; version?: unknown } | null> | null;
+	datasets?: Array<JobConfigDatasetEntry | null> | null;
 }
 
 interface TrialResultFile {
@@ -72,6 +81,7 @@ interface TrialResultFile {
 	} | null;
 	exception_info?: {
 		exception_type?: unknown;
+		type?: unknown;
 		exception_message?: unknown;
 	} | null;
 }
@@ -109,10 +119,13 @@ const parseDurationSeconds = (
 	return Math.round((finish - start) / 1000);
 };
 
-const parseReward = (input: unknown) => {
-	const value = Number(input);
-	return Number.isFinite(value) ? value : null;
+const parseFiniteNumber = (value: unknown): number | null => {
+	if (value === null || value === undefined || value === "") return null;
+	const parsed = Number(value);
+	return Number.isFinite(parsed) ? parsed : null;
 };
+
+const parseReward = (input: unknown) => parseFiniteNumber(input);
 
 const readString = (value: unknown): string | null =>
 	typeof value === "string" ? value : null;
@@ -155,12 +168,23 @@ const readMeanReward = (
 	return rewards.reduce((sum, value) => sum + value, 0) / rewards.length;
 };
 
-const readDatasetLabel = (jobConfig: JobConfigFile | null) => {
-	const dataset = jobConfig?.datasets?.[0];
+const formatDatasetEntryLabel = (
+	dataset: JobConfigDatasetEntry | null | undefined,
+): string | null => {
 	const name = readString(dataset?.name);
-	const version = readString(dataset?.version);
+	const version = readString(dataset?.version) ?? readString(dataset?.ref);
 	if (!name) return null;
 	return version ? `${name}@${version}` : name;
+};
+
+const readDatasetLabel = (jobConfig: JobConfigFile | null) => {
+	const datasets = jobConfig?.datasets;
+	if (!Array.isArray(datasets) || datasets.length === 0) return null;
+	const formatted = datasets.map((dataset) => formatDatasetEntryLabel(dataset));
+	if (formatted.some((label) => label === null)) return null;
+	const labels = [...new Set(formatted)];
+	if (labels.length !== 1) return null;
+	return labels[0] ?? null;
 };
 
 const compareJobsDesc = (left: JobDetail, right: JobDetail) => {
@@ -200,7 +224,9 @@ const readTaskResult = async (
 		exceptionType:
 			typeof trialResult.value?.exception_info?.exception_type === "string"
 				? trialResult.value.exception_info.exception_type
-				: null,
+				: typeof trialResult.value?.exception_info?.type === "string"
+					? trialResult.value.exception_info.type
+					: null,
 		exceptionMessage:
 			typeof trialResult.value?.exception_info?.exception_message === "string"
 				? trialResult.value.exception_info.exception_message
@@ -229,6 +255,7 @@ const readJobDetail = async (
 
 	for (const entry of trialEntries) {
 		if (!entry.isDirectory()) continue;
+		if (entry.name === "rerun" || entry.name.startsWith("_")) continue;
 		const taskResult = await readTaskResult(path.join(jobDir, entry.name));
 		if (taskResult) {
 			tasks.push(taskResult);
@@ -249,9 +276,13 @@ const readJobDetail = async (
 			? "completed"
 			: "partial";
 
-	const nTotalTrials = Number(jobResult?.n_total_trials);
-	const statsTrials = Number(jobResult?.stats?.n_trials);
-	const statsErrors = Number(jobResult?.stats?.n_errors);
+	const nTotalTrials = parseFiniteNumber(jobResult?.n_total_trials);
+	const statsTrials =
+		parseFiniteNumber(jobResult?.stats?.n_completed_trials) ??
+		parseFiniteNumber(jobResult?.stats?.n_trials);
+	const statsErrors =
+		parseFiniteNumber(jobResult?.stats?.n_errored_trials) ??
+		parseFiniteNumber(jobResult?.stats?.n_errors);
 
 	const summary: JobSummary = {
 		jobId,
@@ -265,14 +296,15 @@ const readJobDetail = async (
 			readString(jobResult?.finished_at),
 		),
 		meanExecutionSec: readMeanDuration(tasks, "executionSec"),
-		nTrials: Number.isFinite(statsTrials) ? statsTrials : tasks.length,
-		nTotalTrials: Number.isFinite(nTotalTrials) ? nTotalTrials : null,
+		nTrials: statsTrials !== null ? statsTrials : tasks.length,
+		nTotalTrials,
 		parsedTaskCount: tasks.length,
 		unreadableTaskCount,
 		meanReward: readMeanReward(jobResult, tasks),
-		errorCount: Number.isFinite(statsErrors)
-			? statsErrors
-			: tasks.filter((task) => task.exceptionType !== null).length,
+		errorCount:
+			statsErrors !== null
+				? statsErrors
+				: tasks.filter((task) => task.exceptionType !== null).length,
 		modelName:
 			typeof jobConfig?.agents?.[0]?.model_name === "string"
 				? jobConfig.agents[0].model_name

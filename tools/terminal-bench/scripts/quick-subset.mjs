@@ -108,7 +108,7 @@ const printHelp = () => {
 		"  node tools/terminal-bench/scripts/quick-subset.mjs --limit 10",
 	);
 	console.log(
-		"  node tools/terminal-bench/scripts/quick-subset.mjs --limit 8 --max-mean-total-sec 300 --attempts 1 --retries 2 --n-concurrent-trials 4 --model openai/gpt-5.5 --sandbox-mode full-access --auth-file '~/.codelia/auth.json' --reasoning high --experimental-openai-websocket-mode on --prompt-progress-stderr on --execute",
+		"  node tools/terminal-bench/scripts/quick-subset.mjs --limit 8 --max-mean-total-sec 300 --attempts 1 --retries 2 --n-concurrent-trials 4 --model openai/gpt-5.5 --sandbox-mode full-access --auth-file tmp/tb-auth/codelia/credentials/auth.json --reasoning high --experimental-openai-websocket-mode on --prompt-progress-stderr on --execute",
 	);
 };
 
@@ -479,7 +479,10 @@ const normalizeDatasetsForCompatibility = (datasets) => {
 	return datasets.map((dataset) => ({
 		name: dataset?.name ?? null,
 		version: dataset?.version ?? null,
-		registryUrl: dataset?.registry?.url ?? null,
+		ref: dataset?.ref ?? null,
+		path: dataset?.path ?? null,
+		registryUrl: dataset?.registry_url ?? dataset?.registry?.url ?? null,
+		registryPath: dataset?.registry_path ?? dataset?.registry?.path ?? null,
 		registryName: dataset?.registry?.name ?? null,
 		overwrite: dataset?.overwrite ?? null,
 		downloadDir: dataset?.download_dir ?? null,
@@ -557,8 +560,22 @@ const collectTaskStats = async (jobsDir, compatibleDatasetKey) => {
 				continue;
 			}
 
-			const taskName = trialResult?.task_name;
-			if (typeof taskName !== "string" || taskName.trim().length === 0) {
+			const taskOrg =
+				typeof trialResult?.task_id?.org === "string"
+					? trialResult.task_id.org.trim()
+					: "";
+			const taskNameFromId =
+				typeof trialResult?.task_id?.name === "string"
+					? trialResult.task_id.name.trim()
+					: "";
+			const taskName =
+				taskOrg && taskNameFromId
+					? `${taskOrg}/${taskNameFromId}`
+					: taskNameFromId ||
+						(typeof trialResult?.task_name === "string"
+							? trialResult.task_name.trim()
+							: "");
+			if (taskName.length === 0) {
 				continue;
 			}
 
@@ -577,9 +594,11 @@ const collectTaskStats = async (jobsDir, compatibleDatasetKey) => {
 				trialResult?.agent_execution?.finished_at,
 			);
 			const exceptionType =
-				typeof trialResult?.exception_info?.type === "string"
-					? trialResult.exception_info.type
-					: null;
+				typeof trialResult?.exception_info?.exception_type === "string"
+					? trialResult.exception_info.exception_type
+					: typeof trialResult?.exception_info?.type === "string"
+						? trialResult.exception_info.type
+						: null;
 
 			const existing = taskRows.get(taskName) ?? [];
 			existing.push({
@@ -660,6 +679,17 @@ const selectTasks = (tasks, options) => {
 	};
 };
 
+const sanitizeDatasetRefConflict = (dataset) => {
+	if (
+		dataset &&
+		typeof dataset === "object" &&
+		dataset.version != null &&
+		dataset.ref != null
+	) {
+		dataset.ref = null;
+	}
+};
+
 const buildSubsetConfig = (
 	baseConfig,
 	taskNames,
@@ -670,6 +700,7 @@ const buildSubsetConfig = (
 		throw new Error("base config does not contain datasets");
 	}
 	for (const dataset of next.datasets) {
+		sanitizeDatasetRefConflict(dataset);
 		dataset.task_names = taskNames;
 		dataset.exclude_task_names = null;
 		dataset.n_tasks = null;
@@ -682,27 +713,60 @@ const buildSubsetConfig = (
 	return next;
 };
 
+const isSchemaV2Config = (config) => {
+	if (
+		typeof config?.schema_version === "number" &&
+		config.schema_version >= 2
+	) {
+		return true;
+	}
+	return (
+		"n_samples" in (config ?? {}) ||
+		"n_concurrent_trials" in (config ?? {}) ||
+		("retry" in (config ?? {}) && !("orchestrator" in (config ?? {})))
+	);
+};
+
 const applyConfigOverrides = (config, options) => {
+	const schemaV2 = isSchemaV2Config(config);
 	if (options.debug !== undefined) {
 		config.debug = options.debug;
 	}
 	if (options.attempts !== undefined) {
-		config.n_attempts = options.attempts;
+		if (schemaV2) {
+			config.n_samples = options.attempts;
+		} else {
+			config.n_attempts = options.attempts;
+		}
 	}
 	if (options.nConcurrentTrials !== undefined) {
-		config.orchestrator ??= {};
-		config.orchestrator.n_concurrent_trials = options.nConcurrentTrials;
+		if (schemaV2) {
+			config.n_concurrent_trials = options.nConcurrentTrials;
+		} else {
+			config.orchestrator ??= {};
+			config.orchestrator.n_concurrent_trials = options.nConcurrentTrials;
+		}
 	}
 	if (options.retries !== undefined) {
-		config.orchestrator ??= {};
-		config.orchestrator.retry ??= {};
-		config.orchestrator.retry.max_retries = options.retries;
+		if (schemaV2) {
+			config.retry ??= {};
+			config.retry.max_retries = options.retries;
+		} else {
+			config.orchestrator ??= {};
+			config.orchestrator.retry ??= {};
+			config.orchestrator.retry.max_retries = options.retries;
+		}
 	}
 	if (Array.isArray(config.agents) && config.agents.length > 0) {
 		const agent = config.agents[0];
 		agent.kwargs ??= {};
 		if (options.agentImportPath) {
-			agent.import_path = options.agentImportPath;
+			if (schemaV2) {
+				agent.name = options.agentImportPath;
+				agent.import_path = null;
+			} else {
+				agent.import_path = options.agentImportPath;
+			}
 		}
 		if (options.model) {
 			agent.model_name = options.model;

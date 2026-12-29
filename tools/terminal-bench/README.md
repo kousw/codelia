@@ -20,7 +20,8 @@ Important boundaries:
 
 - Docker daemon running.
 - Provider API key configured (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-  `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, or `ZAI_API_KEY`).
+  `OPENROUTER_API_KEY`, `GOOGLE_API_KEY` / `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`,
+  `MOONSHOT_API_KEY`, `ZAI_API_KEY`, or `XAI_API_KEY`).
 - Dependencies installed (`bun install`).
 
 ## Local run (host)
@@ -29,7 +30,7 @@ Important boundaries:
 tools/terminal-bench/scripts/run-local.sh \
   --prompt "Read README.md with the read tool and summarize the project" \
   --sandbox-mode workspace-write \
-  --dataset terminal-bench@2.0 \
+  --dataset terminal-bench/terminal-bench@4.1.0 \
   --task-id sample-task-1
 ```
 
@@ -49,7 +50,7 @@ official scoring, use the managed Harbor trial below.
 tools/terminal-bench/scripts/run-docker.sh \
   --prompt "Read README.md with the read tool and summarize the project" \
   --sandbox-mode full-access \
-  --dataset terminal-bench@2.0 \
+  --dataset terminal-bench/terminal-bench@4.1.0 \
   --task-id sample-task-1
 ```
 
@@ -68,7 +69,7 @@ docker compose -f tools/terminal-bench/docker-compose.yml run --rm \
   terminal-bench \
   --prompt "Read README.md with the read tool and summarize the project" \
   --sandbox-mode full-access \
-  --dataset terminal-bench@2.0 \
+  --dataset terminal-bench/terminal-bench@4.1.0 \
   --task-id sample-task-1 \
   --model-provider openai \
   --model-name gpt-5.5
@@ -84,33 +85,56 @@ Notes:
 `run-local.sh` / `run-docker.sh` produce Codelia run artifacts, but they do not
 compute official Terminal-Bench scores.
 
+Terminal-Bench 4.1 (`terminal-bench/terminal-bench@4.1.0`, 66 tasks with
+hardened RewardKit verifiers) is distributed via Harbor Hub. Several tasks
+require GPU access, so full runs typically use Modal (`uv tool install 'harbor[modal]'`,
+`-e modal`), while local CPU-only smoke/subset runs can use `-e docker`.
+
 For submission/leaderboard-style scoring, use Harbor (`harbor run ...`) with the
-custom Codelia agent import:
+custom Codelia agent import (do not pass `--official-config` for pinned
+`4.1.0`, as Harbor Hub revision 5 does not publish an official config file):
 
 ```bash
-harbor run --debug \
+PYTHONPATH=. harbor run --debug \
   -o tmp/terminal-bench/jobs \
-  -d terminal-bench@2.0 \
+  -d terminal-bench/terminal-bench@4.1.0 \
+  -e modal \
   -n 4 \
   -k 5 \
-  --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
+  --agent tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/credentials/auth.json
+  --ak auth_file=$PWD/tmp/tb-auth/codelia/credentials/auth.json
+```
+
+For local Docker runs (omit `-e modal` or pass `-e docker`):
+
+```bash
+PYTHONPATH=. harbor run --debug \
+  -o tmp/terminal-bench/jobs \
+  -d terminal-bench/terminal-bench@4.1.0 \
+  -e docker \
+  -n 4 \
+  -k 5 \
+  --agent tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
+  --model openai/gpt-5.5 \
+  --ak sandbox_mode=full-access \
+  --ak auth_file=$PWD/tmp/tb-auth/codelia/credentials/auth.json
 ```
 
 Pass reasoning / websocket experimental overrides to the Harbor adapter (optional):
 
 ```bash
-harbor run --debug \
+PYTHONPATH=. harbor run --debug \
   -o tmp/terminal-bench/jobs \
-  -d terminal-bench@2.0 \
+  -d terminal-bench/terminal-bench@4.1.0 \
+  -e modal \
   -n 4 \
   -k 5 \
-  --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
+  --agent tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/credentials/auth.json \
+  --ak auth_file=$PWD/tmp/tb-auth/codelia/credentials/auth.json \
   --ak reasoning=high \
   --ak experimental_openai_websocket_mode=on
 ```
@@ -118,45 +142,58 @@ harbor run --debug \
 Pin Codelia npm version explicitly (optional):
 
 ```bash
-harbor run --debug \
+PYTHONPATH=. harbor run --debug \
   -o tmp/terminal-bench/jobs \
-  -d terminal-bench@2.0 \
+  -d terminal-bench/terminal-bench@4.1.0 \
+  -e modal \
   -n 4 \
   -k 5 \
-  --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
+  --agent tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/credentials/auth.json \
+  --ak auth_file=$PWD/tmp/tb-auth/codelia/credentials/auth.json \
   --ak codelia_npm_version=0.1.22
 ```
 
 Override the shared system prompt for a Harbor run (optional):
 
 ```bash
-harbor run --debug \
+PYTHONPATH=. harbor run --debug \
   -o tmp/terminal-bench/jobs \
-  -d terminal-bench@2.0 \
+  -d terminal-bench/terminal-bench@4.1.0 \
+  -e modal \
   -n 4 \
   -k 5 \
-  --agent-import-path tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
+  --agent tools.terminal_bench_python_adapter.codelia_agent:CodeliaInstalledAgent \
   --model openai/gpt-5.5 \
   --ak sandbox_mode=full-access \
-  --ak auth_file=$HOME/.codelia/credentials/auth.json \
+  --ak auth_file=$PWD/tmp/tb-auth/codelia/credentials/auth.json \
   --ak system_prompt_file=$PWD/tmp/prompts/bench-system.md
+```
+
+### Authentication notes (API keys / Infisical vs macOS Keychain OAuth)
+
+- **API key env vars / Infisical (recommended)**: Export `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `GOOGLE_API_KEY` / `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, or `XAI_API_KEY` (or wrap `harbor run` with `infisical run --env=dev -- harbor run ...`) and omit `--ak auth_file=...`. When `--model <provider>/<name>` specifies a built-in provider, the Harbor adapter forwards only that provider's API key env var(s) into the trial container so unrelated keys injected by Infisical are not exposed inside the container. This also avoids OAuth refresh token races across concurrent trials (`-n 4`) and works regardless of host Keychain settings.
+- **macOS Keychain OAuth**: On macOS with Keychain active (the default), `~/.codelia/credentials/auth.json` is removed after migration into macOS Keychain (`codelia.auth`), so passing `--ak auth_file=$HOME/.codelia/credentials/auth.json` will fail. To run benchmarks with OAuth, create an isolated file-backed profile once and pass its `auth.json`:
+
+```bash
+CODELIA_LAYOUT=xdg XDG_CONFIG_HOME="$PWD/tmp/tb-auth" CODELIA_AUTH_STORAGE=file codelia
+# Login once, then pass --ak auth_file=$PWD/tmp/tb-auth/codelia/credentials/auth.json
 ```
 
 Notes:
 
 - Harbor is the source of truth for benchmark score/leaderboard outputs.
+- Legacy datasets (`terminal-bench@2.0`, `terminal-bench/terminal-bench-2-1`, `terminal-bench/terminal-bench@4.0.0`) remain supported via `-d <dataset>`; helper scripts and the viewer keep distinct dataset versions separate.
 - The custom Harbor adapter is in `tools/terminal_bench_python_adapter/`.
-- By default, the adapter installs `@codelia/cli@latest`.
-- `auth.json` is uploaded only when `--ak auth_file=...` is explicitly provided.
+- By default, the adapter installs `@codelia/cli@latest` into a shared `/opt/codelia-nvm` toolchain symlinked under `/usr/local/bin` so both root and non-root `[agent] user` containers can execute `codelia`.
+- `auth.json` is uploaded only when `--ak auth_file=...` is explicitly provided (and fails fast if missing), into the agent user's `~/.codelia/credentials/auth.json` with `CODELIA_AUTH_STORAGE=file`.
 - By default, the Harbor adapter uploads `tools/terminal_bench_python_adapter/system_terminal_bench.md` and sets `CODELIA_SYSTEM_PROMPT_PATH` inside the container.
 - `--ak system_prompt_file=...` overrides that default with a different prompt file.
 - The adapter declares ATIF support and writes Harbor's expected `/logs/agent/trajectory.json` through `CODELIA_ATIF_OUT`.
 - Optional Harbor adapter args:
   - `--ak system_prompt_file=<path>`
-  - `--ak reasoning=<low|medium|high|xhigh>`
+  - `--ak reasoning=<low|medium|high|xhigh|max>`
   - `--ak experimental_openai_websocket_mode=<off|auto|on>` (OpenAI model only)
   - `--ak codelia_npm_package_files=<path>[,<path>...]` to upload and install local npm package tarballs for pre-publish validation
 - When Harbor job config has `debug=true` (for example, `harbor run --debug`), the adapter enables `CODELIA_PROMPT_PROGRESS_STDERR=1` and prefixes `/logs/agent/codelia-output.log` lines with UTC timestamps.
@@ -222,7 +259,7 @@ node tools/terminal-bench/scripts/quick-subset.mjs \
   --retries 2 \
   --model openai/gpt-5.5 \
   --sandbox-mode full-access \
-  --auth-file '~/.codelia/credentials/auth.json' \
+  --auth-file tmp/tb-auth/codelia/credentials/auth.json \
   --reasoning high \
   --experimental-openai-websocket-mode on \
   --prompt-progress-stderr on \
@@ -241,7 +278,7 @@ node tools/terminal-bench/scripts/quick-subset.mjs \
   --retries 2 \
   --model openai/gpt-5.5 \
   --sandbox-mode full-access \
-  --auth-file '~/.codelia/credentials/auth.json' \
+  --auth-file tmp/tb-auth/codelia/credentials/auth.json \
   --reasoning high \
   --experimental-openai-websocket-mode on \
   --prompt-progress-stderr on \
@@ -278,7 +315,7 @@ node tools/terminal-bench/scripts/package-submission.mjs \
 
 Output root:
 
-- `tmp/terminal-bench/submissions/submissions/terminal-bench/2.0/<agent>__<model>/`
+- `tmp/terminal-bench/submissions/submissions/terminal-bench/<version>/<agent>__<model>/` (auto-detected when `config.json` has a public version such as `4.1.0` or `2.0`; for Harbor Hub runs that record only a content-hash `ref`, pass `--version 4.1.0` explicitly)
 - includes copied job directories + `metadata.yaml` + `packaging-summary.json`
 
 Optional: combine multiple jobs (for retries/chunks):
@@ -287,21 +324,24 @@ Optional: combine multiple jobs (for retries/chunks):
 node tools/terminal-bench/scripts/package-submission.mjs \
   --job jobs/2026-02-24__01-50-35 \
   --job jobs/2026-02-24__02-10-12 \
+  --version 4.1.0 \
   --agent-url https://github.com/kousw/codelia \
   --agent-name Codelia \
   --model-name openai/gpt-5.5
 ```
 
 The helper emits warnings for common submission footguns (e.g. unfinished job,
-`n_attempts < 5`, resource overrides), but still packages outputs for inspection.
+`n_attempts < 5`, resource/GPU/timeout multiplier overrides, or mixing multiple
+dataset versions), but still packages outputs for inspection.
 
-## Submission checklist (Terminal-Bench 2.0)
+## Submission checklist (Terminal-Bench 4.1)
 
 Before final submission packaging, confirm at least:
 
+- Run targets `terminal-bench/terminal-bench@4.1.0` (all 66 tasks) without mixing jobs from another dataset version (such as `4.0.0` or `2.0`).
 - Run is finished (`<job_dir>/result.json` has non-null `finished_at`).
 - Attempts are set for submission (`-k 5` on `harbor run`).
-- No resource override flags are used for the scored run.
+- No timeout multiplier (`timeout_multiplier`, `agent_timeout_multiplier`, `verifier_timeout_multiplier`) or resource/GPU override flags are used for the scored run.
 - Job outputs are stored in a stable location (e.g. `-o tmp/terminal-bench/jobs`).
 - `metadata.yaml` is present in the packaged submission directory and includes
   valid `agent_url` and model info.
@@ -323,7 +363,7 @@ The benchmark runner can force runtime model selection with:
 
 - `--model-provider <openai|anthropic|openrouter|moonshot|zai>`
 - `--model-name <model-id>`
-- `--reasoning <low|medium|high|xhigh>`
+- `--reasoning <low|medium|high|xhigh|max>`
 - `--experimental-openai-websocket-mode <off|auto|on>`
 
 `--reasoning` and `--experimental-openai-websocket-mode` require both

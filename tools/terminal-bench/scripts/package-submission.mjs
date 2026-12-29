@@ -12,16 +12,23 @@ import path from "node:path";
 
 export const DEFAULT_OUT_DIR = path.resolve("tmp/terminal-bench/submissions");
 
+export const DEFAULT_BENCHMARK = "terminal-bench";
+export const DEFAULT_VERSION = "4.1.0";
+
 const DEFAULT_MODEL_ORG_DISPLAY_NAMES = {
 	anthropic: "Anthropic",
 	cohere: "Cohere",
+	deepseek: "DeepSeek",
 	gemini: "Google",
 	google: "Google",
 	meta: "Meta",
 	mistral: "Mistral AI",
+	moonshot: "Moonshot AI",
 	openai: "OpenAI",
 	openrouter: "OpenRouter",
+	qwen: "Alibaba",
 	xai: "xAI",
+	zai: "Z.ai",
 };
 
 const normalizeText = (value) =>
@@ -39,8 +46,8 @@ export const parseArgs = (argv) => {
 	const out = {
 		jobs: [],
 		outDir: DEFAULT_OUT_DIR,
-		benchmark: "terminal-bench",
-		version: "2.0",
+		benchmark: undefined,
+		version: undefined,
 		agentName: "Codelia",
 		agentDisplayName: "Codelia",
 		agentOrgDisplayName: "Codelia",
@@ -199,8 +206,12 @@ const printHelp = () => {
 	console.log(
 		"  --out-dir <path>                    default: tmp/terminal-bench/submissions",
 	);
-	console.log("  --benchmark <name>                 default: terminal-bench");
-	console.log("  --version <version>                default: 2.0");
+	console.log(
+		"  --benchmark <name>                 default: detected from job config (or terminal-bench)",
+	);
+	console.log(
+		"  --version <version>                default: detected from job config (required if unresolved)",
+	);
 	console.log("  --agent-name <name>                default: Codelia");
 	console.log("  --agent-display-name <text>        default: Codelia");
 	console.log("  --agent-org-display-name <text>    default: Codelia");
@@ -273,6 +284,106 @@ export const toSubmissionDirName = (agentName, modelSlug) => {
 	return safe;
 };
 
+const CONTENT_HASH_RE = /^(?:[a-z0-9]+:[0-9a-f]{16,}|[0-9a-f]{32,})$/iu;
+const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/u;
+
+export const isContentHashRef = (value) => {
+	const normalized = normalizeText(value);
+	return normalized ? CONTENT_HASH_RE.test(normalized) : false;
+};
+
+export const validateSafePathSegment = (label, value) => {
+	const normalized = normalizeText(value);
+	if (
+		!normalized ||
+		normalized === "." ||
+		normalized === ".." ||
+		!SAFE_PATH_SEGMENT_RE.test(normalized)
+	) {
+		throw new Error(
+			`invalid ${label} path segment: ${JSON.stringify(value)} (must match ${SAFE_PATH_SEGMENT_RE})`,
+		);
+	}
+	return normalized;
+};
+
+const assertWithinDirectory = (rootDir, targetDir) => {
+	const resolvedRoot = path.resolve(rootDir);
+	const resolvedTarget = path.resolve(targetDir);
+	const relative = path.relative(resolvedRoot, resolvedTarget);
+	if (
+		!relative ||
+		relative === "." ||
+		relative.startsWith("..") ||
+		path.isAbsolute(relative)
+	) {
+		throw new Error(
+			`resolved submission directory escapes output root: ${resolvedTarget}`,
+		);
+	}
+	return resolvedTarget;
+};
+
+const resolveSingleDatasetEntry = (dataset) => {
+	if (!dataset || typeof dataset !== "object") return null;
+	const rawName = normalizeText(dataset.name);
+	const rawPath = normalizeText(dataset.path);
+	const explicitVersion = normalizeText(dataset.version);
+	const explicitRef = normalizeText(dataset.ref);
+	if (!rawName && !explicitVersion && !explicitRef) {
+		return {
+			benchmark: undefined,
+			version: undefined,
+			ref: undefined,
+			isHashRef: false,
+			label: rawPath ? `local:${rawPath}` : "unknown-dataset",
+		};
+	}
+
+	const shortName = rawName
+		? rawName.includes("/")
+			? rawName.split("/").at(-1)
+			: rawName
+		: undefined;
+	const benchmark =
+		shortName === "terminal-bench-2-1" ? "terminal-bench" : shortName;
+
+	// Known unversioned Harbor Hub dataset slug for Terminal-Bench 2.1.
+	if (shortName === "terminal-bench-2-1" && !explicitVersion && !explicitRef) {
+		return {
+			benchmark,
+			version: "2.1",
+			ref: undefined,
+			isHashRef: false,
+			label: rawName,
+		};
+	}
+
+	const rawTag = explicitVersion ?? explicitRef;
+	const isHashRef = !explicitVersion && isContentHashRef(explicitRef);
+	const publicVersion =
+		explicitVersion ?? (isHashRef ? undefined : explicitRef);
+	const label = rawName ? (rawTag ? `${rawName}@${rawTag}` : rawName) : rawTag;
+
+	return {
+		benchmark,
+		version: publicVersion,
+		ref: explicitRef,
+		isHashRef,
+		label,
+	};
+};
+
+export const resolveDatasetsFromJobConfig = (jobConfig) => {
+	if (!Array.isArray(jobConfig?.datasets)) return [];
+	return jobConfig.datasets
+		.map((dataset) => resolveSingleDatasetEntry(dataset))
+		.filter(Boolean);
+};
+
+export const resolveDatasetFromJobConfig = (jobConfig) =>
+	resolveDatasetsFromJobConfig(jobConfig)[0] ?? null;
+
 export const validateJobConfig = (jobConfig, jobDir) => {
 	const issues = [];
 	const env = jobConfig.environment ?? {};
@@ -286,9 +397,46 @@ export const validateJobConfig = (jobConfig, jobDir) => {
 	}
 
 	if (
+		jobConfig.agent_timeout_multiplier != null &&
+		Number(jobConfig.agent_timeout_multiplier) !== 1.0
+	) {
+		issues.push(
+			`[warn] ${jobDir}: agent_timeout_multiplier=${String(jobConfig.agent_timeout_multiplier)} (leaderboard requires 1.0).`,
+		);
+	}
+
+	if (
+		jobConfig.verifier_timeout_multiplier != null &&
+		Number(jobConfig.verifier_timeout_multiplier) !== 1.0
+	) {
+		issues.push(
+			`[warn] ${jobDir}: verifier_timeout_multiplier=${String(jobConfig.verifier_timeout_multiplier)} (leaderboard requires 1.0).`,
+		);
+	}
+
+	if (
+		jobConfig.agent_setup_timeout_multiplier != null &&
+		Number(jobConfig.agent_setup_timeout_multiplier) !== 1.0
+	) {
+		issues.push(
+			`[warn] ${jobDir}: agent_setup_timeout_multiplier=${String(jobConfig.agent_setup_timeout_multiplier)} (non-default timeout multiplier).`,
+		);
+	}
+
+	if (
+		jobConfig.environment_build_timeout_multiplier != null &&
+		Number(jobConfig.environment_build_timeout_multiplier) !== 1.0
+	) {
+		issues.push(
+			`[warn] ${jobDir}: environment_build_timeout_multiplier=${String(jobConfig.environment_build_timeout_multiplier)} (non-default timeout multiplier).`,
+		);
+	}
+
+	if (
 		env.override_cpus != null ||
 		env.override_memory_mb != null ||
-		env.override_storage_mb != null
+		env.override_storage_mb != null ||
+		env.override_gpus != null
 	) {
 		issues.push(
 			`[warn] ${jobDir}: resource override fields are set; leaderboard validation may reject this run.`,
@@ -296,7 +444,11 @@ export const validateJobConfig = (jobConfig, jobDir) => {
 	}
 
 	for (const agent of agents) {
-		if (agent?.override_timeout_sec != null || agent?.max_timeout_sec != null) {
+		if (
+			agent?.override_timeout_sec != null ||
+			agent?.override_setup_timeout_sec != null ||
+			agent?.max_timeout_sec != null
+		) {
 			issues.push(
 				`[warn] ${jobDir}: agent timeout overrides are set; leaderboard validation requires them to be unset.`,
 			);
@@ -449,6 +601,7 @@ export const packageSubmission = async (options) => {
 	const taskTrialCounts = new Map();
 	const trialInfos = [];
 	const derivedModelMap = new Map();
+	const detectedDatasets = [];
 
 	for (const jobDir of options.jobs) {
 		const jobConfigPath = path.join(jobDir, "config.json");
@@ -460,6 +613,13 @@ export const packageSubmission = async (options) => {
 
 		const jobConfig = await loadJson(jobConfigPath);
 		warnings.push(...validateJobConfig(jobConfig, jobDir));
+		const jobDatasets = resolveDatasetsFromJobConfig(jobConfig);
+		if (jobDatasets.length > 1) {
+			warnings.push(
+				`[warn] ${jobDir}: config.json contains multiple datasets (${jobDatasets.map((entry) => entry.label).join(", ")}); leaderboard submissions must target a single dataset.`,
+			);
+		}
+		detectedDatasets.push(...jobDatasets);
 
 		if (!(await ensureExists(jobResultPath))) {
 			warnings.push(
@@ -515,17 +675,58 @@ export const packageSubmission = async (options) => {
 		}
 	}
 
+	const distinctDatasetLabels = [
+		...new Set(detectedDatasets.map((entry) => entry.label).filter(Boolean)),
+	].sort((left, right) => left.localeCompare(right));
+	if (distinctDatasetLabels.length > 1) {
+		warnings.push(
+			`[warn] packaged jobs span multiple datasets (${distinctDatasetLabels.join(", ")}); leaderboard submissions must target a single dataset version.`,
+		);
+	}
+	const explicitBenchmark = normalizeText(options.benchmark);
+	const explicitVersion = normalizeText(options.version);
+	const detectedBenchmark = detectedDatasets.find(
+		(entry) => entry.benchmark,
+	)?.benchmark;
+	const detectedVersion = detectedDatasets.find(
+		(entry) => entry.version,
+	)?.version;
+	if (!explicitVersion && !detectedVersion) {
+		const foundLabels =
+			distinctDatasetLabels.length > 0
+				? distinctDatasetLabels.join(", ")
+				: "none";
+		throw new Error(
+			`unable to determine public benchmark version from job config (${foundLabels}); pass --version explicitly (e.g. --version 4.1.0)`,
+		);
+	}
+	const resolvedBenchmark = validateSafePathSegment(
+		"benchmark",
+		explicitBenchmark ?? detectedBenchmark ?? DEFAULT_BENCHMARK,
+	);
+	const resolvedVersion = validateSafePathSegment(
+		"version",
+		explicitVersion ?? detectedVersion,
+	);
+
 	const models = explicitModel
 		? [explicitModel]
 		: Array.from(derivedModelMap.values()).sort(compareModels);
 	const metadata = buildSubmissionMetadata(options, models);
 	const modelSlug = buildModelSlug(models, explicitModel);
-	const submissionDir = path.join(
-		options.outDir,
-		"submissions",
-		options.benchmark,
-		options.version,
+	const submissionDirName = validateSafePathSegment(
+		"submission directory",
 		toSubmissionDirName(options.agentName, modelSlug),
+	);
+	const submissionsRoot = path.resolve(options.outDir, "submissions");
+	const submissionDir = assertWithinDirectory(
+		submissionsRoot,
+		path.join(
+			submissionsRoot,
+			resolvedBenchmark,
+			resolvedVersion,
+			submissionDirName,
+		),
 	);
 
 	await mkdir(submissionDir, { recursive: true });
