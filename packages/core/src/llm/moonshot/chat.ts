@@ -2,11 +2,18 @@ import { createHash } from "node:crypto";
 import type { ModelReasoningLevel } from "@codelia/shared-types";
 import OpenAI, { type ClientOptions } from "openai";
 import type { ChatCompletionCreateParamsStreaming } from "openai/resources/chat/completions/completions";
-import { MOONSHOT_DEFAULT_MODEL } from "../../models/moonshot";
+import {
+	MOONSHOT_DEFAULT_MODEL,
+	MOONSHOT_K3_2_FLASH,
+	MOONSHOT_K3_TOKEN_LIMIT,
+} from "../../models/moonshot";
 import type { ChatInvokeCompletion } from "../../types/llm";
 import type { BaseChatModel, ChatInvokeInput } from "../base";
 import { emitChatCompletionChunkDeltas } from "../chat-completion-deltas";
-import { ProviderFailureError } from "../failures";
+import {
+	createProviderValidationError,
+	ProviderFailureError,
+} from "../failures";
 import {
 	getProviderLogSettings,
 	safeJsonStringify,
@@ -45,7 +52,27 @@ export type ChatMoonshotOptions = {
 	reasoningEffort?: MoonshotReasoningEffort;
 };
 
-export type MoonshotReasoningEffort = "low" | "high" | "max";
+export type MoonshotReasoningEffort = ModelReasoningLevel;
+
+// Flash fixes sampling and always thinks. Only forward supported overrides,
+// including for untyped callers, and leave the 131,072 default to the API.
+const flashOptions = (
+	options: MoonshotInvokeOptions = {},
+): MoonshotInvokeOptions => {
+	const { max_completion_tokens, response_format } = options;
+	if (
+		max_completion_tokens !== undefined &&
+		(!Number.isInteger(max_completion_tokens) ||
+			max_completion_tokens < 1 ||
+			max_completion_tokens > MOONSHOT_K3_TOKEN_LIMIT)
+	) {
+		throw createProviderValidationError(
+			"moonshot",
+			`Kimi K3.2 Flash max_completion_tokens must be an integer between 1 and ${MOONSHOT_K3_TOKEN_LIMIT}`,
+		);
+	}
+	return { max_completion_tokens, response_format };
+};
 
 type MoonshotRequest = {
 	model: string;
@@ -67,16 +94,16 @@ export class ChatMoonshot
 	readonly classifyFailure = classifyMoonshotFailure;
 	private readonly apiKey?: string;
 	private readonly clientOptions: Omit<ClientOptions, "apiKey">;
-	private readonly reasoningLevelRequested: ModelReasoningLevel;
-	private readonly reasoningEffort: MoonshotReasoningEffort;
+	private readonly reasoningLevelRequested?: ModelReasoningLevel;
+	private readonly reasoningEffort?: MoonshotReasoningEffort;
 	private debugInvokeSeq = 0;
 	private lastDebugRequestPayload: string | null = null;
 
 	constructor(options: ChatMoonshotOptions = {}) {
 		this.apiKey = options.apiKey;
 		this.model = options.model ?? MOONSHOT_DEFAULT_MODEL;
-		this.reasoningLevelRequested = options.reasoningLevelRequested ?? "medium";
-		this.reasoningEffort = options.reasoningEffort ?? "max";
+		this.reasoningLevelRequested = options.reasoningLevelRequested;
+		this.reasoningEffort = options.reasoningEffort;
 		this.clientOptions = {
 			baseURL: (options.baseURL ?? DEFAULT_BASE_URL).replace(/\/+$/, ""),
 			timeout: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
@@ -93,13 +120,28 @@ export class ChatMoonshot
 		}
 		const tools = toMoonshotTools(input.tools);
 		const toolChoice = toMoonshotToolChoice(input.toolChoice);
+		const model = input.model ?? this.model;
+		const flash = model === MOONSHOT_K3_2_FLASH;
+		// A per-call Flash override must not inherit a different model's mapped effort.
+		const flashDefault =
+			model === this.model ? this.reasoningEffort : undefined;
+		const requested =
+			this.reasoningLevelRequested ??
+			(flash ? (flashDefault ?? "max") : "medium");
+		const effort = flash ? requested : (this.reasoningEffort ?? "max");
+		if (!flash && (effort === "medium" || effort === "xhigh")) {
+			throw createProviderValidationError(
+				"moonshot",
+				"Moonshot medium and xhigh efforts require kimi-k3.2-flash",
+			);
+		}
 		const request: MoonshotRequest = {
-			model: input.model ?? this.model,
+			model,
 			messages: toMoonshotMessages(input.messages),
 			stream: true,
 			stream_options: { include_usage: true },
-			reasoning_effort: this.reasoningEffort,
-			...(input.options ?? {}),
+			reasoning_effort: effort,
+			...(flash ? flashOptions(input.options) : input.options),
 			...(tools ? { tools } : {}),
 			...(toolChoice ? { tool_choice: toolChoice } : {}),
 		};
@@ -114,11 +156,17 @@ export class ChatMoonshot
 				{ signal: input.signal },
 			);
 			for await (const chunk of stream) {
+				const event = chunk as MoonshotChatCompletionChunk;
+				if (
+					flash &&
+					event.choices?.some((choice) => choice.delta?.reasoning_content)
+				) {
+					timing.observeReasoningStart("reasoning_item");
+				}
 				timing.observeChatChunk(chunk);
-				appendMoonshotChatCompletionChunk(
-					accumulator,
-					chunk as MoonshotChatCompletionChunk,
-				);
+				if (flash && event.choices?.some((choice) => choice.finish_reason))
+					timing.complete();
+				appendMoonshotChatCompletionChunk(accumulator, event);
 				if (input.onDelta) emitChatCompletionChunkDeltas(input.onDelta, chunk);
 			}
 		} catch (error) {
@@ -134,10 +182,10 @@ export class ChatMoonshot
 		await this.debugResponseIfEnabled(accumulator, seq);
 		return {
 			...toMoonshotChatInvokeCompletion(accumulator, {
-				reasoningRequested: this.reasoningLevelRequested,
+				model,
+				reasoningRequested: requested,
 				reasoningApplied: request.reasoning_effort,
-				reasoningFallback:
-					this.reasoningLevelRequested !== request.reasoning_effort,
+				reasoningFallback: requested !== request.reasoning_effort,
 			}),
 			...(measuredTiming ? { timing: measuredTiming } : {}),
 		};

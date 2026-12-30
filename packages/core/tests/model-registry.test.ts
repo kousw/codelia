@@ -27,12 +27,16 @@ describe("resolveProviderModelId", () => {
 			supportsReasoning: true,
 		});
 	});
-	test("registers Kimi K3 with Moonshot native limits and capabilities", () => {
+	test.each([
+		["default", "kimi-k3"],
+		["kimi-k3.2-flash", "kimi-k3.2-flash"],
+	])("resolves Moonshot %s with native limits and capabilities", (name, id) => {
 		const registry = createModelRegistry(MOONSHOT_MODELS);
-		const spec = resolveModel(registry, "default", "moonshot");
+		const spec = resolveModel(registry, name, "moonshot");
 
 		expect(spec).toMatchObject({
-			id: "kimi-k3",
+			id,
+			supportsJsonSchema: true,
 			provider: "moonshot",
 			contextWindow: 1_048_576,
 			maxInputTokens: 1_048_576,

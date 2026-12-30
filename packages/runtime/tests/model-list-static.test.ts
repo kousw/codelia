@@ -385,6 +385,7 @@ describe("model.list static providers", () => {
 		expect(result.models).toEqual([
 			"kimi-k3.1-pro",
 			"kimi-k3.1-pro-highspeed",
+			"kimi-k3.2-flash",
 			"kimi-k3",
 		]);
 		expect(result.details?.["kimi-k3"]).toEqual({
@@ -412,6 +413,7 @@ describe("model.list static providers", () => {
 
 test.each([
 	["xai", "grok-4.7", 500_000, 200_000, undefined],
+	["moonshot", "kimi-k3.2-flash", 1_048_576, 1_048_576, 1_048_576],
 	["moonshot", "kimi-k3.1-pro", 1_048_576, 1_048_576, 1_048_576],
 	["moonshot", "kimi-k3.1-pro-highspeed", 1_048_576, 1_048_576, 1_048_576],
 	["zai", "glm-5.3", 1_000_000, 1_000_000, 131_072],

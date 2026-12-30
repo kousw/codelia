@@ -442,6 +442,20 @@ describe("model reasoning mapping", () => {
 });
 
 describe("current provider reasoning contracts", () => {
+	test("passes all five K3.2 Flash efforts through without fallback", () => {
+		const levels = ["low", "medium", "high", "xhigh", "max"] as const;
+		for (const requested of levels) {
+			expect(
+				resolveMoonshotReasoning({ model: "kimi-k3.2-flash", requested }),
+			).toEqual({
+				requested,
+				applied: requested,
+				effort: requested,
+				fallbackApplied: false,
+				supportedLevels: levels,
+			});
+		}
+	});
 	test.each([
 		["low", "low"],
 		["medium", "low"],
