@@ -122,10 +122,13 @@ export class ChatMoonshot
 		const toolChoice = toMoonshotToolChoice(input.toolChoice);
 		const model = input.model ?? this.model;
 		const flash = model === MOONSHOT_K3_2_FLASH;
+		// A per-call Flash override must not inherit a different model's mapped effort.
+		const flashDefault =
+			model === this.model ? this.reasoningEffort : undefined;
 		const requested =
 			this.reasoningLevelRequested ??
-			(flash ? (this.reasoningEffort ?? "max") : "medium");
-		const effort = this.reasoningEffort ?? (flash ? requested : "max");
+			(flash ? (flashDefault ?? "max") : "medium");
+		const effort = flash ? requested : (this.reasoningEffort ?? "max");
 		if (!flash && (effort === "medium" || effort === "xhigh")) {
 			throw createProviderValidationError(
 				"moonshot",

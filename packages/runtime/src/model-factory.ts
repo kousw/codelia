@@ -496,7 +496,7 @@ export const createRuntimeModel = async ({
 					...buildMoonshotClientOptions(auth),
 					model: modelName,
 					reasoningEffort: reasoning.effort,
-					reasoningLevelRequested: reasoning.requested,
+					reasoningLevelRequested: configuredReasoning,
 				}),
 				resolvedModelName: modelName,
 			};

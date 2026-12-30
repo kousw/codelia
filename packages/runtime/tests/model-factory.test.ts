@@ -520,6 +520,57 @@ test.each([
 	},
 );
 
+test.each([
+	["medium", "low"],
+	["xhigh", "high"],
+	[undefined, "low"],
+] as const)(
+	"overriding K3.1 with Flash uses the original %s effort or the Flash default",
+	async (reasoning, legacyEffort) => {
+		const previousFetch = globalThis.fetch;
+		const requests: Request[] = [];
+		globalThis.fetch = Object.assign(
+			async (input: URL | RequestInfo, init?: RequestInit) => {
+				requests.push(new Request(input, init));
+				return new Response(
+					'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+					{ headers: { "content-type": "text/event-stream" } },
+				);
+			},
+			{ preconnect: previousFetch.preconnect },
+		);
+		try {
+			const name = "kimi-k3.1-pro";
+			const model = "kimi-k3.2-flash";
+			const { llm } = await createRuntimeModel({
+				provider: "moonshot",
+				config: { name, reasoning },
+				auth: apiKeyAuth,
+				useMetadata: false,
+				log: () => {},
+			});
+			const messages = [{ role: "user" as const, content: "work" }];
+			const flash = await llm.ainvoke({ model, messages });
+			await llm.ainvoke({ messages });
+			expect(await requests[0].json()).toMatchObject({
+				model,
+				reasoning_effort: reasoning ?? "max",
+			});
+			expect(flash.provider_meta).toMatchObject({
+				reasoning_requested: reasoning ?? "max",
+				reasoning_applied: reasoning ?? "max",
+				reasoning_fallback: false,
+			});
+			expect(await requests[1].json()).toMatchObject({
+				model: name,
+				reasoning_effort: legacyEffort,
+			});
+		} finally {
+			globalThis.fetch = previousFetch;
+		}
+	},
+);
+
 test.each(["gpt-6.2-sol", "gpt-6.2-astra"])(
 	"sends %s Ultrafast through the existing Codex OAuth endpoint",
 	async (model) => {

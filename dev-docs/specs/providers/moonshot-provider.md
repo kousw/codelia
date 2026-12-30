@@ -39,6 +39,10 @@ The API reduces the completion budget to fit the remaining context.
 | `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` | low, high, max | Map medium to low and xhigh to high. |
 | `kimi-k3` (default) | max | Keep Codelia’s existing max-only behavior. |
 
+When a call overrides an older model with Flash, the adapter uses the original
+requested level or the Flash default. Subsequent calls retain the configured
+model and its usual reasoning mapping.
+
 For Flash, the adapter accepts `response_format` (including `json_schema`)
 and optional `max_completion_tokens`. It rejects values above 1,048,576 locally
 and leaves the default to the API. It omits fixed fields `temperature` (1),
