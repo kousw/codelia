@@ -3,6 +3,52 @@
 Status: Implemented
 Date: 2026-07-18
 
+## Grok 5 Beta (2027-01-02)
+
+The [launch announcement](https://spacexsi.com/news/grok-5) and
+[model contract](https://docs.grok.com/developers/grok-5-beta) describe a
+limited enterprise beta. Only exact selection of `xai/grok-5-beta` opts in.
+Static listing does not probe entitlement. The default and 4.x aliases are
+unchanged.
+
+- Bind the client to `POST https://api.grok.com/v1/responses`. The runtime
+  passes the configured xAI key (saved or `XAI_API_KEY`). Reject conflicting
+  `XAI_BASE_URL` and saved endpoint scopes. SDK callers supply
+  `clientOptions.apiKey` and can inject `fetch` for tests. Reject prebuilt clients
+  and cross-endpoint per-call model changes. Disable redirects and SDK retries.
+  Never substitute a different credential, endpoint, tier or model on denial.
+  Auto Review sees the actual chat base, so following xAI cannot silently use
+  the separate Grok 4.7 review endpoint.
+- [Models](https://docs.grok.com/developers/models) support text and image
+  input and text output. The adapter retains JPEG/PNG inline input, function
+  calls, native web search and opt-in X Search. No new hosted tools are enabled.
+  At launch, web search costs USD 5 per 1,000 calls. X Search charges per
+  fetched item (USD 5 per 1,000 posts and USD 10 per 1,000 profiles).
+- [Reasoning](https://docs.grok.com/developers/model-capabilities/text/reasoning)
+  uses `reasoning.effort` with `low`, `medium` (default), `high` or `max`. Runtime
+  maps `xhigh` down to `high` and reports the fallback. Request encrypted content
+  with `store: false` and replay the full reasoning items unchanged, including
+  [items without an ID](https://docs.grok.com/developers/advanced-api-usage/troubleshooting-reasoning)
+  and ciphertext delivered only at stream completion, alongside calls and results.
+- The 576,000-token window covers both directions. Leave `max_output_tokens`
+  unset by default. The API default of 128,000 includes reasoning and function
+  calls. The cap does not apply with server-side tools or file attachments.
+  See [output and sampling](https://docs.grok.com/developers/model-capabilities/text/best-practices).
+- The beta adapter allows an explicit positive output cap, parallel function
+  [calls](https://docs.grok.com/developers/tools/function-calling), cache key, temperature and top-p. Sampling is capped server-side at
+  temperature 1 and the model's default top-p. Omit logprobs, penalties and
+  stop sequences. Batch sampling (`n > 1`) is unsupported. No structured-output
+  capability is assumed.
+- [Beta prices](https://docs.grok.com/developers/pricing) at launch were
+  USD 1 / 0.10 / 3 per million input / cached input / output tokens below
+  256,000 prompt tokens. At **256,000 or more**, all tokens use USD 2 / 0.20 / 6.
+  These promotional tiers are not encoded as one flat static price.
+  `maxInputTokens: 255999` is Codelia's compaction budget. It cannot guarantee
+  a billing tier or prevent a single large request.
+
+Verification uses synthetic HTTP/SSE, including the runtime metrics and
+review-route tests. No live beta access or invoice was verified.
+
 ## October 2026 model addition (implemented)
 
 `grok-4.7` is selectable with 500,000 context and the existing conservative
@@ -67,8 +113,8 @@ details refreshed on 2026-07-19:
   transport.
 - X Search `from_date` and `to_date` are inclusive `YYYY-MM-DD` boundaries.
   Codelia validates calendar dates and rejects inverted ranges before transport.
-- X Search is billed per tool call, so Codelia keeps it explicit opt-in rather
-  than coupling it to web-search auto selection.
+- X Search is a separate paid opt-in, independent of web-search auto selection.
+  See the beta section above for updated billing units.
 - Authenticated model discovery is available at `GET /v1/language-models`, but
   dynamic discovery is deferred until Codelia also models per-model reasoning
   and tool capabilities from that response.

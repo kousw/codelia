@@ -992,7 +992,7 @@ export const createAgentFactory = (
 							metered: providerAuth.method === "api_key",
 							apiBase:
 								providerAuth.method === "api_key"
-									? builtinApiKeyBase(provider)
+									? builtinApiKeyBase(provider, resolvedModelName)
 									: undefined,
 						},
 			);

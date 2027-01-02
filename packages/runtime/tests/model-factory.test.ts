@@ -52,6 +52,21 @@ describe("runtime model factory", () => {
 		},
 	);
 
+	test("rejects Grok 5 Beta with a key saved for another endpoint", async () => {
+		await expect(
+			createRuntimeModel({
+				provider: "xai",
+				config: { name: "grok-5-beta" },
+				auth: {
+					method: "api_key",
+					api_key: "fixture",
+					api_base: "https://proxy.invalid/v1",
+				},
+				useMetadata: false,
+				log: () => {},
+			}),
+		).rejects.toThrow("scoped to a different endpoint");
+	});
 	test("DeepSeek resolves its default alias and refuses OAuth", async () => {
 		const input = {
 			provider: "deepseek",
@@ -237,6 +252,11 @@ test.each([
 			max_tokens: 128_000,
 		},
 	],
+	["xai", "grok-5-beta", undefined, false, { reasoning: { effort: "medium" } }],
+	["xai", "grok-5-beta", "low", false, { reasoning: { effort: "low" } }],
+	["xai", "grok-5-beta", "high", false, { reasoning: { effort: "high" } }],
+	["xai", "grok-5-beta", "max", false, { reasoning: { effort: "max" } }],
+	["xai", "grok-5-beta", "xhigh", false, { reasoning: { effort: "high" } }],
 	["xai", "grok-4.7", "xhigh", false, { reasoning: { effort: "xhigh" } }],
 	[
 		"moonshot",
@@ -507,6 +527,13 @@ test.each([
 					);
 			}
 			expect(completion.messages.at(-1)).toMatchObject({ role: "assistant" });
+			if (model === "grok-5-beta")
+				expect(completion.provider_meta).toMatchObject({
+					reasoning_requested: reasoning ?? "medium",
+					reasoning_applied:
+						reasoning === "xhigh" ? "high" : (reasoning ?? "medium"),
+					reasoning_fallback: reasoning === "xhigh",
+				});
 			if (provider === "moonshot")
 				expect(completion.provider_meta).toMatchObject({
 					reasoning_requested: reasoning ?? "max",

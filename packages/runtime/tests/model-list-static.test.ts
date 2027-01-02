@@ -403,7 +403,7 @@ describe("model.list static providers", () => {
 			providerEntriesOverride: {},
 		});
 
-		expect(result.models).toEqual(["grok-4.7", "grok-4.5"]);
+		expect(result.models).toEqual(["grok-4.7", "grok-4.5", "grok-5-beta"]);
 		expect(result.details?.["grok-4.5"]).toEqual({
 			context_window: 500_000,
 			max_input_tokens: 200_000,
@@ -412,6 +412,7 @@ describe("model.list static providers", () => {
 });
 
 test.each([
+	["xai", "grok-5-beta", 576_000, 255_999, 128_000],
 	["xai", "grok-4.7", 500_000, 200_000, undefined],
 	["moonshot", "kimi-k3.2-flash", 1_048_576, 1_048_576, 1_048_576],
 	["moonshot", "kimi-k3.1-pro", 1_048_576, 1_048_576, 1_048_576],
