@@ -107,6 +107,30 @@ Fields:
 - `verbosity`
 - `fast` accepts `false` (default), `true` (silently behaves as disabled on unsupported models), or `"ultrafast"` (validated at model construction; errors on non-OpenAI or unsupported models).
 
+#### Grok 5 Beta
+
+Only [selected enterprise teams](https://docs.grok.com/developers/grok-5-beta)
+have access. The static model list cannot check your entitlement. To opt in,
+use your saved xAI API key or `XAI_API_KEY` and select the exact model.
+
+```json
+{
+  "version": 1,
+  "model": { "provider": "xai", "name": "grok-5-beta", "reasoning": "medium" }
+}
+```
+
+This selection sends requests to `https://api.grok.com/v1/responses`. Leave
+`XAI_BASE_URL` unset. A different override or a key scoped to another endpoint
+blocks the request. Access errors stop the run. The xAI default remains
+`grok-4.5` on `https://api.x.ai/v1`.
+
+Reasoning levels are `low`, `medium` (default), `high`, and `max`. The runtime
+maps `xhigh` to `high`. [Long-context pricing](https://docs.grok.com/developers/pricing)
+applies to the entire request starting at 256,000 prompt tokens. Codelia uses a
+255,999-token input budget for compaction. Large turns can still cross the
+threshold. Hosted searches may incur additional charges.
+
 ### `subagent`
 
 `max_concurrent` sets the runtime-wide simultaneous child limit (default `8`,

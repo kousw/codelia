@@ -20,7 +20,7 @@ one-shot overrides, and unified debugging.
 | `ZAI_API_KEY` | Z.ai API key |
 | `ZAI_BASE_URL` | Override the Z.ai API base URL |
 | `XAI_API_KEY` | xAI API key |
-| `XAI_BASE_URL` | Override the xAI API base URL |
+| `XAI_BASE_URL` | Override the xAI API base URL for Grok 4.x. For `grok-5-beta`, leave unset or use `https://api.grok.com/v1` |
 
 ## Core runtime, sandbox, and storage
 

@@ -5,6 +5,7 @@ import type {
 	ToolChoiceFunction,
 	ToolChoiceOptions,
 } from "openai/resources/responses/responses";
+import { XAI_GROK_5_BETA } from "../../models/xai";
 import type {
 	BaseMessage,
 	ChatInvokeCompletion,
@@ -61,7 +62,21 @@ type XaiXSearchCall = {
 	[key: string]: unknown;
 };
 
-export type XaiResponsesInput = Array<ResponseInput[number] | XaiXSearchCall>;
+// Grok can return encrypted reasoning without an OpenAI-style item ID.
+type XaiEncryptedReasoning = { type: "reasoning"; encrypted_content: string };
+
+const isEncryptedReasoning = (item: unknown): item is XaiEncryptedReasoning =>
+	item !== null &&
+	typeof item === "object" &&
+	"type" in item &&
+	item.type === "reasoning" &&
+	"encrypted_content" in item &&
+	typeof item.encrypted_content === "string" &&
+	item.encrypted_content.length > 0;
+
+export type XaiResponsesInput = Array<
+	ResponseInput[number] | XaiXSearchCall | XaiEncryptedReasoning
+>;
 
 const mapOtherPartProvider = (
 	part: ContentPart,
@@ -116,12 +131,17 @@ const assertSupportedImages = (messages: BaseMessage[]): void => {
 
 export const toXaiResponsesInput = (
 	messages: BaseMessage[],
+	model?: string,
 ): XaiResponsesInput => {
 	assertSupportedImages(messages);
 	const input: XaiResponsesInput = [];
 	for (const message of messages) {
-		if (message.role === "reasoning" && isXSearchCall(message.raw_item)) {
-			input.push(message.raw_item as never);
+		if (
+			message.role === "reasoning" &&
+			(isXSearchCall(message.raw_item) ||
+				(model === XAI_GROK_5_BETA && isEncryptedReasoning(message.raw_item)))
+		) {
+			input.push(message.raw_item);
 			continue;
 		}
 		input.push(

@@ -19,6 +19,8 @@ import {
 	resolveModel,
 	resolveProviderModelId,
 	XAI_DEFAULT_MODEL,
+	XAI_GROK_5_BETA,
+	XAI_GROK_5_BETA_BASE_URL,
 	ZAI_DEFAULT_MODEL,
 	ZAI_REASONING_EFFORT_MODELS,
 } from "@codelia/core";
@@ -194,7 +196,18 @@ const buildMoonshotClientOptions = (
 
 const buildXaiClientOptions = (
 	auth: ProviderAuth,
+	model: string,
 ): { apiKey: string; baseURL?: string } => {
+	if (
+		model === XAI_GROK_5_BETA &&
+		auth.method === "api_key" &&
+		auth.api_base !== undefined &&
+		auth.api_base.replace(/\/+$/u, "") !== XAI_GROK_5_BETA_BASE_URL
+	) {
+		throw new Error(
+			"grok-5-beta cannot use an xAI API key scoped to a different endpoint",
+		);
+	}
 	const baseURL = readEnvValue("XAI_BASE_URL");
 	return {
 		apiKey: requireApiKeyAuth("xAI", auth),
@@ -509,7 +522,7 @@ export const createRuntimeModel = async ({
 			});
 			return {
 				llm: new ChatXai({
-					clientOptions: buildXaiClientOptions(auth),
+					clientOptions: buildXaiClientOptions(auth, modelName),
 					model: modelName,
 					reasoningEffort: reasoning.effort,
 					reasoningLevelRequested: reasoning.requested,

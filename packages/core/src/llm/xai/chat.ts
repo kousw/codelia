@@ -8,6 +8,7 @@ import type {
 import {
 	XAI_DEFAULT_MODEL,
 	XAI_DEFAULT_REASONING_EFFORT,
+	XAI_GROK_5_BETA,
 } from "../../models/xai";
 import type { ChatInvokeCompletion } from "../../types/llm";
 import type {
@@ -15,7 +16,10 @@ import type {
 	ChatInvokeContext,
 	ChatInvokeInput,
 } from "../base";
-import { classifyOpenAiCompatibleFailure } from "../failures";
+import {
+	classifyOpenAiCompatibleFailure,
+	createProviderValidationError,
+} from "../failures";
 import { invokeOpenAiHttp } from "../openai/http-transport";
 import { extractInstructions } from "../openai/serializer";
 import { createOpenAiDeltaObserver } from "../openai/stream-deltas";
@@ -26,6 +30,7 @@ import {
 	writeProviderLogDump,
 } from "../provider-log";
 import { LlmStreamTiming } from "../stream-timing";
+import { createGrok5BetaClient, validateGrok5BetaRequest } from "./grok-5-beta";
 import {
 	toXaiChatInvokeCompletion,
 	toXaiResponsesInput,
@@ -37,7 +42,7 @@ const PROVIDER_NAME = "xai" as const;
 const XAI_BASE_URL = "https://api.x.ai/v1";
 const DEFAULT_REQUEST_TIMEOUT_MS = 60 * 60 * 1000;
 
-export type XaiReasoningEffort = "low" | "medium" | "high" | "xhigh";
+export type XaiReasoningEffort = ModelReasoningLevel;
 
 export type XaiInvokeOptions = Omit<
 	ResponseCreateParamsBase,
@@ -76,17 +81,20 @@ export class ChatXai
 	private lastDebugRequestPayload: string | null = null;
 
 	constructor(options: ChatXaiOptions = {}) {
-		this.client =
-			options.client ??
-			new OpenAI({
-				baseURL: XAI_BASE_URL,
-				timeout: DEFAULT_REQUEST_TIMEOUT_MS,
-				...(options.clientOptions ?? {}),
-				maxRetries: options.clientOptions?.maxRetries ?? 0,
-			});
 		this.model = options.model ?? XAI_DEFAULT_MODEL;
+		const beta = this.model === XAI_GROK_5_BETA;
+		this.client = beta
+			? createGrok5BetaClient(options, DEFAULT_REQUEST_TIMEOUT_MS)
+			: (options.client ??
+				new OpenAI({
+					baseURL: XAI_BASE_URL,
+					timeout: DEFAULT_REQUEST_TIMEOUT_MS,
+					...(options.clientOptions ?? {}),
+					maxRetries: options.clientOptions?.maxRetries ?? 0,
+				}));
 		this.defaultReasoningEffort =
-			options.reasoningEffort ?? XAI_DEFAULT_REASONING_EFFORT;
+			options.reasoningEffort ??
+			(beta ? "medium" : XAI_DEFAULT_REASONING_EFFORT);
 		this.reasoningLevelMeta = {
 			requested: options.reasoningLevelRequested,
 			applied: options.reasoningLevelApplied,
@@ -107,20 +115,38 @@ export class ChatXai
 			signal,
 			onDelta,
 		} = input;
-		const inputItems = toXaiResponsesInput(messages);
+		const selectedModel = model ?? this.model;
+		const beta = this.model === XAI_GROK_5_BETA;
+		if (
+			beta !== (selectedModel === XAI_GROK_5_BETA) ||
+			(options && Object.hasOwn(options, "model"))
+		) {
+			throw createProviderValidationError(
+				"xai",
+				"Switching to or from grok-5-beta requires a new ChatXai client",
+			);
+		}
+		const inputItems = toXaiResponsesInput(messages, selectedModel);
 		const instructions = extractInstructions(messages);
 		const tools = toXaiResponsesTools(toolDefs);
 		const tool_choice = toXaiResponsesToolChoice(toolChoice);
 		const { reasoningEffort, ...rest } = options ?? {};
+		const effort = reasoningEffort ?? this.defaultReasoningEffort;
+		if (beta) validateGrok5BetaRequest(rest, effort);
+		else if (effort === "max")
+			throw createProviderValidationError(
+				"xai",
+				"Only grok-5-beta supports max reasoning on xAI",
+			);
 		const request: ResponseCreateParamsBase = {
-			model: model ?? this.model,
+			model: selectedModel,
 			input: inputItems as ResponseCreateParamsBase["input"],
 			...rest,
 			...(tools ? { tools } : {}),
 			...(tool_choice ? { tool_choice } : {}),
 			store: rest.store ?? false,
 			reasoning: {
-				effort: reasoningEffort ?? this.defaultReasoningEffort,
+				effort,
 			},
 		};
 		if (instructions) {
@@ -140,6 +166,7 @@ export class ChatXai
 		await this.debugRequestIfEnabled(request, debugSeq);
 		const timing = new LlmStreamTiming();
 		const deltaObserver = onDelta ? createOpenAiDeltaObserver(onDelta) : null;
+		let terminalOutput: Response["output"] | undefined;
 		const response = await invokeOpenAiHttp(
 			this.client,
 			request,
@@ -147,16 +174,32 @@ export class ChatXai
 			undefined,
 			(event) => {
 				timing.observeResponsesEvent(event);
+				// The shared accumulator favors streamed fragments. The terminal
+				// output can be the first snapshot with encrypted reasoning.
+				if (
+					beta &&
+					(event.type === "response.completed" ||
+						event.type === "response.incomplete") &&
+					event.response.output?.length
+				) {
+					terminalOutput = event.response.output;
+				}
 				deltaObserver?.observe(event);
 			},
 		);
 		const measuredTiming = timing.finish();
+		if (terminalOutput) response.output = terminalOutput;
+		const meta =
+			beta &&
+			(reasoningEffort !== undefined || !this.reasoningLevelMeta.requested)
+				? { requested: effort, applied: effort, fallbackApplied: false }
+				: this.reasoningLevelMeta;
 		await this.debugResponseIfEnabled(response, debugSeq);
 		return {
 			...toXaiChatInvokeCompletion(response, {
-				reasoning_requested: this.reasoningLevelMeta.requested,
-				reasoning_applied: this.reasoningLevelMeta.applied,
-				reasoning_fallback: this.reasoningLevelMeta.fallbackApplied,
+				reasoning_requested: meta.requested,
+				reasoning_applied: meta.applied,
+				reasoning_fallback: meta.fallbackApplied,
 			}),
 			...(measuredTiming ? { timing: measuredTiming } : {}),
 		};

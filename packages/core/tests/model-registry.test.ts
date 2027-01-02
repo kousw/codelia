@@ -13,6 +13,17 @@ import {
 import { XAI_MODELS } from "../src/models/xai";
 
 describe("resolveProviderModelId", () => {
+	test("exposes Grok 5 Beta only by its exact xAI id", () => {
+		const registry = createModelRegistry(XAI_MODELS);
+		expect(resolveModel(registry, "grok-5-beta", "xai")).toMatchObject({
+			id: "grok-5-beta",
+			supportsVision: true,
+			supportsTools: true,
+			supportsReasoning: true,
+		});
+		expect(resolveModel(registry, "grok-5", "xai")).toBeUndefined();
+		expect(resolveModel(registry, "grok-5-beta", "openai")).toBeUndefined();
+	});
 	test("registers Grok 4.5 with xAI limits and aliases", () => {
 		const registry = createModelRegistry(XAI_MODELS);
 		const spec = resolveModel(registry, "grok-build-latest", "xai");

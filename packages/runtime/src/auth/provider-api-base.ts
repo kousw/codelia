@@ -1,3 +1,4 @@
+import { XAI_GROK_5_BETA, XAI_GROK_5_BETA_BASE_URL } from "@codelia/core";
 import { readEnvValue } from "../config";
 
 const bases: Record<string, { official: string; env?: string }> = {
@@ -20,7 +21,13 @@ const bases: Record<string, { official: string; env?: string }> = {
 	openrouter: { official: "https://openrouter.ai/api/v1" },
 };
 
-export const builtinApiKeyBase = (provider: string): string | undefined => {
+export const builtinApiKeyBase = (
+	provider: string,
+	model?: string,
+): string | undefined => {
+	// The xAI approval reviewer remains pinned to the 4.x endpoint.
+	if (provider === "xai" && model === XAI_GROK_5_BETA)
+		return XAI_GROK_5_BETA_BASE_URL;
 	const base = Object.hasOwn(bases, provider) ? bases[provider] : undefined;
 	if (!base) return undefined;
 	// The native SDK may choose a different auth/endpoint family in these modes.

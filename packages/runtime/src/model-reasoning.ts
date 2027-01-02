@@ -1,4 +1,9 @@
-import { MOONSHOT_K3_1_MODELS, MOONSHOT_K3_2_FLASH } from "@codelia/core";
+import {
+	MOONSHOT_K3_1_MODELS,
+	MOONSHOT_K3_2_FLASH,
+	XAI_GROK_5_BETA,
+	XAI_GROK_5_BETA_EFFORTS,
+} from "@codelia/core";
 import {
 	MODEL_REASONING_LEVELS,
 	type ModelReasoningLevel,
@@ -47,7 +52,7 @@ export type MoonshotReasoningResolution = ReasoningResolution & {
 };
 
 export type XaiReasoningResolution = ReasoningResolution & {
-	effort: "low" | "medium" | "high" | "xhigh";
+	effort: CanonicalReasoningLevel;
 };
 
 export type GoogleReasoningResolution = ReasoningResolution & {
@@ -579,12 +584,14 @@ export const resolveXaiReasoning = ({
 	const resolution = resolveReasoningAgainstSupportedLevels({
 		requested,
 		supportedLevels:
-			model === "grok-4.7"
-				? ["low", "medium", "high", "xhigh"]
-				: ["low", "medium", "high"],
+			model === XAI_GROK_5_BETA
+				? XAI_GROK_5_BETA_EFFORTS
+				: model === "grok-4.7"
+					? ["low", "medium", "high", "xhigh"]
+					: ["low", "medium", "high"],
 	});
 	return {
 		...resolution,
-		effort: resolution.applied as "low" | "medium" | "high" | "xhigh",
+		effort: resolution.applied,
 	};
 };

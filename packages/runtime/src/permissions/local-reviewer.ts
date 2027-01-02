@@ -162,7 +162,7 @@ export const reviewChatRouteForStatus = async (
 			: {
 					kind: "builtin",
 					provider: config.provider,
-					apiBase: builtinApiKeyBase(config.provider),
+					apiBase: builtinApiKeyBase(config.provider, config.name),
 				};
 	} catch {
 		return undefined;

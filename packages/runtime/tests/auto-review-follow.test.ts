@@ -674,6 +674,25 @@ test.skipIf(typeof process.geteuid !== "function")(
 				expect(await status()).toMatchObject({ mode: "follow", provider });
 			}
 
+			const beforeBeta = reviews.length;
+			await setModel("xai", "grok-5-beta");
+			expect(await status()).toMatchObject({
+				issue: "review_auth_incompatible",
+			});
+			await run(["test"]);
+			expect(chat.at(-1)).toEqual({ provider: "xai", model: "grok-5-beta" });
+			expect(
+				state.reviewChatRoute?.kind === "builtin" &&
+					state.reviewChatRoute.apiBase,
+			).toBe("https://api.grok.com/v1");
+			expect(await status()).toMatchObject({
+				issue: "review_auth_incompatible",
+			});
+			expect(reviews).toHaveLength(beforeBeta);
+			expect(approvals.splice(0)).toEqual([
+				expect.objectContaining({ sent: beforeBeta }),
+			]);
+
 			const beforeResume = reviews.length;
 			const saved = state.nextSessionId();
 			await sessions.save({
